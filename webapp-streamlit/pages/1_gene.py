@@ -24,19 +24,44 @@ legend = f"""
 from the "{db['groupname']}" - "{db['title']}" database.
 """
 
+_SNS_STYLES = ['ticks', 'whitegrid', 'darkgrid', 'white', 'dark']
+
+
 def plotfunc(ax, plot_type):
+    with st.expander("Plot Tweaks", expanded=False):
+        c1, c2 = st.columns(2)
+        with c1:
+            sn_style = util.p_selectbox(
+                'Figure style', options=_SNS_STYLES,
+                key='snstyle', default_value='ticks')
+            plot_color = util.p_selectbox(
+                'Color', options=['steelblue', 'coral', 'seagreen', 'mediumpurple', 'goldenrod'],
+                key='pcolor', default_value='steelblue')
+        with c2:
+            font_scale = util.p_number_input(
+                'Font scale', key='fs', value=1.0,
+                min_value=0.5, max_value=3.0)
+
+    sns.set_theme(style=sn_style, font_scale=font_scale * 0.9)
 
     if plot_type == 'ecdf':
-        sns.ecdfplot(gd, x=gene, ax=ax)
+        sns.ecdfplot(gd, x=gene, ax=ax, color=plot_color)
     elif plot_type == 'kde':
-        sns.kdeplot(gd, x=gene, ax=ax)
+        sns.kdeplot(gd, x=gene, ax=ax, color=plot_color)
     elif plot_type == 'histogram':
         with st.sidebar:
             nobins = util.p_number_input(
                 "Bins", key="bins",
                 min_value=3, max_value=100, value=5)
 
-        sns.histplot(gd, x=gene, ax=ax, bins=nobins)
+        sns.histplot(gd, x=gene, ax=ax, bins=nobins, color=plot_color)
+
+    n_cells = len(gd)
+    nonzero_pct = (gd[gene] > 0).mean()
+    ax.set_title(
+        f'{gene}  ({plot_type})  —  {db["title"]}\n'
+        f'n\u202f=\u202f{n_cells:,} cells  |  {nonzero_pct:.0%} expressing'
+    )
 
 stat_tab, = showplot(
     plotfunc,

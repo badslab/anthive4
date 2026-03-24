@@ -37,29 +37,68 @@ else:
         format='dataframe')
 
 
+_SNS_STYLES = ['ticks', 'whitegrid', 'darkgrid', 'white', 'dark']
+_CAT_PALETTES = ['tab20', 'tab10', 'Set2', 'Set3', 'Paired', 'husl', 'hls']
+
+
 def plotfunc(ax, plot_type, num_field, cat_field):
+    with st.expander("Plot Tweaks", expanded=False):
+        c1, c2 = st.columns(2)
+        with c1:
+            sn_style = util.p_selectbox(
+                'Figure style', options=_SNS_STYLES,
+                key='snstyle', default_value='ticks')
+            if cat_field:
+                palette = util.p_selectbox(
+                    'Palette', options=_CAT_PALETTES,
+                    key='pal', default_value='tab20')
+            else:
+                plot_color = util.p_selectbox(
+                    'Color', options=['steelblue', 'coral', 'seagreen', 'mediumpurple', 'goldenrod'],
+                    key='pcolor', default_value='steelblue')
+        with c2:
+            font_scale = util.p_number_input(
+                'Font scale', key='fs', value=1.0,
+                min_value=0.5, max_value=3.0)
+
+    sns.set_theme(style=sn_style, font_scale=font_scale * 0.9)
+
     if cat_field:
         cat_order = gd[cat_field].value_counts().index.tolist()
+        n_cats = len(cat_order)
+        cat_colors = sns.color_palette(palette, n_colors=n_cats)
+        cat_counts = gd[cat_field].value_counts()
+        x_labels = [f'{c}\n(n\u202f=\u202f{cat_counts.get(c, 0):,})' for c in cat_order]
         if plot_type == 'box':
             sns.boxplot(data=gd, x=cat_field, y=num_field,
-                        order=cat_order, ax=ax, showfliers=False)
+                        order=cat_order, ax=ax, showfliers=False, palette=cat_colors)
         elif plot_type == 'violin':
             sns.violinplot(data=gd, x=cat_field, y=num_field,
-                           order=cat_order, ax=ax)
+                           order=cat_order, ax=ax, palette=cat_colors)
         elif plot_type == 'bar':
             sns.barplot(data=gd, x=cat_field, y=num_field,
-                        order=cat_order, ax=ax)
+                        order=cat_order, ax=ax, palette=cat_colors)
+        ax.set_xticklabels(x_labels)
         plt.setp(ax.get_xticklabels(), rotation=45, ha='right')
     elif plot_type == 'ecdf':
-        sns.ecdfplot(gd, x=num_field, ax=ax)
+        sns.ecdfplot(gd, x=num_field, ax=ax, color=plot_color)
     elif plot_type == 'kde':
-        sns.kdeplot(gd, x=num_field, ax=ax)
+        sns.kdeplot(gd, x=num_field, ax=ax, color=plot_color)
     elif plot_type == 'histogram':
         with st.sidebar:
             nobins = util.p_number_input(
                 "Bins", key="bins",
                 min_value=3, max_value=100, value=20)
-        sns.histplot(gd, x=num_field, ax=ax, bins=nobins)
+        sns.histplot(gd, x=num_field, ax=ax, bins=nobins, color=plot_color)
+
+    n_cells = len(gd)
+    n_cells_str = db.get('n_cells') or n_cells
+    if cat_field:
+        subtitle = f'n\u202f=\u202f{n_cells_str:,} cells  |  {db["title"]}'
+        ax.set_title(f'{num_field} by {cat_field}  ({plot_type})\n{subtitle}')
+    else:
+        subtitle = f'n\u202f=\u202f{n_cells_str:,} cells  |  {db["title"]}'
+        ax.set_title(f'{num_field}  ({plot_type})\n{subtitle}')
 
 
 if cat_field:

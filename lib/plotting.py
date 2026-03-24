@@ -188,7 +188,11 @@ def plot_gene(
     width: float = 7,
     height: float = 4,
     dpi: int = 150,
+    color: str = 'steelblue',
+    font_scale: float = 1.0,
+    style: str = _DEFAULT_STYLE,
     title: Optional[str] = None,
+    subtitle: Optional[str] = None,
 ) -> bytes:
     """Expression distribution for one gene: ecdf, kde, or histogram.
 
@@ -199,20 +203,30 @@ def plot_gene(
         bins:       Number of histogram bins (ignored for ecdf/kde).
         width, height: Figure size in inches.
         dpi:        Output resolution.
+        color:      Line/bar fill colour.
+        font_scale: Relative font scale (1.0 = default).
+        style:      Seaborn figure style.
         title:      Override plot title.
+        subtitle:   Optional second line shown below the title.
     """
-    _setup_style()
+    _setup_style(style=style, font_scale=font_scale)
     fig, ax = plt.subplots(figsize=(width, height))
+    n_cells = len(data_df)
 
     if plot_type == 'ecdf':
-        sns.ecdfplot(data=data_df, x=gene_field, ax=ax)
+        sns.ecdfplot(data=data_df, x=gene_field, ax=ax, color=color)
     elif plot_type == 'kde':
-        sns.kdeplot(data=data_df, x=gene_field, ax=ax)
+        sns.kdeplot(data=data_df, x=gene_field, ax=ax, color=color)
     else:  # histogram
-        sns.histplot(data=data_df, x=gene_field, bins=bins, ax=ax)
+        sns.histplot(data=data_df, x=gene_field, bins=bins, ax=ax, color=color)
 
     ax.set_xlabel(gene_field)
-    ax.set_title(title or f'{gene_field} ({plot_type})')
+    main_title = title or f'{gene_field} ({plot_type})'
+    cell_str = f'n\u202f=\u202f{n_cells:,}'
+    if subtitle:
+        ax.set_title(f'{main_title}  ({cell_str})\n{subtitle}')
+    else:
+        ax.set_title(f'{main_title}  ({cell_str})')
     sns.despine(ax=ax)
 
     return _render_png(fig, dpi)
@@ -229,7 +243,11 @@ def plot_cat(
     width: float = 8,
     height: float = 5,
     dpi: int = 150,
+    palette: str = _DEFAULT_PALETTE,
+    font_scale: float = 1.0,
+    style: str = _DEFAULT_STYLE,
     title: Optional[str] = None,
+    subtitle: Optional[str] = None,
 ) -> bytes:
     """Values grouped by a categorical field.
 
@@ -241,34 +259,64 @@ def plot_cat(
         plot_type:  'bar' | 'box' | 'violin'.
         width, height: Figure size in inches.
         dpi:        Output resolution.
+        palette:    Colour palette for category bars.
+        font_scale: Relative font scale (1.0 = default).
+        style:      Seaborn figure style.
         title:      Override plot title.
+        subtitle:   Optional second line shown below the title.
     """
-    _setup_style()
+    _setup_style(style=style, font_scale=font_scale)
     fig, ax = plt.subplots(figsize=(width, height))
+    n_cells = len(data_df)
 
     cat_order = data_df[cat_field].value_counts().index.tolist()
+    n_cats = len(cat_order)
+    cat_colors = sns.color_palette(palette, n_colors=n_cats)
 
     if y_type == 'count':
         counts = data_df[cat_field].value_counts().reindex(cat_order)
-        sns.barplot(x=counts.index, y=counts.values, ax=ax)
+        sns.barplot(x=counts.index, y=counts.values, ax=ax, palette=cat_colors)
         ax.set_ylabel('Cell count')
+        # Annotate each bar with count + percentage
+        total = counts.sum()
+        for bar, cnt in zip(ax.patches, counts.values):
+            ax.text(
+                bar.get_x() + bar.get_width() / 2,
+                bar.get_height(),
+                f'{int(cnt):,}\n({cnt/total:.0%})',
+                ha='center', va='bottom', fontsize=7,
+            )
         auto_title = f'Cells per {cat_field}'
     elif plot_type == 'box':
+        # Enrich x-tick labels with n per group
+        x_labels = _group_labels(data_df, cat_field, cat_order)
         sns.boxplot(data=data_df, x=cat_field, y=y_field,
-                    order=cat_order, ax=ax, showfliers=False)
+                    order=cat_order, ax=ax, showfliers=False, palette=cat_colors)
+        ax.set_xticklabels(x_labels)
         auto_title = f'{y_field} by {cat_field} (box)'
     elif plot_type == 'violin':
+        x_labels = _group_labels(data_df, cat_field, cat_order)
         sns.violinplot(data=data_df, x=cat_field, y=y_field,
-                       order=cat_order, ax=ax)
+                       order=cat_order, ax=ax, palette=cat_colors)
+        ax.set_xticklabels(x_labels)
         auto_title = f'{y_field} by {cat_field} (violin)'
     else:  # bar
+        x_labels = _group_labels(data_df, cat_field, cat_order)
         sns.barplot(data=data_df, x=cat_field, y=y_field,
-                    order=cat_order, ax=ax)
+                    order=cat_order, ax=ax, palette=cat_colors)
+        ax.set_xticklabels(x_labels)
         auto_title = f'{y_field} by {cat_field}'
 
     ax.set_xlabel(cat_field)
     plt.setp(ax.get_xticklabels(), rotation=45, ha='right')
-    ax.set_title(title or auto_title)
+
+    main_title = title or auto_title
+    cell_str = f'n\u202f=\u202f{n_cells:,}'
+    if subtitle:
+        ax.set_title(f'{main_title}  ({cell_str})\n{subtitle}')
+    else:
+        ax.set_title(f'{main_title}  ({cell_str})')
+
     sns.despine(ax=ax)
     fig.tight_layout()
 
@@ -286,7 +334,12 @@ def plot_num(
     width: float = 7,
     height: float = 4,
     dpi: int = 150,
+    color: str = 'steelblue',
+    palette: str = _DEFAULT_PALETTE,
+    font_scale: float = 1.0,
+    style: str = _DEFAULT_STYLE,
     title: Optional[str] = None,
+    subtitle: Optional[str] = None,
 ) -> bytes:
     """Numerical metadata field distribution, optionally grouped by category.
 
@@ -301,38 +354,64 @@ def plot_num(
         bins:       Histogram bins (default 20).
         width, height: Figure size in inches.
         dpi:        Output resolution.
+        color:      Line/bar colour for ungrouped plots.
+        palette:    Colour palette for grouped (categorical) plots.
+        font_scale: Relative font scale (1.0 = default).
+        style:      Seaborn figure style.
         title:      Override plot title.
+        subtitle:   Optional second line shown below the title.
     """
-    _setup_style()
+    _setup_style(style=style, font_scale=font_scale)
     fig, ax = plt.subplots(figsize=(width, height))
+    n_cells = len(data_df)
 
     if cat_field:
         cat_order = data_df[cat_field].value_counts().index.tolist()
+        n_cats = len(cat_order)
+        cat_colors = sns.color_palette(palette, n_colors=n_cats)
+        x_labels = _group_labels(data_df, cat_field, cat_order)
         if plot_type == 'box':
             sns.boxplot(data=data_df, x=cat_field, y=num_field,
-                        order=cat_order, ax=ax, showfliers=False)
+                        order=cat_order, ax=ax, showfliers=False, palette=cat_colors)
         elif plot_type == 'violin':
             sns.violinplot(data=data_df, x=cat_field, y=num_field,
-                           order=cat_order, ax=ax)
+                           order=cat_order, ax=ax, palette=cat_colors)
         else:  # bar
             sns.barplot(data=data_df, x=cat_field, y=num_field,
-                        order=cat_order, ax=ax)
+                        order=cat_order, ax=ax, palette=cat_colors)
+        ax.set_xticklabels(x_labels)
         ax.set_xlabel(cat_field)
         plt.setp(ax.get_xticklabels(), rotation=45, ha='right')
         auto_title = f'{num_field} by {cat_field}'
     else:
         if plot_type == 'ecdf':
-            sns.ecdfplot(data=data_df, x=num_field, ax=ax)
+            sns.ecdfplot(data=data_df, x=num_field, ax=ax, color=color)
         elif plot_type == 'kde':
-            sns.kdeplot(data=data_df, x=num_field, ax=ax)
+            sns.kdeplot(data=data_df, x=num_field, ax=ax, color=color)
         else:  # histogram
-            sns.histplot(data=data_df, x=num_field, bins=bins, ax=ax)
+            sns.histplot(data=data_df, x=num_field, bins=bins, ax=ax, color=color)
         ax.set_xlabel(num_field)
         auto_title = f'{num_field} ({plot_type})'
 
-    ax.set_title(title or auto_title)
+    main_title = title or auto_title
+    cell_str = f'n\u202f=\u202f{n_cells:,}'
+    if subtitle:
+        ax.set_title(f'{main_title}  ({cell_str})\n{subtitle}')
+    else:
+        ax.set_title(f'{main_title}  ({cell_str})')
+
     sns.despine(ax=ax)
     if cat_field:
         fig.tight_layout()
 
     return _render_png(fig, dpi)
+
+
+def _group_labels(
+    data_df: pd.DataFrame,
+    cat_field: str,
+    cat_order: list,
+) -> list:
+    """Build x-tick labels of the form 'CellType\\n(n=1,234)' for grouped plots."""
+    counts = data_df[cat_field].value_counts()
+    return [f'{cat}\n(n\u202f=\u202f{counts.get(cat, 0):,})' for cat in cat_order]

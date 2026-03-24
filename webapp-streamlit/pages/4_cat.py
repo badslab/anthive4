@@ -47,23 +47,66 @@ else:
 cat_order = gd[cat_field].value_counts().index.tolist()
 
 
+_SNS_STYLES = ['ticks', 'whitegrid', 'darkgrid', 'white', 'dark']
+_CAT_PALETTES = ['tab20', 'tab10', 'Set2', 'Set3', 'Paired', 'husl', 'hls']
+
+
 def plotfunc(ax, plot_type, y_type, cat_field, y_field):
+    with st.expander("Plot Tweaks", expanded=False):
+        c1, c2 = st.columns(2)
+        with c1:
+            sn_style = util.p_selectbox(
+                'Figure style', options=_SNS_STYLES,
+                key='snstyle', default_value='ticks')
+            palette = util.p_selectbox(
+                'Palette', options=_CAT_PALETTES,
+                key='pal', default_value='tab20')
+        with c2:
+            font_scale = util.p_number_input(
+                'Font scale', key='fs', value=1.0,
+                min_value=0.5, max_value=3.0)
+
+    sns.set_theme(style=sn_style, font_scale=font_scale * 0.9)
+    n_cats = len(cat_order)
+    cat_colors = sns.color_palette(palette, n_colors=n_cats)
+
     if y_type == 'Count':
         counts = gd[cat_field].value_counts().reindex(cat_order)
-        sns.barplot(x=counts.index, y=counts.values, ax=ax)
+        sns.barplot(x=counts.index, y=counts.values, ax=ax, palette=cat_colors)
         ax.set_xlabel(cat_field)
         ax.set_ylabel('Cell count')
-    elif plot_type == 'box':
-        sns.boxplot(data=gd, x=cat_field, y=y_field,
-                    order=cat_order, ax=ax, showfliers=False)
-    elif plot_type == 'violin':
-        sns.violinplot(data=gd, x=cat_field, y=y_field,
-                       order=cat_order, ax=ax)
-    elif plot_type == 'bar':
-        sns.barplot(data=gd, x=cat_field, y=y_field,
-                    order=cat_order, ax=ax)
+        # Annotate bars with count + percentage
+        total = counts.sum()
+        for bar, cnt in zip(ax.patches, counts.values):
+            ax.text(
+                bar.get_x() + bar.get_width() / 2,
+                bar.get_height(),
+                f'{int(cnt):,}\n({cnt/total:.0%})',
+                ha='center', va='bottom', fontsize=7,
+            )
+    else:
+        cat_counts = gd[cat_field].value_counts()
+        x_labels = [f'{c}\n(n\u202f=\u202f{cat_counts.get(c, 0):,})' for c in cat_order]
+        if plot_type == 'box':
+            sns.boxplot(data=gd, x=cat_field, y=y_field,
+                        order=cat_order, ax=ax, showfliers=False, palette=cat_colors)
+        elif plot_type == 'violin':
+            sns.violinplot(data=gd, x=cat_field, y=y_field,
+                           order=cat_order, ax=ax, palette=cat_colors)
+        elif plot_type == 'bar':
+            sns.barplot(data=gd, x=cat_field, y=y_field,
+                        order=cat_order, ax=ax, palette=cat_colors)
+        ax.set_xticklabels(x_labels)
 
     plt.setp(ax.get_xticklabels(), rotation=45, ha='right')
+
+    n_cells = len(gd)
+    n_cells_str = db.get('n_cells') or n_cells
+    subtitle = f'n\u202f=\u202f{n_cells_str:,} cells  |  {db["title"]}'
+    if y_type == 'Count':
+        ax.set_title(f'Cells per {cat_field}\n{subtitle}')
+    else:
+        ax.set_title(f'{y_field} by {cat_field}  ({plot_type})\n{subtitle}')
 
 
 if y_type == 'Count':

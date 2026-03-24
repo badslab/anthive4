@@ -52,15 +52,18 @@ df = (df
 df['__x'] = range(len(df))
 
 
+_SNS_STYLES = ['ticks', 'whitegrid', 'darkgrid', 'white', 'dark']
+
+
 def plotfunc(ax):
     kwargs = dict()
     with st.expander("Plot Tweaks", expanded=False):
         c1, c2 = st.columns(2)
         with c1:
             rankify = st.toggle('rank X', value=True)
-            # kwargs['s'] = util.p_number_input(
-            #     'Point size', value=3, min_value=1,
-            #     max_value=100, key='ps')
+            sn_style = util.p_selectbox(
+                'Figure style', options=_SNS_STYLES,
+                key='snstyle', default_value='ticks')
         with c2:
             windowsize = util.p_number_input(
                 'Window size', key='ws',
@@ -69,6 +72,11 @@ def plotfunc(ax):
             kwargs['alpha'] = util.p_number_input(
                 'Alpha', key='a', value=0.9, max_value=1.0,
                 min_value=0.0)
+            font_scale = util.p_number_input(
+                'Font scale', key='fs', value=1.0,
+                min_value=0.5, max_value=3.0)
+
+    sns.set_theme(style=sn_style, font_scale=font_scale * 0.9)
 
     roll = df[plotfield].rolling(windowsize, center=True, min_periods=4)
     df['__roll_mean'] = roll.mean()
@@ -95,6 +103,10 @@ def plotfunc(ax):
     ax.set_xlabel(sortfield)
     ax.set_ylabel(plotfield)
     ax.legend()
+
+    n_cells = len(df)
+    subtitle = f'n\u202f=\u202f{n_cells:,} cells  |  {db["title"]}  (window\u202f=\u202f{windowsize})'
+    ax.set_title(f'{plotfield} vs {sortfield}\n{subtitle}')
 
 
 showplot(
