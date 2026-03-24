@@ -73,32 +73,74 @@ def plotfunc(ax):
     kwargs = dict(x=ekey0, y=ekey1, linewidth=0, ax=ax,
                   hue=colorfield)
 
+    _CONT_CMAPS = ['viridis', 'plasma', 'magma', 'inferno', 'cividis',
+                   'mako', 'rocket', 'Blues', 'Reds', 'YlOrRd', 'RdBu_r']
+    _SNS_STYLES = ['ticks', 'whitegrid', 'darkgrid', 'white', 'dark']
+
     with st.expander("Plot Tweaks", expanded=False):
         c1, c2 = st.columns(2)
         with c1:
             kwargs['s'] = util.p_number_input(
                 'Point size', value=3, min_value=1,
                 max_value=100, key='ps')
+            sn_style = util.p_selectbox(
+                'Figure style', options=_SNS_STYLES,
+                key='snstyle', default_value='ticks')
         with c2:
             kwargs['alpha'] = util.p_number_input(
                 'Alpha', key='a', value=0.9, max_value=1.0,
                 min_value=0.0)
+            font_scale = util.p_number_input(
+                'Font scale', key='fs', value=1.0,
+                min_value=0.5, max_value=3.0)
+
+        if colorby in ['Gene', 'Numerical']:
+            cont_cmap = util.p_selectbox(
+                'Colormap', options=_CONT_CMAPS,
+                key='cmap', default_value='viridis')
+        else:
+            cont_cmap = 'viridis'
+
+    sns.set_theme(style=sn_style, font_scale=font_scale * 0.9)
 
     if colorby in ['Gene', 'Numerical']:
-        kwargs['palette'] = 'viridis_r'
-        kwargs['legend'] = False
-        kwargs['norm'] = mcolors.Normalize(
+        norm = mcolors.Normalize(
             vmin=data[colorfield].quantile(0.05),
             vmax=data[colorfield].quantile(0.95))
-        sm = cm.ScalarMappable(cmap="viridis",
-                               norm=kwargs['norm'])
+        kwargs['palette'] = cont_cmap
+        kwargs['legend'] = False
+        kwargs['norm'] = norm
+        sm = cm.ScalarMappable(cmap=cont_cmap, norm=norm)
+        sm.set_array([])
 
     sns.scatterplot(data, **kwargs)
+
     if colorby in ['Gene', 'Numerical']:
-        ax.figure.colorbar(sm, ax=ax, label=colorfield)
+        cb = ax.figure.colorbar(sm, ax=ax, fraction=0.046, pad=0.04)
+        cb.set_label(colorfield)
+        cb.ax.set_title('p5–p95', fontsize='small', pad=4)
     elif colorby == 'Categorical':
+        # Enrich legend labels with per-category cell counts
+        counts = data[colorfield].value_counts()
+        n_total = len(data)
+        legend = ax.get_legend()
+        if legend:
+            for text in legend.get_texts():
+                cat = text.get_text()
+                if cat in counts:
+                    pct = counts[cat] / n_total
+                    text.set_text(f'{cat}  ({counts[cat]:,}\u2009|\u2009{pct:.0%})')
         sns.move_legend(ax, loc='upper left', bbox_to_anchor=(1, 1),
                         frameon=False, title=colorfield, fontsize=8)
+
+    # Subtitle: dataset metadata
+    n_cells = db.get('n_cells') or len(data)
+    n_genes = db.get('n_genes')
+    subtitle_parts = [f'n\u202f=\u202f{n_cells:,} cells']
+    if n_genes:
+        subtitle_parts.append(f'{n_genes:,} genes')
+    subtitle = '  |  '.join(subtitle_parts)
+    ax.set_title(f'{colorfield or emb_name}  —  {db["title"]}\n{subtitle}')
 
 
 showplot(

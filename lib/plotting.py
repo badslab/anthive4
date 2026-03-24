@@ -12,16 +12,20 @@ from typing import Optional
 import matplotlib
 matplotlib.use('Agg')  # non-interactive backend — must precede pyplot import
 import matplotlib.pyplot as plt
+import matplotlib.colors as mcolors
+import matplotlib.cm as cm
 from matplotlib.figure import Figure as MplFigure
 import seaborn as sns
 import pandas as pd
 
 
 _DEFAULT_PALETTE = 'tab20'
+_DEFAULT_COLORMAP = 'viridis'
+_DEFAULT_STYLE = 'ticks'
 
 
-def _setup_style() -> None:
-    sns.set_theme(style='ticks', font_scale=0.9)
+def _setup_style(style: str = _DEFAULT_STYLE, font_scale: float = 1.0) -> None:
+    sns.set_theme(style=style, font_scale=font_scale * 0.9)
 
 
 def _render_png(fig: MplFigure, dpi: int) -> bytes:
@@ -46,7 +50,11 @@ def plot_umap(
     point_size: float = 3,
     alpha: float = 0.8,
     palette: str = _DEFAULT_PALETTE,
+    colormap: str = _DEFAULT_COLORMAP,
+    font_scale: float = 1.0,
+    style: str = _DEFAULT_STYLE,
     title: Optional[str] = None,
+    subtitle: Optional[str] = None,
 ) -> bytes:
     """UMAP scatter plot, optionally colored by gene / category / numerical.
 
@@ -59,10 +67,14 @@ def plot_umap(
         dpi:          Output resolution.
         point_size:   Scatter point size (s=).
         alpha:        Point transparency (0–1).
-        palette:      Seaborn palette name for categorical data.
-        title:        Override plot title.
+        palette:      Seaborn/matplotlib palette name for categorical data.
+        colormap:     Matplotlib colormap name for continuous (numerical/gene) data.
+        font_scale:   Relative font scale (1.0 = default). Applied multiplicatively.
+        style:        Seaborn figure style ('ticks', 'whitegrid', 'darkgrid', 'white', 'dark').
+        title:        Override plot title (default: color_field name).
+        subtitle:     Optional second line shown below the title (e.g. dataset info).
     """
-    _setup_style()
+    _setup_style(style=style, font_scale=font_scale)
     fig, ax = plt.subplots(figsize=(width, height))
 
     # The embedding columns are always the last two (after cell_name)
@@ -70,6 +82,7 @@ def plot_umap(
     y_col = embedding_df.columns[-1]
 
     plot_df = embedding_df.copy()
+    n_cells = len(plot_df)
 
     if color_df is not None and color_field:
         color_values = color_df.set_index('cell_name')[color_field]
@@ -85,21 +98,24 @@ def plot_umap(
             alpha=alpha,
             ax=ax,
         )
-        if color_type == 'categorical':
+
+        if color_type in ('numerical', 'gene'):
+            vmin = float(plot_df[color_field].quantile(0.05))
+            vmax = float(plot_df[color_field].quantile(0.95))
+            norm = mcolors.Normalize(vmin=vmin, vmax=vmax)
+            scatter_kwargs['palette'] = colormap
+            scatter_kwargs['norm'] = norm
+            scatter_kwargs['legend'] = False
+            sns.scatterplot(**scatter_kwargs)
+            sm = cm.ScalarMappable(cmap=colormap, norm=norm)
+            sm.set_array([])
+            cb = fig.colorbar(sm, ax=ax, fraction=0.046, pad=0.04)
+            cb.set_label(color_field)
+            cb.ax.set_title('p5–p95', fontsize='small', pad=4)
+        else:  # categorical
             scatter_kwargs['palette'] = palette
-
-        sns.scatterplot(**scatter_kwargs)
-
-        legend = ax.get_legend()
-        if legend and color_type == 'categorical':
-            n_cats = int(plot_df[color_field].nunique())
-            if n_cats > 12:
-                ax.legend(
-                    bbox_to_anchor=(1.02, 1), loc='upper left',
-                    fontsize=6, markerscale=2, title=color_field,
-                )
-            else:
-                ax.legend(fontsize=8, markerscale=2, title=color_field)
+            sns.scatterplot(**scatter_kwargs)
+            _enrich_categorical_legend(ax, plot_df, color_field)
     else:
         sns.scatterplot(
             data=plot_df,
@@ -112,12 +128,54 @@ def plot_umap(
             ax=ax,
         )
 
-    ax.set_xlabel(str(x_col).replace('dim_', 'Dim '))
-    ax.set_ylabel(str(y_col).replace('dim_', 'Dim '))
-    ax.set_title(title or (color_field or 'UMAP'))
+    ax.set_xlabel(str(x_col).replace('dim_', 'UMAP '))
+    ax.set_ylabel(str(y_col).replace('dim_', 'UMAP '))
+
+    main_title = title or (color_field or 'UMAP')
+    cell_str = f'n\u202f=\u202f{n_cells:,}'
+    if subtitle:
+        full_title = f'{main_title}  ({cell_str})\n{subtitle}'
+    else:
+        full_title = f'{main_title}  ({cell_str})'
+    ax.set_title(full_title)
+
     sns.despine(ax=ax)
 
     return _render_png(fig, dpi)
+
+
+def _enrich_categorical_legend(
+    ax: plt.Axes,
+    plot_df: pd.DataFrame,
+    color_field: str,
+) -> None:
+    """Replace plain category labels in the legend with label (count, pct) form.
+
+    Also positions the legend: outside the axes when there are many categories,
+    inside (upper-right) when few.
+    """
+    counts = plot_df[color_field].value_counts()
+    n_total = len(plot_df)
+    n_cats = int(plot_df[color_field].nunique())
+
+    legend = ax.get_legend()
+    if legend is None:
+        return
+
+    for text in legend.get_texts():
+        cat = text.get_text()
+        if cat in counts:
+            pct = counts[cat] / n_total
+            text.set_text(f'{cat}  ({counts[cat]:,}\u2009|\u2009{pct:.0%})')
+
+    if n_cats > 12:
+        ax.legend(
+            bbox_to_anchor=(1.02, 1), loc='upper left',
+            fontsize=6, markerscale=2, title=color_field,
+            frameon=False,
+        )
+    else:
+        ax.legend(fontsize=8, markerscale=2, title=color_field, frameon=False)
 
 
 # ── Gene expression distribution ──────────────────────────────────────────────
