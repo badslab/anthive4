@@ -1,6 +1,5 @@
-import matplotlib.cm as cm
 import matplotlib.colors as mcolors
-import matplotlib.pyplot as plt
+import numpy as np
 import seaborn as sns
 import streamlit as st
 import util
@@ -70,24 +69,21 @@ data[colorfield] = gd
 
 
 def plotfunc(ax):
-    kwargs = dict(x=ekey0, y=ekey1, linewidth=0, ax=ax,
-                  hue=colorfield)
-
-    _CONT_CMAPS = ['viridis', 'plasma', 'magma', 'inferno', 'cividis',
+    _CONT_CMAPS = ['cividis', 'viridis', 'plasma', 'magma', 'inferno',
                    'mako', 'rocket', 'Blues', 'Reds', 'YlOrRd', 'RdBu_r']
     _SNS_STYLES = ['ticks', 'whitegrid', 'darkgrid', 'white', 'dark']
 
     with st.expander("Plot Tweaks", expanded=False):
         c1, c2 = st.columns(2)
         with c1:
-            kwargs['s'] = util.p_number_input(
+            point_size = util.p_number_input(
                 'Point size', value=3, min_value=1,
                 max_value=100, key='ps')
             sn_style = util.p_selectbox(
                 'Figure style', options=_SNS_STYLES,
                 key='snstyle', default_value='ticks')
         with c2:
-            kwargs['alpha'] = util.p_number_input(
+            alpha = util.p_number_input(
                 'Alpha', key='a', value=0.9, max_value=1.0,
                 min_value=0.0)
             font_scale = util.p_number_input(
@@ -97,41 +93,56 @@ def plotfunc(ax):
         if colorby in ['Gene', 'Numerical']:
             cont_cmap = util.p_selectbox(
                 'Colormap', options=_CONT_CMAPS,
-                key='cmap', default_value='viridis')
+                key='cmap', default_value='cividis')
         else:
-            cont_cmap = 'viridis'
+            cont_cmap = 'cividis'
 
     sns.set_theme(style=sn_style, font_scale=font_scale * 0.9)
 
     if colorby in ['Gene', 'Numerical']:
-        norm = mcolors.Normalize(
-            vmin=data[colorfield].quantile(0.05),
-            vmax=data[colorfield].quantile(0.95))
-        kwargs['palette'] = cont_cmap
-        kwargs['legend'] = False
-        kwargs['norm'] = norm
-        sm = cm.ScalarMappable(cmap=cont_cmap, norm=norm)
-        sm.set_array([])
+        vals = data[colorfield].values.astype(float)
+        p5  = float(np.nanquantile(vals, 0.05))
+        p50 = float(np.nanquantile(vals, 0.50))
+        p95 = float(np.nanquantile(vals, 0.95))
+        mean_val = float(np.nanmean(vals))
+        norm = mcolors.Normalize(vmin=p5, vmax=p95)
+        # Use matplotlib scatter directly to guarantee a proper colorbar
+        sc = ax.scatter(
+            data[ekey0].values, data[ekey1].values,
+            c=vals, cmap=cont_cmap, norm=norm,
+            s=point_size, alpha=alpha, linewidths=0,
+        )
+        cb = ax.figure.colorbar(sc, ax=ax, fraction=0.046, pad=0.04)
+        fmt = '.3g'
+        cb.set_label(
+            f'{colorfield}\n'
+            f'p5 = {p5:{fmt}}   median = {p50:{fmt}}   p95 = {p95:{fmt}}\n'
+            f'mean = {mean_val:{fmt}}',
+            fontsize=9, labelpad=8,
+        )
+    else:
+        sns.scatterplot(
+            data, x=ekey0, y=ekey1, hue=colorfield,
+            linewidth=0, s=point_size, alpha=alpha, ax=ax,
+        )
 
-    sns.scatterplot(data, **kwargs)
-
-    if colorby in ['Gene', 'Numerical']:
-        cb = ax.figure.colorbar(sm, ax=ax, fraction=0.046, pad=0.04)
-        cb.set_label(colorfield)
-        cb.ax.set_title('p5–p95', fontsize='small', pad=4)
-    elif colorby == 'Categorical':
+    if colorby == 'Categorical':
         # Enrich legend labels with per-category cell counts
         counts = data[colorfield].value_counts()
         n_total = len(data)
+        n_cats = int(data[colorfield].nunique())
         legend = ax.get_legend()
         if legend:
             for text in legend.get_texts():
                 cat = text.get_text()
                 if cat in counts:
                     pct = counts[cat] / n_total
-                    text.set_text(f'{cat}  ({counts[cat]:,}\u2009|\u2009{pct:.0%})')
+                    text.set_text(f'{cat}  ({counts[cat]:,}\u2009|\u2009{pct:.1%})')
+        font_sz = max(7, min(10, 120 // max(n_cats, 1)))
         sns.move_legend(ax, loc='upper left', bbox_to_anchor=(1, 1),
-                        frameon=False, title=colorfield, fontsize=8)
+                        frameon=False, title=colorfield,
+                        title_fontsize=10, fontsize=font_sz,
+                        markerscale=2)
 
     # Subtitle: dataset metadata
     n_cells = db.get('n_cells') or len(data)

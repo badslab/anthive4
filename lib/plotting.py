@@ -13,14 +13,14 @@ import matplotlib
 matplotlib.use('Agg')  # non-interactive backend — must precede pyplot import
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
-import matplotlib.cm as cm
+import numpy as np
 from matplotlib.figure import Figure as MplFigure
 import seaborn as sns
 import pandas as pd
 
 
 _DEFAULT_PALETTE = 'tab20'
-_DEFAULT_COLORMAP = 'viridis'
+_DEFAULT_COLORMAP = 'cividis'
 _DEFAULT_STYLE = 'ticks'
 
 
@@ -88,33 +88,33 @@ def plot_umap(
         color_values = color_df.set_index('cell_name')[color_field]
         plot_df[color_field] = color_values.reindex(plot_df['cell_name'].values).values
 
-        scatter_kwargs: dict = dict(
-            data=plot_df,
-            x=x_col,
-            y=y_col,
-            hue=color_field,
-            linewidth=0,
-            s=point_size,
-            alpha=alpha,
-            ax=ax,
-        )
-
         if color_type in ('numerical', 'gene'):
-            vmin = float(plot_df[color_field].quantile(0.05))
-            vmax = float(plot_df[color_field].quantile(0.95))
-            norm = mcolors.Normalize(vmin=vmin, vmax=vmax)
-            scatter_kwargs['palette'] = colormap
-            scatter_kwargs['norm'] = norm
-            scatter_kwargs['legend'] = False
-            sns.scatterplot(**scatter_kwargs)
-            sm = cm.ScalarMappable(cmap=colormap, norm=norm)
-            sm.set_array([])
-            cb = fig.colorbar(sm, ax=ax, fraction=0.046, pad=0.04)
-            cb.set_label(color_field)
-            cb.ax.set_title('p5–p95', fontsize='small', pad=4)
+            vals = plot_df[color_field].values.astype(float)
+            p5   = float(np.nanquantile(vals, 0.05))
+            p50  = float(np.nanquantile(vals, 0.50))
+            p95  = float(np.nanquantile(vals, 0.95))
+            mean_val = float(np.nanmean(vals))
+            norm = mcolors.Normalize(vmin=p5, vmax=p95)
+            # Use matplotlib scatter directly for a guaranteed colorbar
+            sc = ax.scatter(
+                plot_df[x_col].values, plot_df[y_col].values,
+                c=vals, cmap=colormap, norm=norm,
+                s=point_size, alpha=alpha, linewidths=0,
+            )
+            cb = fig.colorbar(sc, ax=ax, fraction=0.046, pad=0.04)
+            fmt = '.3g'
+            cb.set_label(
+                f'{color_field}\n'
+                f'p5 = {p5:{fmt}}   median = {p50:{fmt}}   p95 = {p95:{fmt}}\n'
+                f'mean = {mean_val:{fmt}}',
+                fontsize=9, labelpad=8,
+            )
         else:  # categorical
-            scatter_kwargs['palette'] = palette
-            sns.scatterplot(**scatter_kwargs)
+            sns.scatterplot(
+                data=plot_df, x=x_col, y=y_col,
+                hue=color_field, palette=palette,
+                linewidth=0, s=point_size, alpha=alpha, ax=ax,
+            )
             _enrich_categorical_legend(ax, plot_df, color_field)
     else:
         sns.scatterplot(
@@ -166,16 +166,19 @@ def _enrich_categorical_legend(
         cat = text.get_text()
         if cat in counts:
             pct = counts[cat] / n_total
-            text.set_text(f'{cat}  ({counts[cat]:,}\u2009|\u2009{pct:.0%})')
+            text.set_text(f'{cat}  ({counts[cat]:,}\u2009|\u2009{pct:.1%})')
 
+    font_sz = max(7, min(10, 120 // max(n_cats, 1)))
     if n_cats > 12:
         ax.legend(
             bbox_to_anchor=(1.02, 1), loc='upper left',
-            fontsize=6, markerscale=2, title=color_field,
+            fontsize=font_sz, markerscale=2,
+            title=color_field, title_fontsize=10,
             frameon=False,
         )
     else:
-        ax.legend(fontsize=8, markerscale=2, title=color_field, frameon=False)
+        ax.legend(fontsize=font_sz, markerscale=2,
+                  title=color_field, title_fontsize=10, frameon=False)
 
 
 # ── Gene expression distribution ──────────────────────────────────────────────
