@@ -116,13 +116,26 @@ def main() -> None:
         host=args.host,
         port=args.port,
         instructions=(
-            'Anthive is a single-cell RNA-seq data browser. '
-            'Use search_datasets to discover relevant studies by organism, '
-            'cell type, tissue, or disease. Use get_dataset_info for details '
-            'and search_genes to confirm gene names before plotting. '
-            'Plot tools (plot_umap, plot_gene_distribution, plot_by_category, '
-            'plot_numerical) return a URL to a PNG image — share the URL with '
-            'the user so they can open it in their browser. '
+            'Anthive is a single-cell RNA-seq / scRNA-seq data browser and analysis '
+            'server. It holds curated AnnData datasets (cells × genes) covering '
+            'multiple organisms, tissues, cell types, and diseases. '
+            'When a user asks about single-cell data, transcriptomics, gene expression, '
+            'cell types, UMAP embeddings, or wants to explore a biological dataset, '
+            'use this server. '
+            '\n\n'
+            'Workflow: (1) call search_datasets to find relevant studies, '
+            '(2) call get_dataset_info to inspect available embeddings, categorical '
+            'and numerical metadata fields, (3) call search_genes to confirm exact '
+            'gene names before plotting, (4) call a plot tool to generate a figure. '
+            '\n\n'
+            'IMPORTANT — plots return a URL, not an image: '
+            'plot_umap, plot_gene_distribution, plot_by_category, and plot_numerical '
+            'all return a plain-text URL pointing to a PNG file. '
+            'MCP cannot transmit image data directly. '
+            'Do NOT attempt to embed the URL as a markdown image (![...](...)) — '
+            'it will not render. Instead, present it as a clickable link and tell '
+            'the user to open it in their browser. '
+            '\n\n'
             f'This MCP server is reachable at: {mcp_public_url}'
         ),
     )
@@ -327,6 +340,9 @@ def main() -> None:
     ) -> str:
         """Generate a UMAP embedding scatter plot.
 
+        Returns a URL to a PNG image — present it as a clickable link, not an
+        inline image. The image cannot be displayed directly in the chat.
+
         Provide at most one of gene, category, or numerical to colour the plot.
         If none is given, all cells appear in a single colour.
 
@@ -366,6 +382,9 @@ def main() -> None:
     ) -> str:
         """Plot the expression distribution of a gene across all cells.
 
+        Returns a URL to a PNG image — present it as a clickable link, not an
+        inline image. The image cannot be displayed directly in the chat.
+
         Args:
             db_id:      Dataset identifier (e.g. 'B26/SOF').
             gene:       Gene name (e.g. 'APOE').
@@ -396,6 +415,9 @@ def main() -> None:
         dpi: int = 150,
     ) -> str:
         """Plot values grouped by a categorical field (cell type, condition, …).
+
+        Returns a URL to a PNG image — present it as a clickable link, not an
+        inline image. The image cannot be displayed directly in the chat.
 
         Shows cell counts per category by default, or the distribution of a gene
         or numerical field across categories.
@@ -430,6 +452,9 @@ def main() -> None:
         dpi: int = 150,
     ) -> str:
         """Plot the distribution of a numerical metadata field.
+
+        Returns a URL to a PNG image — present it as a clickable link, not an
+        inline image. The image cannot be displayed directly in the chat.
 
         Without cat: shows ecdf, kde, or histogram.
         With cat:    shows box, violin, or bar grouped by that category.
