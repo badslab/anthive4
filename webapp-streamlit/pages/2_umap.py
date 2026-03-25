@@ -154,8 +154,38 @@ def plotfunc(ax):
     ax.set_title(f'{colorfield or emb_name}  —  {db["title"]}\n{subtitle}')
 
 
+n_cells = db.get('n_cells') or len(data)
+n_genes = db.get('n_genes')
+_ds = f'"{db["groupname"]}" — "{db["title"]}" ({n_cells:,} cells' + (f', {n_genes:,} genes' if n_genes else '') + ')'
+
+if colorby == 'Gene':
+    _vals = data[colorfield].dropna()
+    _nonzero = (_vals > 0).mean()
+    umap_legend = (
+        f"UMAP embedding of {_ds} colored by expression of *{colorfield}* "
+        f"(layer: {db['layer']}). "
+        f"{_nonzero:.1%} of cells express this gene. "
+        f"Mean = {_vals.mean():.3g}, median = {_vals.median():.3g}. "
+        f"Color scale (cividis) spans the 5th–95th percentile range."
+    )
+elif colorby == 'Numerical':
+    _vals = data[colorfield].dropna()
+    umap_legend = (
+        f"UMAP embedding of {_ds} colored by *{colorfield}* (numerical metadata). "
+        f"Mean = {_vals.mean():.3g}, median = {_vals.median():.3g}, "
+        f"std = {_vals.std():.3g}. "
+        f"Color scale (cividis) spans the 5th–95th percentile range."
+    )
+else:
+    _n_cats = data[colorfield].nunique()
+    umap_legend = (
+        f"UMAP embedding of {_ds} colored by *{colorfield}* ({_n_cats} categories). "
+        f"Each dot represents one cell; colors denote distinct {colorfield} categories."
+    )
+
 showplot(
     plotfunc,
     basename=f"{db['groupname']}_{db['title']}_umap",
     rawdata=data,
+    legend=umap_legend,
 )

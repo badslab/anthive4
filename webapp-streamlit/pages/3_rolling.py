@@ -54,6 +54,12 @@ df['__x'] = range(len(df))
 
 _SNS_STYLES = ['ticks', 'whitegrid', 'darkgrid', 'white', 'dark']
 
+with st.sidebar:
+    windowsize = util.p_number_input(
+        'Window size', key='ws',
+        min_value=5, max_value=len(df) // 2,
+        value=len(df) // 10)
+
 
 def plotfunc(ax):
     kwargs = dict()
@@ -65,10 +71,6 @@ def plotfunc(ax):
                 'Figure style', options=_SNS_STYLES,
                 key='snstyle', default_value='ticks')
         with c2:
-            windowsize = util.p_number_input(
-                'Window size', key='ws',
-                min_value=5, max_value=len(df) // 2,
-                value = len(df) // 10)
             kwargs['alpha'] = util.p_number_input(
                 'Alpha', key='a', value=0.9, max_value=1.0,
                 min_value=0.0)
@@ -109,8 +111,18 @@ def plotfunc(ax):
     ax.set_title(f'{plotfield} vs {sortfield}\n{subtitle}')
 
 
+legend = (
+    f"Rolling mean of *{plotfield}* sorted by *{sortfield}* "
+    f"(window = {windowsize} cells, {len(df):,} total cells) "
+    f"from \"{db['groupname']}\" — \"{db['title']}\". "
+    f"Shaded band shows the 95% confidence interval of the rolling mean. "
+    f"Overall *{plotfield}*: mean = {df[plotfield].mean():.3g}, "
+    f"median = {df[plotfield].median():.3g}."
+)
+
 showplot(
     plotfunc,
     basename=f"{db['groupname']}_{db['title']}_rolling",
     rawdata=df,
+    legend=legend,
 )

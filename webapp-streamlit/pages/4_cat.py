@@ -109,14 +109,25 @@ def plotfunc(ax, plot_type, y_type, cat_field, y_field):
         ax.set_title(f'{y_field} by {cat_field}  ({plot_type})\n{subtitle}')
 
 
+n_cells = len(gd)
+n_cats = len(cat_order)
 if y_type == 'Count':
-    legend = (f"Cell counts per *{cat_field}* category "
-              f"from \"{db['groupname']}\" - \"{db['title']}\".")
+    legend = (
+        f"Cell counts per *{cat_field}* category ({n_cats} categories, {n_cells:,} total cells) "
+        f"from \"{db['groupname']}\" — \"{db['title']}\". "
+        f"Largest category: {cat_order[0]} ({gd[cat_field].value_counts().iloc[0]:,} cells, "
+        f"{gd[cat_field].value_counts().iloc[0]/n_cells:.1%})."
+    )
     basename_suffix = "count"
 else:
-    legend = (f"{plot_type.capitalize()} plot of *{y_field}* ({y_type.lower()}) "
-              f"per *{cat_field}* category "
-              f"from \"{db['groupname']}\" - \"{db['title']}\".")
+    vals = gd[y_field].dropna()
+    legend = (
+        f"{plot_type.capitalize()} plot of *{y_field}* ({y_type.lower()}) "
+        f"by *{cat_field}* ({n_cats} categories, {n_cells:,} cells) "
+        f"from \"{db['groupname']}\" — \"{db['title']}\". "
+        f"Overall: mean = {vals.mean():.3g}, median = {vals.median():.3g}, "
+        f"std = {vals.std():.3g}."
+    )
     basename_suffix = y_field
 
 

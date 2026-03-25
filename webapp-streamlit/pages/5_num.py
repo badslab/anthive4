@@ -101,14 +101,25 @@ def plotfunc(ax, plot_type, num_field, cat_field):
         ax.set_title(f'{num_field}  ({plot_type})\n{subtitle}')
 
 
+vals = gd[num_field].dropna()
+n_cells = len(gd)
 if cat_field:
-    legend = (f"{plot_type.capitalize()} plot of *{num_field}* (numerical) "
-              f"per *{cat_field}* category "
-              f"from \"{db['groupname']}\" - \"{db['title']}\".")
+    n_cats = gd[cat_field].nunique()
+    legend = (
+        f"{plot_type.capitalize()} plot of *{num_field}* (numerical) "
+        f"by *{cat_field}* ({n_cats} categories, {n_cells:,} cells) "
+        f"from \"{db['groupname']}\" — \"{db['title']}\". "
+        f"Overall: mean = {vals.mean():.3g}, median = {vals.median():.3g}, "
+        f"std = {vals.std():.3g}."
+    )
     basename_suffix = f"{num_field}_by_{cat_field}"
 else:
-    legend = (f"{plot_type.capitalize()} plot of *{num_field}* (numerical) "
-              f"from \"{db['groupname']}\" - \"{db['title']}\".")
+    legend = (
+        f"{plot_type.capitalize()} plot of *{num_field}* (numerical, {n_cells:,} cells) "
+        f"from \"{db['groupname']}\" — \"{db['title']}\". "
+        f"Mean = {vals.mean():.3g}, median = {vals.median():.3g}, "
+        f"std = {vals.std():.3g}, range = [{vals.min():.3g}, {vals.max():.3g}]."
+    )
     basename_suffix = num_field
 
 

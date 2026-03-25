@@ -20,8 +20,11 @@ with st.sidebar:
     plot_type = util.p_selectbox('Plot', ['ecdf', 'kde', 'histogram'], key='plot')
 
 legend = f"""
-{plot_type.capitalize()} plot of *{gene}* gene in layer "{db['layer']}"
-from the "{db['groupname']}" - "{db['title']}" database.
+{plot_type.capitalize()} plot of *{gene}* gene expression (layer: "{db['layer']}") \
+from "{db['groupname']}" — "{db['title']}" ({len(gd):,} cells). \
+{(gd[gene] > 0).mean():.1%} of cells express this gene \
+(mean = {gd[gene].mean():.3g}, median = {gd[gene].median():.3g}, \
+std = {gd[gene].std():.3g}).
 """
 
 _SNS_STYLES = ['ticks', 'whitegrid', 'darkgrid', 'white', 'dark']
