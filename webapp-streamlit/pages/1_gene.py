@@ -1,83 +1,84 @@
-import matplotlib.pyplot as plt
-import seaborn
-import seaborn as sns
 import streamlit as st
 import util
+import plotting as lib_plotting  # lib/ added to sys.path by components.py
 from components import database_selector, gene_selector, showplot
 
 import antclient
 
-client = antclient.AnthiveClient()  # Auto-detects from environment or browser location
+client = antclient.AnthiveClient()
 
 with st.sidebar:
     db = database_selector(client)
     gene = gene_selector(client, db)
-
-    gd = client.get_cells(
-        db['id'], genes=[gene], format='dataframe'
-    )
-
+    gd = client.get_cells(db['id'], genes=[gene], format='dataframe')
     plot_type = util.p_selectbox('Plot', ['ecdf', 'kde', 'histogram'], key='plot')
 
-legend = f"""
-{plot_type.capitalize()} plot of *{gene}* gene expression (layer: "{db['layer']}") \
-from "{db['groupname']}" — "{db['title']}" ({len(gd):,} cells). \
-{(gd[gene] > 0).mean():.1%} of cells express this gene \
-(mean = {gd[gene].mean():.3g}, median = {gd[gene].median():.3g}, \
-std = {gd[gene].std():.3g}).
-"""
+# ── Plot tweaks ────────────────────────────────────────────────────────────────
 
 _SNS_STYLES = ['ticks', 'whitegrid', 'darkgrid', 'white', 'dark']
 
+with st.expander("Plot Tweaks", expanded=False):
+    c1, c2 = st.columns(2)
+    with c1:
+        sn_style = util.p_selectbox('Figure style', options=_SNS_STYLES,
+                                    key='snstyle', default_value='ticks')
+        plot_color = util.p_selectbox(
+            'Color', options=['steelblue', 'coral', 'seagreen',
+                              'mediumpurple', 'goldenrod'],
+            key='pcolor', default_value='steelblue')
+    with c2:
+        font_scale = util.p_number_input('Font scale', key='fs', value=1.0,
+                                         min_value=0.5, max_value=3.0)
+        if plot_type == 'histogram':
+            nobins = util.p_number_input('Bins', key='bins',
+                                         min_value=3, max_value=100, value=5)
+        else:
+            nobins = 20
 
-def plotfunc(ax, plot_type):
-    with st.expander("Plot Tweaks", expanded=False):
-        c1, c2 = st.columns(2)
-        with c1:
-            sn_style = util.p_selectbox(
-                'Figure style', options=_SNS_STYLES,
-                key='snstyle', default_value='ticks')
-            plot_color = util.p_selectbox(
-                'Color', options=['steelblue', 'coral', 'seagreen', 'mediumpurple', 'goldenrod'],
-                key='pcolor', default_value='steelblue')
-        with c2:
-            font_scale = util.p_number_input(
-                'Font scale', key='fs', value=1.0,
-                min_value=0.5, max_value=3.0)
+# ── Title / subtitle ──────────────────────────────────────────────────────────
 
-    sns.set_theme(style=sn_style, font_scale=font_scale * 0.9)
+n_cells = len(gd)
+nonzero_pct = (gd[gene] > 0).mean()
+plot_title = f'{gene}  ({plot_type})  —  {db["title"]}'
+subtitle = f'n\u202f=\u202f{n_cells:,} cells  |  {nonzero_pct:.0%} expressing'
 
-    if plot_type == 'ecdf':
-        sns.ecdfplot(gd, x=gene, ax=ax, color=plot_color)
-    elif plot_type == 'kde':
-        sns.kdeplot(gd, x=gene, ax=ax, color=plot_color)
-    elif plot_type == 'histogram':
-        with st.sidebar:
-            nobins = util.p_number_input(
-                "Bins", key="bins",
-                min_value=3, max_value=100, value=5)
 
-        sns.histplot(gd, x=gene, ax=ax, bins=nobins, color=plot_color)
-
-    n_cells = len(gd)
-    nonzero_pct = (gd[gene] > 0).mean()
-    ax.set_title(
-        f'{gene}  ({plot_type})  —  {db["title"]}\n'
-        f'n\u202f=\u202f{n_cells:,} cells  |  {nonzero_pct:.0%} expressing'
+def plot_fn(format='png'):
+    return lib_plotting.plot_gene(
+        data_df=gd,
+        gene_field=gene,
+        plot_type=plot_type,
+        bins=nobins,
+        color=plot_color,
+        font_scale=font_scale,
+        style=sn_style,
+        title=plot_title,
+        subtitle=subtitle,
+        format=format,
     )
 
+
+# ── Figure caption ─────────────────────────────────────────────────────────────
+
+legend = (
+    f"{plot_type.capitalize()} plot of *{gene}* gene expression "
+    f"(layer: \"{db['layer']}\") "
+    f"from \"{db['groupname']}\" — \"{db['title']}\" ({n_cells:,} cells). "
+    f"{nonzero_pct:.1%} of cells express this gene "
+    f"(mean = {gd[gene].mean():.3g}, median = {gd[gene].median():.3g}, "
+    f"std = {gd[gene].std():.3g})."
+)
+
 stat_tab, = showplot(
-    plotfunc,
+    plot_fn,
     basename=f"{db['groupname']}_{db['title']}_gene_{gene}",
     rawdata=gd,
     legend=legend,
-    xtabs=['Stats'],
-    plot_type=plot_type)
+    xtabs=['Stats'])
 
 with stat_tab:
     import pandas as pd
     nonzero = gd[gd[gene] > 0]
-
     stats = pd.Series({
         "Gene": gene,
         "No entries": f"{len(gd):,d}",

@@ -1,7 +1,6 @@
-import matplotlib.pyplot as plt
-import seaborn as sns
 import streamlit as st
 import util
+import plotting as lib_plotting  # lib/ added to sys.path by components.py
 from components import (categorical_selector, database_selector,
                         numerical_selector, showplot)
 
@@ -13,8 +12,7 @@ with st.sidebar:
     db = database_selector(client)
     num_field = numerical_selector(client, db)
 
-    group_by = util.p_selectbox(
-        'Group by', ['None', 'Categorical'], key='grp')
+    group_by = util.p_selectbox('Group by', ['None', 'Categorical'], key='grp')
 
     cat_field = None
     if group_by == 'Categorical':
@@ -25,84 +23,73 @@ with st.sidebar:
 
     plot_type = util.p_selectbox('Plot', plot_types, key='plot')
 
-
 # Fetch data
 if cat_field:
-    gd = client.get_cells(
-        db['id'], metadata=[num_field, cat_field],
-        format='dataframe')
+    gd = client.get_cells(db['id'], metadata=[num_field, cat_field], format='dataframe')
 else:
-    gd = client.get_cells(
-        db['id'], metadata=[num_field],
-        format='dataframe')
+    gd = client.get_cells(db['id'], metadata=[num_field], format='dataframe')
 
+# ── Plot tweaks ────────────────────────────────────────────────────────────────
 
 _SNS_STYLES = ['ticks', 'whitegrid', 'darkgrid', 'white', 'dark']
 _CAT_PALETTES = ['tab20', 'tab10', 'Set2', 'Set3', 'Paired', 'husl', 'hls']
 
+with st.expander("Plot Tweaks", expanded=False):
+    c1, c2 = st.columns(2)
+    with c1:
+        sn_style = util.p_selectbox('Figure style', options=_SNS_STYLES,
+                                    key='snstyle', default_value='ticks')
+        if cat_field:
+            palette = util.p_selectbox('Palette', options=_CAT_PALETTES,
+                                       key='pal', default_value='tab20')
+            plot_color = 'steelblue'
+        else:
+            plot_color = util.p_selectbox(
+                'Color', options=['steelblue', 'coral', 'seagreen',
+                                  'mediumpurple', 'goldenrod'],
+                key='pcolor', default_value='steelblue')
+            palette = 'tab20'
+    with c2:
+        font_scale = util.p_number_input('Font scale', key='fs', value=1.0,
+                                         min_value=0.5, max_value=3.0)
+        if plot_type == 'histogram':
+            nobins = util.p_number_input('Bins', key='bins',
+                                         min_value=3, max_value=100, value=20)
+        else:
+            nobins = 20
 
-def plotfunc(ax, plot_type, num_field, cat_field):
-    with st.expander("Plot Tweaks", expanded=False):
-        c1, c2 = st.columns(2)
-        with c1:
-            sn_style = util.p_selectbox(
-                'Figure style', options=_SNS_STYLES,
-                key='snstyle', default_value='ticks')
-            if cat_field:
-                palette = util.p_selectbox(
-                    'Palette', options=_CAT_PALETTES,
-                    key='pal', default_value='tab20')
-            else:
-                plot_color = util.p_selectbox(
-                    'Color', options=['steelblue', 'coral', 'seagreen', 'mediumpurple', 'goldenrod'],
-                    key='pcolor', default_value='steelblue')
-        with c2:
-            font_scale = util.p_number_input(
-                'Font scale', key='fs', value=1.0,
-                min_value=0.5, max_value=3.0)
+# ── Title / subtitle ──────────────────────────────────────────────────────────
 
-    sns.set_theme(style=sn_style, font_scale=font_scale * 0.9)
+n_cells = len(gd)
+n_cells_str = db.get('n_cells') or n_cells
+subtitle = f'n\u202f=\u202f{n_cells_str:,} cells  |  {db["title"]}'
 
-    if cat_field:
-        cat_order = gd[cat_field].value_counts().index.tolist()
-        n_cats = len(cat_order)
-        cat_colors = sns.color_palette(palette, n_colors=n_cats)
-        cat_counts = gd[cat_field].value_counts()
-        x_labels = [f'{c}\n(n\u202f=\u202f{cat_counts.get(c, 0):,})' for c in cat_order]
-        if plot_type == 'box':
-            sns.boxplot(data=gd, x=cat_field, y=num_field,
-                        order=cat_order, ax=ax, showfliers=False, palette=cat_colors)
-        elif plot_type == 'violin':
-            sns.violinplot(data=gd, x=cat_field, y=num_field,
-                           order=cat_order, ax=ax, palette=cat_colors)
-        elif plot_type == 'bar':
-            sns.barplot(data=gd, x=cat_field, y=num_field,
-                        order=cat_order, ax=ax, palette=cat_colors)
-        ax.set_xticklabels(x_labels)
-        plt.setp(ax.get_xticklabels(), rotation=45, ha='right')
-    elif plot_type == 'ecdf':
-        sns.ecdfplot(gd, x=num_field, ax=ax, color=plot_color)
-    elif plot_type == 'kde':
-        sns.kdeplot(gd, x=num_field, ax=ax, color=plot_color)
-    elif plot_type == 'histogram':
-        with st.sidebar:
-            nobins = util.p_number_input(
-                "Bins", key="bins",
-                min_value=3, max_value=100, value=20)
-        sns.histplot(gd, x=num_field, ax=ax, bins=nobins, color=plot_color)
+if cat_field:
+    plot_title = f'{num_field} by {cat_field}  ({plot_type})'
+else:
+    plot_title = f'{num_field}  ({plot_type})'
 
-    n_cells = len(gd)
-    n_cells_str = db.get('n_cells') or n_cells
-    if cat_field:
-        subtitle = f'n\u202f=\u202f{n_cells_str:,} cells  |  {db["title"]}'
-        ax.set_title(f'{num_field} by {cat_field}  ({plot_type})\n{subtitle}')
-    else:
-        subtitle = f'n\u202f=\u202f{n_cells_str:,} cells  |  {db["title"]}'
-        ax.set_title(f'{num_field}  ({plot_type})\n{subtitle}')
 
+def plot_fn(format='png'):
+    return lib_plotting.plot_num(
+        data_df=gd,
+        num_field=num_field,
+        cat_field=cat_field,
+        plot_type=plot_type,
+        bins=nobins,
+        color=plot_color,
+        palette=palette,
+        font_scale=font_scale,
+        style=sn_style,
+        title=plot_title,
+        subtitle=subtitle,
+        format=format,
+    )
+
+
+# ── Figure caption ─────────────────────────────────────────────────────────────
 
 vals = gd[num_field].dropna()
-n_cells = len(gd)
 if cat_field:
     n_cats = gd[cat_field].nunique()
     legend = (
@@ -122,17 +109,12 @@ else:
     )
     basename_suffix = num_field
 
-
 stats_tab, = showplot(
-    plotfunc,
+    plot_fn,
     basename=f"{db['groupname']}_{db['title']}_num_{basename_suffix}",
     rawdata=gd,
     legend=legend,
-    xtabs=['Stats'],
-    plot_type=plot_type,
-    num_field=num_field,
-    cat_field=cat_field,
-)
+    xtabs=['Stats'])
 
 with stats_tab:
     import pandas as pd

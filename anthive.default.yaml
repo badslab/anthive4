@@ -75,3 +75,10 @@ mcp:
   #   https://data.nevel.eu/mcp/<token>
   # Defaults to http://<host>:<port>/mcp when null.
   mcp_url: null
+
+  # Base URL of the Streamlit app, used to generate interactive deep-links.
+  # When set, each plot tool also returns a Streamlit URL pre-filled with
+  # all plot parameters so the user can open and tweak the view interactively.
+  # Example: https://data.nevel.eu/streamlit
+  # Defaults to null (deep-links not generated).
+  streamlit_url: null

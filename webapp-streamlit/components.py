@@ -1,16 +1,24 @@
 
 import io
+import sys
+from pathlib import Path
 from functools import partial
-import matplotlib.pyplot as plt
 import streamlit as st
-import util
-import seaborn as sns
 
-def showplot(func, basename, rawdata=None, legend=None,
-             xtabs=None, **kwargs):
-    fig = plt.figure()
-    ax = fig.gca()
+# Make lib/ importable from pages
+_lib_dir = str(Path(__file__).parent.parent / 'lib')
+if _lib_dir not in sys.path:
+    sys.path.insert(0, _lib_dir)
 
+
+def showplot(plot_fn, basename, rawdata=None, legend=None, xtabs=None):
+    """Render a plot and provide download / data tabs.
+
+    plot_fn: callable(format='png') -> bytes
+        Called with format='png' for display and the Download tab.
+        Called with format='svg' when the user requests SVG download.
+        All plot parameters should be captured in the closure.
+    """
     if xtabs is None:
         xtabs_ = []
     else:
@@ -28,50 +36,35 @@ def showplot(func, basename, rawdata=None, legend=None,
         tab_plot, tab_download, *moretabs = tabs
 
     with tab_plot:
-
-        # create the plot!
-        func(ax, **kwargs)
-        sns.despine()
-
-        st.pyplot(fig)
+        st.image(plot_fn())
         if legend is not None:
             st.markdown(f"**Legend:** {legend}")
+
     if rawdata is not None:
         with tab_data:  # type: ignore
             st.dataframe(rawdata.head(200))
 
     with tab_download:
-
         whatlist = ['Image/png', 'Image/svg']
         if rawdata is not None:
             whatlist.append('Raw data/tsv')
 
-        what = st.selectbox('What would you like to download?',
-                            whatlist)
-
-        def prep_download_image(fmt):
-            # Save to bytes buffer
-            buf = io.BytesIO()
-            fig.savefig(buf, format=fmt, dpi=180, bbox_inches='tight')
-            plt.close(fig)  # Important: close figure to free memory
-            buf.seek(0)  # Reset buffer position
-            return buf.getvalue()
+        what = st.selectbox('What would you like to download?', whatlist)
 
         def dataframe_to_tsv_bytes():
-            """Convert pandas DataFrame to TSV bytes for download"""
             import pandas as pd
             buf = io.StringIO()
             assert isinstance(rawdata, pd.DataFrame)
             rawdata.to_csv(buf, sep='\t', index=False)
             buf.seek(0)
-            return buf.getvalue().encode('utf-8')  # Convert string to bytes
+            return buf.getvalue().encode('utf-8')
 
         if what == 'Image/png':
-            prep_function = partial(prep_download_image, 'png')
+            prep_function = lambda: plot_fn(format='png')
             filename = f"{basename}.png"
             mime = "image/png"
         elif what == 'Image/svg':
-            prep_function = partial(prep_download_image, 'svg')
+            prep_function = lambda: plot_fn(format='svg')
             filename = f"{basename}.svg"
             mime = "image/svg+xml"
         elif what == "Raw data/tsv":
@@ -81,9 +74,8 @@ def showplot(func, basename, rawdata=None, legend=None,
         else:
             st.stop()
 
-        # Single prepare button
         if st.button("Prepare Download", type="primary"):
-            with st.spinner("Preparing {what} for download ..."):
+            with st.spinner(f"Preparing {what} for download ..."):
                 raw = prep_function()
                 st.download_button(
                     f'Download {filename}',

@@ -99,6 +99,12 @@ def _parse_args() -> argparse.Namespace:
         help='Public-facing MCP URL shown at startup and passed to LLM clients '
              '(e.g. https://data.nevel.eu/mcp/<token>)',
     )
+    parser.add_argument(
+        '--streamlit-url', default=cfg.get('streamlit_url'),
+        help='Base URL of the Streamlit app for generating interactive deep-links '
+             '(e.g. https://data.nevel.eu/streamlit). When set, each plot tool '
+             'also returns a pre-filled Streamlit URL.',
+    )
     return parser.parse_args()
 
 
@@ -110,6 +116,7 @@ def main() -> None:
     plots_dir = Path(args.plots_dir) if args.plots_dir else None
     public_url = args.public_url.rstrip('/')
     mcp_public_url = (args.mcp_url or f'http://{args.host}:{args.port}/mcp').rstrip('/')
+    streamlit_base = args.streamlit_url.rstrip('/') if args.streamlit_url else None
 
     mcp = FastMCP(
         name='anthive',
@@ -141,10 +148,11 @@ def main() -> None:
     )
 
     print(f'Anthive MCP server')
-    print(f'  MCP URL:    {mcp_public_url}')
-    print(f'  API URL:    {api_base_url}')
-    print(f'  Plots dir:  {plots_dir or "(none — using data: URIs)"}')
-    print(f'  Public URL: {public_url}')
+    print(f'  MCP URL:       {mcp_public_url}')
+    print(f'  API URL:       {api_base_url}')
+    print(f'  Plots dir:     {plots_dir or "(none — using data: URIs)"}')
+    print(f'  Public URL:    {public_url}')
+    print(f'  Streamlit URL: {streamlit_base or "(not configured — deep-links disabled)"}')
 
     # ── API helpers ────────────────────────────────────────────────────────────
 
@@ -184,6 +192,27 @@ def main() -> None:
         plot_filename = f"{uuid.uuid4().hex}.png"
         (plots_dir / plot_filename).write_bytes(png_bytes)
         return f"{public_url}/plots/{plot_filename}"
+
+    def _streamlit_link(page: str, **params) -> str:
+        """Return a Streamlit deep-link URL, or empty string if not configured.
+
+        page: Streamlit page path segment, e.g. 'umap', 'gene', 'cat', 'num'.
+        params: URL query parameters (None values are omitted).
+        """
+        if not streamlit_base:
+            return ''
+        from urllib.parse import urlencode, quote
+        qs = urlencode({k: v for k, v in params.items() if v is not None})
+        return f'{streamlit_base}/{page}?{qs}'
+
+    def _plot_result(image_url: str, streamlit_url: str) -> str:
+        """Format the return value for a plot tool."""
+        if streamlit_url:
+            return (
+                f'Image URL: {image_url}\n'
+                f'Interactive Streamlit view (open to tweak): {streamlit_url}'
+            )
+        return image_url
 
     # ── tools ──────────────────────────────────────────────────────────────────
 
@@ -367,7 +396,24 @@ def main() -> None:
             width=width, height=height, dpi=dpi,
             point_size=point_size, alpha=alpha, palette=palette,
         )
-        return _save_plot_url(png_bytes)
+        image_url = _save_plot_url(png_bytes)
+        # Build Streamlit deep-link (colby/field keys match util.p_selectbox keys)
+        if gene:
+            sl = _streamlit_link('umap', db=db_id, emb=embedding,
+                                 colby='Gene', gene=gene,
+                                 ps=point_size, a=alpha)
+        elif category:
+            sl = _streamlit_link('umap', db=db_id, emb=embedding,
+                                 colby='Categorical', cat=category,
+                                 ps=point_size, a=alpha)
+        elif numerical:
+            sl = _streamlit_link('umap', db=db_id, emb=embedding,
+                                 colby='Numerical', num=numerical,
+                                 ps=point_size, a=alpha)
+        else:
+            sl = _streamlit_link('umap', db=db_id, emb=embedding,
+                                 ps=point_size, a=alpha)
+        return _plot_result(image_url, sl)
 
     @mcp.tool()
     def plot_gene_distribution(
@@ -400,7 +446,9 @@ def main() -> None:
             gene=gene, plot_type=plot_type, layer=layer,
             bins=bins, width=width, height=height, dpi=dpi,
         )
-        return _save_plot_url(png_bytes)
+        image_url = _save_plot_url(png_bytes)
+        sl = _streamlit_link('gene', db=db_id, gene=gene, plot=plot_type)
+        return _plot_result(image_url, sl)
 
     @mcp.tool()
     def plot_by_category(
@@ -438,7 +486,13 @@ def main() -> None:
             cat=cat, y=y, y_type=y_type, plot_type=plot_type,
             layer=layer, width=width, height=height, dpi=dpi,
         )
-        return _save_plot_url(png_bytes)
+        image_url = _save_plot_url(png_bytes)
+        # y_type mapping: 'count' → 'Count', 'gene' → 'Gene', 'numerical' → 'Numerical'
+        sl = _streamlit_link('cat', db=db_id, cat=cat,
+                             ytype=y_type.capitalize(), gene=y if y_type == 'gene' else None,
+                             num=y if y_type == 'numerical' else None,
+                             plot=plot_type)
+        return _plot_result(image_url, sl)
 
     @mcp.tool()
     def plot_numerical(
@@ -475,7 +529,11 @@ def main() -> None:
             num=num, cat=cat, plot_type=plot_type,
             bins=bins, width=width, height=height, dpi=dpi,
         )
-        return _save_plot_url(png_bytes)
+        image_url = _save_plot_url(png_bytes)
+        sl = _streamlit_link('num', db=db_id, num=num,
+                             grp='Categorical' if cat else None,
+                             cat=cat, plot=plot_type)
+        return _plot_result(image_url, sl)
 
     # ── run ────────────────────────────────────────────────────────────────────
 
