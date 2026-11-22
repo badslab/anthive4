@@ -376,6 +376,8 @@ def test_a_failed_download_restores_the_released_duckdb_and_rescans(ant_sync, mo
     assert paths[-1] == '/admin/rescan'
 
 
+@pytest.mark.skipif(Path('/.dockerenv').exists() or Path('/run/.containerenv').exists(),
+                    reason='inside a container ant-sync rightly stays silent (CI runs in one)')
 def test_container_only_api_url_is_warned_on_the_host(ant_sync, monkeypatch, capsys):
     monkeypatch.delenv('ANTHIVE_API_URL', raising=False)
     monkeypatch.setitem(ant_sync._API_URL_WARNED, 'done', False)

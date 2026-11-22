@@ -459,6 +459,8 @@ def test_endpoint_created_duplicate_invalid_and_groups(tmp_path, monkeypatch):
     assert notpdf.status_code == 415
 
 
+@pytest.mark.skipif(hasattr(os, 'geteuid') and os.geteuid() == 0,
+                    reason='root writes through chmod 0555')
 def test_endpoint_unwritable_library_is_a_clear_error(tmp_path, monkeypatch):
     lib = make_library(tmp_path)
     client, after = _serve_app(tmp_path, monkeypatch, lib)

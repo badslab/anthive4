@@ -42,7 +42,16 @@ test:
   before_script:
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends make git >/dev/null
     - pip install --quiet "uv==${UV_VERSION}"
-    - git config --global user.email ci@example.invalid && git config --global user.name CI
+    # The deployment tool tests call `docker image inspect|ls` and expect a CLI that
+    # answers; the job has no Docker. This stand-in answers like a CLI without
+    # a daemon (exit 1), which is what those tests see on a host without the
+    # images.
+    - printf '#!/bin/sh\necho "Cannot connect to the Docker daemon (CI stand-in)" >&2\nexit 1\n' > /usr/local/bin/docker
+    - chmod 755 /usr/local/bin/docker
+    # Run as an unprivileged user, as the image does: root ignores file modes,
+    # so permission tests would pass or fail for the wrong reason.
+    - useradd --create-home ci
+    - mkdir -p "$UV_CACHE_DIR" && chown -R ci "$CI_PROJECT_DIR"
   script:
-    - make test-ci TEST_CI_WORKERS="$TEST_CI_WORKERS"
+    - su ci -s /bin/sh -c 'git config --global user.email ci@example.invalid && git config --global user.name CI && make test-ci TEST_CI_WORKERS="$TEST_CI_WORKERS"'
   timeout: 30 minutes
