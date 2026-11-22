@@ -45,12 +45,17 @@ from canonical_columns import is_canonical_column, strip_ant_prefix  # noqa: E40
 # for a local tool and hides access=internal datasets from it
 # (lib/dataset_access.py). Empty outside a request (background probes).
 _REQUEST_IDENTITY: contextvars.ContextVar = contextvars.ContextVar('anthive_web_identity', default=None)
+# Per-request memo of GET /databases (GitLab #102): one page used to fetch the full list several
+# times. A fresh dict per request (bound with the identity, so it never crosses visitors); None
+# outside a request, where nothing is memoised.
+_REQUEST_DATABASES: contextvars.ContextVar = contextvars.ContextVar('anthive_web_databases', default=None)
 
 
 async def _bind_request_identity(request: Request) -> None:
     """Router dependency (async, so the value reaches the threadpool handlers)."""
     user = (request.headers.get('Remote-User') or '').strip()
     _REQUEST_IDENTITY.set({'Remote-User': user} if user else {'X-Anthive-Anonymous': '1'})
+    _REQUEST_DATABASES.set({})
 
 
 def _forwarded_identity() -> Dict[str, str]:
@@ -61,9 +66,11 @@ def _with_request_identity(func):
     """``func`` for a worker thread: runs with the identity of the request that
     created it (a ThreadPoolExecutor thread does not inherit context vars)."""
     identity = _REQUEST_IDENTITY.get()
+    databases_memo = _REQUEST_DATABASES.get()
 
     def run(*args, **kwargs):
         _REQUEST_IDENTITY.set(identity)
+        _REQUEST_DATABASES.set(databases_memo)
         return func(*args, **kwargs)
     return run
 
@@ -1980,8 +1987,17 @@ def _summarize_meta_field(
 # ── data builders ──────────────────────────────────────────────────────────────
 
 def _all_databases(api_url: str) -> List[Dict]:
-    """Fetch all databases from the API."""
-    return _api_get(api_url, '/databases').get('databases', [])
+    """All databases the visitor sees, from the API; fetched once per page request.
+
+    Each call gets its own list of shallow dict copies, so a caller that adds a key to a dataset
+    does not change what the next caller of the same request reads.
+    """
+    memo = _REQUEST_DATABASES.get()
+    if memo is None:
+        return _api_get(api_url, '/databases').get('databases', [])
+    if api_url not in memo:
+        memo[api_url] = _api_get(api_url, '/databases').get('databases', [])
+    return [dict(db) if isinstance(db, dict) else db for db in memo[api_url]]
 
 
 def _modified_ts(db: Dict) -> str:

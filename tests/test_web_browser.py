@@ -8856,6 +8856,36 @@ def test_geneset_path_segments_are_quoted(client, monkeypatch):
     assert "/genesets/StudyX/Exp1%3Fq%3D1/gs_up" in paths
 
 
+# ── one GET /databases per page request (GitLab #102) ─────────────────────────
+
+@pytest.mark.parametrize("url", ["/browse/GroupA", "/browse/GroupA/ds1", "/collections",
+                                 "/browse/GroupA/ds1/plot/scatter", "/genes/AIF1"])
+def test_databases_list_fetched_once_per_request(client, monkeypatch, url):
+    calls = []
+
+    def fake(api_url, path, **kwargs):
+        if path == "/databases":
+            calls.append(path)
+        return _fake_api_get(api_url, path, **kwargs)
+    monkeypatch.setattr(browser, "_api_get", fake)
+    assert client.get(url).status_code == 200
+    assert len(calls) <= 1
+    calls.clear()
+    assert client.get(url).status_code == 200      # memo is per request, not global
+    assert len(calls) <= 1
+
+
+def test_databases_memo_hands_out_copies(client, monkeypatch):
+    token = browser._REQUEST_DATABASES.set({})
+    try:
+        monkeypatch.setattr(browser, "_api_get", _fake_api_get)
+        first = browser._all_databases("http://x")
+        first[0]["mutated"] = True
+        assert "mutated" not in browser._all_databases("http://x")[0]
+    finally:
+        browser._REQUEST_DATABASES.reset(token)
+
+
 # ── ant-browse sends no CORS headers (GitLab #30) ─────────────────────────────
 
 def test_ant_browse_does_not_grant_cross_origin_reads():
