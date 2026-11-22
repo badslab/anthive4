@@ -306,6 +306,11 @@ def _download_resumable(s3: Any, bucket: str, key: str, dest: Path, size: int) -
 
     n_chunks = (size + RESUMABLE_CHUNK - 1) // RESUMABLE_CHUNK
     progress_path = dest.with_suffix(dest.suffix + '.progress')
+    if dest.exists() and dest.stat().st_nlink > 1:
+        # Hard-link invariant (GitLab #7, #86): a linked inode may be the served h5ad or an archived
+        # version. Never write it in place; drop this name and start a fresh file.
+        dest.unlink()
+        progress_path.unlink(missing_ok=True)
     done: set = set()
     if progress_path.exists() and dest.exists():
         try:

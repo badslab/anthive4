@@ -743,3 +743,31 @@ def test_durable_write_replaces_whole_files(tmp_path):
     source.write_bytes(b'data')
     durable_io.durable_replace(source, target)
     assert target.read_bytes() == b'data' and not source.exists()
+
+
+class _RangeS3:
+    """Only ``get_object`` with a Range, over one in-memory object."""
+
+    def __init__(self, body: bytes):
+        self.body = body
+
+    def get_object(self, Bucket, Key, Range):  # noqa: N803
+        import io
+        start, end = (int(part) for part in Range.split('=')[1].split('-'))
+        return {'Body': io.BytesIO(self.body[start:end + 1])}
+
+
+def test_a_resumable_pull_never_writes_into_a_hard_linked_inode(tmp_path, monkeypatch):
+    """GitLab #7: the pull cache shares its inode with the served h5ad; a re-upload of the same key must not
+    overwrite the served file in place (same size, so the old code skipped the truncate and pwrote into it)."""
+    monkeypatch.setattr(ingest_pipeline, 'RESUMABLE_CHUNK', 4)
+    pulled = tmp_path / '_pull' / 'abc.bin'
+    pulled.parent.mkdir()
+    served = tmp_path / 'store' / 'G' / 'd.h5ad'
+    served.parent.mkdir(parents=True)
+    ingest_pipeline._download_resumable(_RangeS3(b'old-bytes-1234'), 'b', 'k', pulled, 14)
+    os.link(pulled, served)                                    # what link_or_copy does at staging + place_file
+    assert served.stat().st_nlink == 2
+    ingest_pipeline._download_resumable(_RangeS3(b'NEW-BYTES-9876'), 'b', 'k', pulled, 14)
+    assert served.read_bytes() == b'old-bytes-1234'
+    assert pulled.read_bytes() == b'NEW-BYTES-9876' and pulled.stat().st_nlink == 1

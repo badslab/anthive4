@@ -130,6 +130,19 @@ both `bin/ingest/ant-convert`'s guard and `bin/ingest/ant-merge-h5ad`: it
 returns `clean`, `only_in_duckdb`, `already_merged`, `unrecorded`,
 `missing_from_duckdb`.
 
+## Hard-link invariant (GitLab #86)
+
+Hard links are the cheap copy of the store: `ingest_versions.link_or_copy`
+links the current files into `_versions/<name>/<version>/`, the watcher
+stages the h5ad as a link of its `_pull/` cache, and ingest-check scratch
+links store files. So one inode can be the served h5ad, an archived version
+and a cache file at once. The rule: **never write a file in place** (`'r+'`,
+`'wb'` on an existing name, `pwrite`, truncate). Write a new file and rename
+it over the name (`durable_io`). A tool that must write in place checks
+`st_nlink == 1` first and refuses (or unlinks its own name and starts a new
+file) otherwise. Current checks: `_download_resumable` in
+`ingest_pipeline.py` (unlinks a linked cache file before a new pull).
+
 ## Tests
 `tests/test_annotation_writer.py`, `test_ant_annotate_cli.py`,
 `test_ant_merge_h5ad.py`, `test_ant_serve_release.py` cover the writer +
