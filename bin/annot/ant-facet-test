@@ -99,7 +99,8 @@ from facet_rules import (AGE_UNIT_YEARS, BRAAK_MIN_DISTINCT, BRAAK_MIN_DONORS, M
                          NUMERIC_MIN_DISTINCT, NUMERIC_MIN_DONORS_FOR_P, NUMERIC_MIN_REPLICATES, TAU_AGE_PER_DECADE,
                          TAU_BRAAK_PER_STAGE, TAU_TWO_GROUP, gate_tau, AGE_FACET_MIN_AGE, LAMBDA_INFLATED,
                          P_FLOOR_NUMERIC_BY_UNIT, P_FLOOR_PER_LEVEL_BY_UNIT, MIN_TEST_RESIDUAL_DF, min_numeric, min_per_level,
-                         SMALL_COHORT_REPLICATES, STRONG_FACTOR, p_floor_numeric, p_floor_per_level, strong_tau)
+                         SMALL_COHORT_REPLICATES, STRONG_FACTOR, p_floor_numeric, p_floor_per_level, strong_tau,
+                         MIN_MODULE_GENES)
 import facet_rules  # type: ignore  # noqa: E402
 import facet_scopes  # type: ignore  # noqa: E402
 from anthive_db import build_obs_view_sql  # type: ignore  # noqa: E402

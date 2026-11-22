@@ -78,8 +78,8 @@ reports it). A per-geneset `.md` may override `celltypes` and `role`. `role: mar
   with bins rebuilt from the matching cells only (`lib/module_scoring.score_module_on_cells`: gene mean over all scored
   cells, zeros included, as scanpy; `ant-score` scores a copy of the matching cells). All-cells modules use the stored
   `__gene_bins`. Until 2026-11-22 `ant-score-ext` used `AnthiveDB.score_module(cell_ids=...)`, whose subset bins average
-  over the expressing cells only (GitLab #11); that method is no longer called for subsets and still needs the same fix
-  (or removal) in `lib/anthive_db.py`. UCell ranks genes within a cell, so its scores do not
+  over the expressing cells only (GitLab #11); `score_module(cell_ids=...)` now delegates to `score_module_on_cells`, and
+  `ant-duckdb-check` builds `__gene_bins` as SUM / n_cells with a `gene_id` tie-break in both branches. UCell ranks genes within a cell, so its scores do not
   depend on which other cells are scored.
 - `ant-facet-test-modules` tests a module only in strata of a matching group (all: every stratum, markers: never); the BH
   family is the set of in-scope modules of the stratum. No donor-pooled module units exist.
