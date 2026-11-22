@@ -172,9 +172,10 @@ def build_dataset(tmp_path: Path, labels=LABELS, celltype_in_obs: bool = True, m
     conn.register('triples_df', pd.DataFrame(triples, columns=['cell_id', 'gene_id', 'value']))
     conn.execute('CREATE TABLE __layer__X AS SELECT * FROM triples_df')
     conn.execute("""CREATE TABLE __gene_bins AS
-        WITH gene_means AS (SELECT g.gene_id, COALESCE(AVG(l.value), 0.0) AS mean_expr
+        WITH gene_means AS (SELECT g.gene_id, COALESCE(SUM(l.value), 0.0) / (SELECT COUNT(*) FROM __cells)::DOUBLE
+                                   AS mean_expr
                             FROM __genes g LEFT JOIN __layer__X l USING (gene_id) GROUP BY g.gene_id)
-        SELECT gene_id, mean_expr, NTILE(25) OVER (ORDER BY mean_expr) AS expr_bin FROM gene_means""")
+        SELECT gene_id, mean_expr, NTILE(25) OVER (ORDER BY mean_expr, gene_id) AS expr_bin FROM gene_means""")
     obscat = pd.DataFrame({'cell_id': range(n_cells), 'celltype': labels, 'donor': 'D1'})
     if not celltype_in_obs:
         obscat = obscat.drop(columns='celltype')
@@ -278,24 +279,17 @@ def test_score_module_on_a_subset_scores_exactly_those_cells(tmp_path):
     assert meta['n_control_genes'] > 0
 
 
-def test_score_module_subset_bins_come_from_the_subset_cells(tmp_path):
-    """Genes ranked by expression in the subset, not in the whole dataset, define the control bins."""
+def test_score_module_on_a_subset_uses_the_scanpy_bins_of_module_scoring(tmp_path):
+    """GitLab #11: score_module(cell_ids=...) is module_scoring.score_module_on_cells (bins from the mean over
+    all scored cells), not the old mean over the expressing cells."""
+    from module_scoring import score_module_on_cells
     store, entry, _, _ = build_dataset(tmp_path)
     genes = ['GENE0', 'GENE1', 'GENE2']
+    subset = list(range(20, 30))
     with AnthiveDB(str(entry.duckdb_path)) as db:
-        db.score_module(genes, cell_ids=list(range(20, 30)))
-        tables = [row[0] for row in db._conn.execute("SELECT table_name FROM duckdb_tables() WHERE temporary").fetchall()]
-        bins_table = next(name for name in tables if name.startswith('__score_bins_'))
-        subset_bins = db._conn.execute(f'SELECT gene_id, expr_bin FROM {bins_table} ORDER BY gene_id').df()
-        expected = db._conn.execute("""
-            SELECT gene_id, NTILE(25) OVER (ORDER BY mean_expr, gene_id) AS expr_bin FROM (
-                SELECT g.gene_id, COALESCE(AVG(l.value), 0.0) AS mean_expr FROM __genes g
-                LEFT JOIN (SELECT * FROM __layer__X WHERE cell_id BETWEEN 20 AND 29) l USING (gene_id)
-                GROUP BY g.gene_id)""").df()
-        stored = db._conn.execute('SELECT gene_id, expr_bin FROM __gene_bins ORDER BY gene_id').df()
-    assert not (stored['expr_bin'].to_numpy() == subset_bins['expr_bin'].to_numpy()).all()   # not the whole-dataset bins
-    merged = subset_bins.merge(expected[['gene_id', 'expr_bin']], on='gene_id', suffixes=('', '_expected'))
-    assert (merged['expr_bin'] == merged['expr_bin_expected']).all()
+        via_db, meta = db.score_module(genes, cell_ids=subset)
+        direct, direct_meta = score_module_on_cells(db, genes, subset)
+    assert via_db.equals(direct) and meta == direct_meta
 
 
 # ---------------------------------------------------------------------------

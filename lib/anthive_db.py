@@ -2257,11 +2257,10 @@ class AnthiveDB:
             seed: Integer seed for reproducible control gene selection.
             cell_ids: Score only these cells (``__cells.cell_id``). scanpy
                 ``score_genes`` draws its control genes from the expression of
-                the cells it scores, so the expression bins are then rebuilt
-                from these cells (same definition as ``__gene_bins``: mean over
-                the cells that express the gene, ``NTILE(25)``) instead of
-                read from the stored whole-dataset ``__gene_bins``. ``None``
-                (default) scores every cell with the stored bins.
+                the cells it scores, so the bins are rebuilt from these cells by
+                ``module_scoring.score_module_on_cells`` (mean over all scored
+                cells, 25 bins). ``None`` (default) scores every cell with the
+                stored ``__gene_bins``.
 
         Returns:
             Tuple of (scores_df, meta_dict). ``scores_df`` has columns
@@ -2272,10 +2271,12 @@ class AnthiveDB:
         Raises:
             ValueError: If no module genes can be resolved to gene_ids.
         """
-        if cell_ids is None:
-            self.require_gene_bins()
-        elif len(cell_ids) == 0:
-            raise ValueError("cell_ids is empty: no cell to score")
+        if cell_ids is not None:
+            # scanpy bins over the scored cells: sum / number of scored cells, not the mean over the expressing
+            # cells (GitLab #11). One implementation, shared with ant-score-ext.
+            from module_scoring import score_module_on_cells  # noqa: PLC0415
+            return score_module_on_cells(self, module_genes, cell_ids, layer=layer, n_control=n_control, seed=seed)
+        self.require_gene_bins()
 
         found_map, resolution = self._resolve_symbols_to_gene_ids(module_genes)
         genes_found = [g for g in module_genes if g in found_map]

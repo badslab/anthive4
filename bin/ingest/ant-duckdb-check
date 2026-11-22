@@ -328,7 +328,7 @@ def build_gene_bins(duckdb_path: Path, default_layer_key: str) -> int:
                     GROUP BY g.gene_id
                 )
                 SELECT gene_id, mean_expr,
-                       NTILE(25) OVER (ORDER BY mean_expr) AS expr_bin
+                       NTILE(25) OVER (ORDER BY mean_expr, gene_id) AS expr_bin
                 FROM gene_means
             """
         else:
@@ -336,13 +336,15 @@ def build_gene_bins(duckdb_path: Path, default_layer_key: str) -> int:
             layer_table = f"__layer__{safe_key}"
             gene_agg_query = f"""
                 WITH gene_means AS (
-                    SELECT g.gene_id, COALESCE(AVG(l.value), 0.0) AS mean_expr
+                    -- the mean over all cells (scanpy), not AVG over the stored non-zero values (GitLab #11)
+                    SELECT g.gene_id, COALESCE(SUM(l.value), 0.0) /
+                        (SELECT COUNT(*) FROM __cells)::DOUBLE AS mean_expr
                     FROM __genes g
                     LEFT JOIN {layer_table} l USING (gene_id)
                     GROUP BY g.gene_id
                 )
                 SELECT gene_id, mean_expr,
-                       NTILE(25) OVER (ORDER BY mean_expr) AS expr_bin
+                       NTILE(25) OVER (ORDER BY mean_expr, gene_id) AS expr_bin
                 FROM gene_means
             """
 
