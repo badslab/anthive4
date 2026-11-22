@@ -68,12 +68,27 @@ def convert_key(h5ad_sha256: str, metadata: Mapping[str, Any]) -> str:
     return hashlib.sha256(f'{h5ad_sha256}|{payload}'.encode()).hexdigest()[:20]
 
 
+def clone_copy(source: Path, target: Path) -> None:
+    """Copy ``source`` to ``target``, as a reflink/clone where the filesystem has one.
+
+    GNU cp knows ``--reflink=auto``; BSD/macOS cp exits 64 on it (GitLab #43) and clones with ``-c``
+    on APFS instead. When neither works (or cp is missing) the bytes are copied with shutil.copy2."""
+    for flags in (['--reflink=auto'], ['-c']):
+        try:
+            result = subprocess.run(['cp', *flags, str(source), str(target)], capture_output=True)
+        except OSError:
+            break
+        if result.returncode == 0:
+            return
+    shutil.copy2(source, target)
+
+
 def link_or_copy(source: Path, target: Path) -> None:
-    """Hard-link ``source`` to ``target``; fall back to a reflink copy (cross-device)."""
+    """Hard-link ``source`` to ``target``; fall back to a clone or plain copy (cross-device)."""
     try:
         os.link(source, target)
     except OSError:
-        subprocess.run(['cp', '--reflink=auto', str(source), str(target)], check=True)
+        clone_copy(source, target)
 
 
 def prune_scratch(convert_root: Path, max_age_days: int = SCRATCH_MAX_AGE_DAYS) -> int:
@@ -168,7 +183,7 @@ def isolated_copy_for_check(duckdb_path: Path, md_path: Path, scratch_root: Path
         return copy
     prune_scratch(scratch_root / 'dbcheck')
     folder.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['cp', '--reflink=auto', str(duckdb_path), str(copy)], check=True)
+    clone_copy(duckdb_path, copy)
     if md_path.is_file():
         shutil.copyfile(md_path, folder / (duckdb_path.stem + '.md'))
     for sibling in duckdb_path.parent.glob(f'{duckdb_path.stem}.*.parquet'):

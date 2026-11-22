@@ -197,3 +197,17 @@ def test_duckdb_integrity_reports_findings_and_warnings(submission, monkeypatch)
         warned = checks_files.duckdb_integrity(ctx)
     assert failed.status == 'fail' and failed.details['findings'] == ['✗ Missing required tables:', '- x']
     assert warned.status == 'warn' and warned.details['findings'] == ['⚠ minor thing']
+
+
+def test_clone_copy_falls_back_when_cp_has_no_reflink(tmp_path, monkeypatch):
+    """GitLab #43: BSD/macOS cp exits 64 on --reflink=auto; the copy still happens."""
+    import subprocess as real_subprocess
+    from ingest_check import scratch
+    calls = []
+    monkeypatch.setattr(scratch.subprocess, 'run',
+                        lambda command, **kwargs: calls.append(command) or real_subprocess.CompletedProcess(command, 64))
+    source = tmp_path / 'a.duckdb'
+    source.write_bytes(b'data')
+    scratch.clone_copy(source, tmp_path / 'b.duckdb')
+    assert (tmp_path / 'b.duckdb').read_bytes() == b'data'
+    assert [command[1] for command in calls] == ['--reflink=auto', '-c']
