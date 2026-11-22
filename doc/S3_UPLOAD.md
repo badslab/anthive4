@@ -57,8 +57,16 @@ ant_s3 set endpoint  fsn1.your-objectstorage.com
 ant_s3 set region    eu-central
 ant_s3 set bucket    anthive4a
 ant_s3 set access-key  <your-access-key>
-ant_s3 set secret-key  <your-secret-key>
+ant_s3 set secret-key                 # asks for the secret key (not echoed)
 ```
+
+The secret key is never given on the command line, where it would stay in
+your shell history and be visible in the process list. To set it from a
+script, pipe it in: `cat keyfile | ant_s3 set secret-key -`.
+
+Inside an anthive checkout, `ant_s3` reads the `s3:` block of the same
+config as `ant sync` (`ANTHIVE_CONFIG`, else the checkout's `anthive.yaml`);
+those values win over the environment and `~/.anthive/credentials.yaml`.
 
 Credentials are saved to `~/.anthive/credentials.yaml` on your machine — **never
 commit this file to git**.

@@ -28,18 +28,23 @@ Usage:
     Keys: endpoint  region  bucket  prefix  access-key  secret-key
 
 Credential precedence (highest → lowest):
-  1. anthive.yaml  (project root, walked up from cwd)
+  1. the anthive config's s3 block, read with lib/config exactly like
+     `ant sync` (ANTHIVE_CONFIG, else <repo>/anthive.yaml; only the values
+     that are set), so both tools always talk to the same bucket
   2. Environment variables:
        ANT_S3_ENDPOINT, ANT_S3_BUCKET, ANT_S3_REGION
        ANT_S3_ACCESS_KEY, ANT_S3_SECRET_KEY, ANT_S3_PREFIX
   3. ~/.anthive/credentials.yaml
 
-'ant_s3 set' always writes to ~/.anthive/credentials.yaml.
+'ant_s3 set' always writes to ~/.anthive/credentials.yaml. The secret key is
+read from standard input (`ant_s3 set secret-key` prompts, or
+`... | ant_s3 set secret-key -`), never from the command line, where it
+would land in the shell history and the process list.
 
 Examples:
   ant_s3 set bucket my-bucket
   ant_s3 set access-key AKIAIOSFODNN7
-  ant_s3 set secret-key wJalrXUtn...
+  ant_s3 set secret-key            (prompts; or pipe it in with `-`)
   ant_s3 check
   ant_s3 group create Simpson2025
   ant_s3 group list
@@ -56,6 +61,7 @@ Examples:
 
 import argparse
 import datetime
+import getpass
 import fnmatch
 import os
 import re
@@ -92,18 +98,42 @@ def _load_yaml_safe(path: Path) -> dict:
         return {}
 
 
-def _find_anthive_yaml() -> dict:
-    """
-    Walk up from cwd looking for anthive.yaml.
-    Returns the s3 sub-dict if found, else {}.
-    """
+def _walk_up_for_anthive_yaml() -> dict:
+    """Standalone copy only (outside a checkout): the s3 block of the first anthive.yaml above the cwd."""
     current = Path.cwd()
     for directory in [current, *current.parents]:
         candidate = directory / 'anthive.yaml'
         if candidate.exists():
             data = _load_yaml_safe(candidate)
-            return data.get('s3', {}) if isinstance(data, dict) else {}
+            block = data.get('s3', {}) if isinstance(data, dict) else {}
+            return {key: block[key] for key in _CRED_KEYS
+                    if isinstance(block, dict) and block.get(key) not in (None, '')}
     return {}
+
+
+def _find_anthive_yaml() -> dict:
+    """The ``s3`` block of the anthive config, only the values that are set.
+
+    Read through lib/config, the way ``ant sync`` reads it (``ANTHIVE_CONFIG``,
+    else ``<repo>/anthive.yaml``, merged over the defaults). It used to walk up
+    from the current directory for any ``anthive.yaml``, so it could pick
+    another bucket than ``ant sync`` and found nothing in a container
+    (GitLab #75). A broken config is an error, not an empty result.
+    """
+    lib_dir = Path(__file__).resolve().parent.parent.parent / 'lib'
+    if not (lib_dir / 'config.py').is_file():
+        return _walk_up_for_anthive_yaml()     # a standalone copy (doc/S3_UPLOAD.md): no repo config to read
+    if str(lib_dir) not in sys.path:
+        sys.path.insert(0, str(lib_dir))
+    import config as anthive_config  # noqa: PLC0415
+    try:
+        block = anthive_config.load_config().get('s3') or {}
+    except anthive_config.ConfigError as exc:
+        print(f'ERROR: cannot load the anthive config:\n{exc}', file=sys.stderr)
+        sys.exit(2)
+    if not isinstance(block, dict):
+        return {}
+    return {key: block[key] for key in _CRED_KEYS if block.get(key) not in (None, '')}
 
 
 def _load_env_creds() -> dict:
@@ -527,7 +557,7 @@ def cmd_show(cfg: dict, _args):
     for key, label, masked in fields:
         val = cfg.get(key) or '(not set)'
         if masked and cfg.get(key):
-            val = cfg[key][:4] + '****' + cfg[key][-4:] if len(cfg[key]) > 8 else '****'
+            val = '(set, hidden)'          # no part of a secret is printed
         print(f'  {label:<12} {val}')
 
 
@@ -546,10 +576,29 @@ def cmd_set(cfg: dict, args):
         print(f"Valid keys: {', '.join(key_map)}", file=sys.stderr)
         sys.exit(1)
 
+    value = args.value
+    if args.key == 'secret-key':
+        if value not in (None, '-'):
+            print('ERROR: give the secret key on standard input, not on the command line (it would be kept in '
+                  'the shell history and shown in the process list): `ant_s3 set secret-key` prompts, '
+                  '`... | ant_s3 set secret-key -` reads a pipe', file=sys.stderr)
+            sys.exit(2)
+        if value is None and sys.stdin.isatty():
+            value = getpass.getpass('S3 secret key: ')
+        else:
+            value = sys.stdin.readline()
+        value = value.strip()
+        if not value:
+            print('ERROR: empty secret key, nothing saved', file=sys.stderr)
+            sys.exit(2)
+    elif value is None:
+        print(f"ERROR: ant_s3 set {args.key} needs a value", file=sys.stderr)
+        sys.exit(2)
+
     CREDENTIALS_FILE.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     data = _load_yaml_safe(CREDENTIALS_FILE)
     yaml_key = key_map[args.key]
-    data[yaml_key] = args.value
+    data[yaml_key] = value
 
     # Write to a temp file then rename atomically, so the file is never
     # readable by others even for a brief moment during the write.
@@ -560,9 +609,9 @@ def cmd_set(cfg: dict, args):
     tmp.rename(CREDENTIALS_FILE)
     CREDENTIALS_FILE.chmod(0o600)
 
-    display_val = args.value
+    display_val = value
     if args.key == 'secret-key':
-        display_val = args.value[:4] + '****' if len(args.value) > 4 else '****'
+        display_val = '(hidden)'
     print(f'✓ Saved {args.key} = {display_val}  →  {CREDENTIALS_FILE}')
 
 
@@ -832,7 +881,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_set = sub.add_parser('set', help='Save a config value to ~/.anthive/credentials.yaml')
     p_set.add_argument('key',   choices=['endpoint', 'region', 'bucket', 'prefix',
                                           'access-key', 'secret-key'])
-    p_set.add_argument('value', help='Value to store')
+    p_set.add_argument('value', nargs='?', default=None,
+                       help='Value to store (secret-key: leave out to be prompted, or - to read stdin)')
 
     # check
     sub.add_parser('check', help='Test S3 credentials (HeadBucket)')
