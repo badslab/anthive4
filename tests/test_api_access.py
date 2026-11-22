@@ -564,3 +564,19 @@ def test_stats_cache_answers_repeat_calls_without_recounting(tmp_path, monkeypat
     client.namespace['_CATALOG_STATS_CACHE'].clear()
     client.get('/stats')
     assert len(counted) == 3
+
+
+# ── GitLab #97: a shared host can switch the loopback exemption off ──────────
+
+def test_local_tools_trusted_switch(monkeypatch):
+    import dataset_access
+    monkeypatch.delenv('ANTHIVE_LOCAL_TOOLS_TRUSTED', raising=False)
+    assert dataset_access.local_tools_trusted({}) is True
+    assert dataset_access.local_tools_trusted({'local_tools_trusted': False}) is False
+    monkeypatch.setenv('ANTHIVE_LOCAL_TOOLS_TRUSTED', 'false')
+    assert dataset_access.local_tools_trusted({'local_tools_trusted': True}) is False
+    headers = {}
+    assert dataset_access.caller_sees_internal(headers, '127.0.0.1', requires_auth=True, auth_mode='authelia',
+                                               has_internal_secret=False, local_trusted=False) is False
+    assert dataset_access.caller_sees_internal(headers, '127.0.0.1', requires_auth=True, auth_mode='authelia',
+                                               has_internal_secret=False) is True

@@ -2864,6 +2864,8 @@ def _is_local_tool_request(request: Request) -> bool:
     forwarding header (Caddy always adds X-Forwarded-For), no Remote-User,
     and not marked X-Anthive-Anonymous (ant-browse / ant-mcp acting for a
     visitor who is not signed in)."""
+    if not dataset_access.local_tools_trusted(get_config()):
+        return False      # a shared host: local tools send the internal secret instead (GitLab #97)
     peer = request.client.host if request.client else ''
     return dataset_access.is_local_tool(request.headers, peer)
 
@@ -2906,7 +2908,8 @@ def _caller_sees_internal(request: Request) -> bool:
     peer = request.client.host if request.client else ''
     return dataset_access.caller_sees_internal(
         request.headers, peer, requires_auth=settings['requires_auth'],
-        auth_mode=settings['auth_mode'], has_internal_secret=_has_valid_internal_secret(request))
+        auth_mode=settings['auth_mode'], has_internal_secret=_has_valid_internal_secret(request),
+        local_trusted=dataset_access.local_tools_trusted(get_config()))
 
 
 def _request_path(scope) -> str:

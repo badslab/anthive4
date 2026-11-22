@@ -314,6 +314,22 @@ unless the caller is one of:
 - a tool presenting the internal secret without a user (`ant sync` does
   this; nothing to change).
 
+**A host install trusts every local user (GitLab #97).** The loopback rule
+above gives admin rights to anything that can open a connection on the host,
+and `caddy-auth.prod` trusts the `Remote-*` headers of any request reaching
+Caddy on `127.0.0.1:8500`. Run a host install only on a machine where the
+anthive user is the only one who can log in. On a shared host:
+
+- set `local_tools_trusted: false` in `anthive.yaml` (or
+  `ANTHIVE_LOCAL_TOOLS_TRUSTED=false`). The loopback exemption then ends, and
+  every tool must send the internal secret. `ant sync`, `ant score`,
+  `ant-refresh-views` and the AnnotationWriter already do this when they can
+  read `<state_dir>/secrets/internal_secret`, which is mode 0600 for the
+  anthive user;
+- know that Caddy's port 8500 still trusts `Remote-*` from any local process.
+  Only the container stack (`doc/DEPLOY_CONTAINERS.md`) closes that, because
+  there Caddy is the only service that publishes a port.
+
 pyvark's `rescan_genesets`, `rescan_module_variability`, `rescan_catalogs`,
 `plot_cache_stats` and `plot_cache_clear` need an admin account. A cron job
 that ran one of these as an ordinary user, or through the public URL

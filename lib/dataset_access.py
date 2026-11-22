@@ -31,6 +31,7 @@ metadata. Output: booleans and frozensets of db_ids.
 from __future__ import annotations
 
 import contextvars
+import os
 from typing import Any, Collection, Iterable, List, Mapping, Optional
 
 ANONYMOUS_HEADER = 'X-Anthive-Anonymous'
@@ -71,6 +72,16 @@ def hidden_db_ids(database_ids: Iterable[str],
     return frozenset(db_id for db_id in database_ids if not is_public(metadata.get(db_id)))
 
 
+def local_tools_trusted(cfg: Optional[Mapping[str, Any]] = None) -> bool:
+    """``local_tools_trusted`` (env ``ANTHIVE_LOCAL_TOOLS_TRUSTED``, default true). False ends the loopback
+    exemption on a shared host: local tools then need the internal secret, like tools in other containers
+    (GitLab #97)."""
+    value = os.environ.get('ANTHIVE_LOCAL_TOOLS_TRUSTED')
+    if value is None:
+        value = (cfg or {}).get('local_tools_trusted', True)
+    return str(value).strip().lower() not in ('false', '0', 'no', 'off')
+
+
 def is_local_tool(headers: Mapping[str, str], peer_host: str) -> bool:
     """A direct call from a tool on this host: loopback peer, no forwarding
     header, no user, and not marked as acting for an anonymous visitor."""
@@ -81,7 +92,7 @@ def is_local_tool(headers: Mapping[str, str], peer_host: str) -> bool:
 
 
 def caller_sees_internal(headers: Mapping[str, str], peer_host: str, *, requires_auth: bool,
-                         auth_mode: Optional[str], has_internal_secret: bool) -> bool:
+                         auth_mode: Optional[str], has_internal_secret: bool, local_trusted: bool = True) -> bool:
     """Whether this caller may see ``access: internal`` datasets.
 
     ``headers`` must be case-insensitive (Starlette's ``Headers``) or use
@@ -94,7 +105,7 @@ def caller_sees_internal(headers: Mapping[str, str], peer_host: str, *, requires
     user = (headers.get('remote-user') or '').strip()
     if user:
         return auth_mode != 'none'
-    if is_local_tool(headers, peer_host):
+    if local_trusted and is_local_tool(headers, peer_host):
         return True
     return has_internal_secret
 

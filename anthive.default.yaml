@@ -509,6 +509,14 @@ duckdb_allowed_directories: []
 # <state_dir>/secrets/internal_secret (auto-created, mode 0600).
 internal_secret: null
 
+# Whether a direct call from this host's loopback (no proxy header, no user)
+# counts as a trusted maintenance tool with admin rights. true suits a host
+# where only the anthive user can log in. On a shared host set false: every
+# tool must then send the internal secret (X-Anthive-Internal, read from
+# <state_dir>/secrets/internal_secret, which only the anthive user can read).
+# Env: ANTHIVE_LOCAL_TOOLS_TRUSTED (true/false).
+local_tools_trusted: true
+
 # S3-compatible storage for DuckDB files (optional)
 # If bucket is set and a local .duckdb is not found, ant-serve will attempt
 # to open the .duckdb from S3 at the equivalent relative path.
