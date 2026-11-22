@@ -66,6 +66,11 @@ KIND_EXTENSIONS['other'] = tuple(sorted({ext for kind, exts in KIND_EXTENSIONS.i
 #: endings read as text (utf-8, no NUL) by the content checks and the secret scan
 TEXT_EXTENSIONS = ('.tsv', '.csv', '.svg', '.qmd', '.rmd', '.html', '.md', '.txt', '.json', '.yaml', '.yml',
                    '.ipynb')
+#: endings scanned for secrets after decompression (gzip streams; zip, xlsx and docx members) or cell by cell
+#: (parquet) (GitLab #54)
+PACKED_SCAN_EXTENSIONS = ('.gz', '.tsv.gz', '.csv.gz', '.zip', '.xlsx', '.docx', '.parquet')
+#: endings that are Python pickles (or zips of pickles): loading one runs code, so the deposit gets a warning
+PICKLE_EXTENSIONS = ('.pkl', '.joblib', '.pt')
 #: table endings the donor identifier scan reads
 TABLE_EXTENSIONS = ('.tsv', '.csv', '.tsv.gz', '.csv.gz')
 #: content types the server records (the extension decides; the uploader's value is never used)
@@ -95,7 +100,7 @@ HELD_REASONS = {
     'possible_secret': 'a text file looks like it holds a key, token or password',
     'donor_identifiers': 'a table holds values of the donor crosswalk (internal donor ids)',
     'made_from_internal': 'a public artefact made from an internal dataset: an admin decides',
-    'not_scanned': 'a text or table file is larger than the content check limit and was not scanned',
+    'not_scanned': 'a text, table or packed file is too large for the content checks and was not scanned',
     'de_not_checked': 'a DE table too large for one of its checks (duplicates): an admin looks at it',
 }
 COLLECTION_TITLE_MAX = artefacts.TITLE_MAX_CHARS
@@ -193,6 +198,9 @@ SECRET_PATTERNS = (
     re.compile(rb'glpat-[0-9A-Za-z_-]{20,}'),
     re.compile(rb'gh[pousr]_[0-9A-Za-z]{36,}'),
     re.compile(rb'xox[abpors]-[0-9A-Za-z-]{10,}'),
+    re.compile(rb'AIza[0-9A-Za-z_-]{35}'),
+    re.compile(rb'(?<![0-9A-Za-z_-])sk-(?:ant-|proj-)?[0-9A-Za-z_-]{20,}'),
+    re.compile(rb'eyJ[0-9A-Za-z_-]{8,}\.eyJ[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]{8,}'),
     re.compile(rb'(?im)^[ \t"\']*(?:aws_secret_access_key|secret_access_key|password|passwd|api[_-]?key|'
                rb'secret|token)[ \t"\']*[=:][ \t"\']*[^\s"\'#]{6,}'),
 )
@@ -201,7 +209,7 @@ SECRET_PATTERNS = (
 def secret_findings(data: bytes) -> List[str]:
     """Kinds of possible secrets in ``data`` (never the secret itself)."""
     names = ('private key', 'AWS access key id', 'GitLab token', 'GitHub token', 'Slack token',
-             'password or secret assignment')
+             'Google API key', 'API secret key (sk-)', 'JSON web token', 'password or secret assignment')
     return [names[index] for index, pattern in enumerate(SECRET_PATTERNS) if pattern.search(data)]
 
 

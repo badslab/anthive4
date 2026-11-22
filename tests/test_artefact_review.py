@@ -13,6 +13,7 @@ import zipfile
 
 import pytest
 
+import artefact_deposit as rules
 import artefact_pipeline
 import artefacts
 import dataset_deposit as dd
@@ -434,3 +435,51 @@ def test_an_html_report_is_recorded_as_octet_stream_in_its_manifest(tmp_path, cl
     index, _policy = _fresh(tmp_path)
     manifest = index.get('PU1', 'int', 'report').versions[1].manifest
     assert manifest['files'][0]['content_type'] == 'application/octet-stream'
+
+
+# ── GitLab #54: packed formats, more patterns, pickles; #56: bounded memory in the donor scan ─────────────────
+
+AWS_LINE = b'aws_secret_access_key = abcdefghijklmnopqrstuvwxyz0123\n'
+
+
+@pytest.mark.parametrize('token', [b'AIza' + b'B' * 35, b'sk-ant-' + b'a1' * 20,
+                                   b'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N'])
+def test_new_secret_patterns(token):
+    assert rules.secret_findings(b'config ' + token + b' end')
+
+
+def test_secret_scan_reads_gzip_zip_xlsx_docx_and_parquet(tmp_path):
+    import gzip
+    import duckdb
+    packed = tmp_path / 'notes.tsv.gz'
+    packed.write_bytes(gzip.compress(b'a\tb\n' + AWS_LINE))
+    assert artefact_pipeline.scan_secrets(packed, packed.name)
+    for ending in ('.zip', '.xlsx', '.docx'):
+        archive_path = tmp_path / f'bundle{ending}'
+        with zipfile.ZipFile(archive_path, 'w', zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr('inner/notes.txt', AWS_LINE)
+        assert artefact_pipeline.scan_secrets(archive_path, archive_path.name), ending
+    parquet = tmp_path / 'cells.parquet'
+    connection = duckdb.connect()
+    connection.execute(f"COPY (SELECT 'ghp_' || repeat('a', 40) AS note) TO '{parquet}' (FORMAT PARQUET)")
+    connection.close()
+    assert artefact_pipeline.scan_secrets(parquet, parquet.name) == ['GitHub token']
+
+
+def test_a_zip_bomb_is_not_scanned_but_held(tmp_path, monkeypatch):
+    monkeypatch.setattr(artefact_pipeline, 'PACKED_SCAN_MAX_BYTES', 1000)
+    archive_path = tmp_path / 'bomb.zip'
+    with zipfile.ZipFile(archive_path, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('zeros.txt', b'0' * 100_000)
+    with pytest.raises(artefact_pipeline.ScanLimit):
+        artefact_pipeline.scan_secrets(archive_path, archive_path.name)
+
+
+def test_donor_scan_keeps_bounded_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(artefact_pipeline, 'DONOR_TEXT_CAP', 100)
+    path = tmp_path / 'one_line.txt'
+    path.write_text('x' * 10_000 + ' RM101\nRM101 again\n')
+    assert artefact_pipeline.donor_hits(path, 'one_line.txt', {'rm101'}) == (1, False)
+    texts = list(artefact_pipeline._xlsx_texts(io.BytesIO(
+        b'<sst><si><t>' + b'y' * 5000 + b'</t></si><si><t>RM101</t></si></sst>'), cap=100))
+    assert [len(text) for text in texts] == [100, 5] and texts[1] == 'RM101'

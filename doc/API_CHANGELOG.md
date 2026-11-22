@@ -50,6 +50,11 @@ within a day. An MCP-only user who never opens the site keeps public rights only
 `/internal/mcp/verify` also returns `is_admin` by ant-serve's own rule, so a basic-auth admin (named in
 `auth.admins`, no groups) gets the admin tools over MCP, and may upload papers there as over REST (GitLab #49).
 
+Artefact deposits (GitLab #54, #56): the secret scan now also reads gzip files, zip, xlsx and docx members and
+parquet cells, and knows Google API keys, `sk-` keys and JSON web tokens, so more deposits can be held as
+`possible_secret` (or `not_scanned` past 4 GB decompressed). `.pkl`, `.joblib` and `.pt` files get a warning
+(`content.pickle`). The donor scan keeps at most 64 kB of one line or xlsx cell in memory.
+
 **DE names (GitLab #6).** A deposited DE table whose term, contrast or gene names hold markup, quote or
 control characters (`< > " ' ` & `) now fails the new check `de.names`. The DE browser page escapes every
 name it shows, so a hostile name in a link or in older data is shown as text.

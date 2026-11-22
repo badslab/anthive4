@@ -118,6 +118,10 @@ def stored_type(name: str) -> Tuple[str, str]:
 SCAN_CHUNK = 1024 * 1024
 SCAN_OVERLAP = 16 * 1024
 DONOR_ROW_CAP = 2_000_000
+#: decompressed bytes the secret scan reads from one gzip or zip file (a zip bomb is held, not scanned)
+PACKED_SCAN_MAX_BYTES = 4 * 1024 ** 3
+#: the longest text node (xlsx) or line (text) the donor scan keeps; the rest is skipped (GitLab #56)
+DONOR_TEXT_CAP = 64 * 1024
 #: endings the donor identifier scan reads (review C7: also parquet, xlsx, json, text)
 DONOR_SCAN_ENDINGS = ('.tsv', '.csv', '.tsv.gz', '.csv.gz', '.txt', '.json', '.parquet', '.xlsx', '.yaml', '.yml',
                       '.md')
@@ -132,19 +136,115 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def scan_secrets(path: Path) -> List[str]:
-    """The secret scan over a file in chunks with an overlap, never the whole file in memory (review S4)."""
-    found: set = set()
+class ScanLimit(Exception):
+    """A packed file holds more than ``PACKED_SCAN_MAX_BYTES`` once decompressed: held as not scanned."""
+
+
+def _scan_stream(handle, found: set, budget: List[int]) -> None:
+    """Secret scan over a binary stream in chunks with an overlap; ``budget`` counts decompressed bytes."""
     tail = b''
-    with open(path, 'rb') as handle:
-        for chunk in iter(lambda: handle.read(SCAN_CHUNK), b''):
-            window = tail + chunk
-            found.update(rules.secret_findings(window))
-            tail = window[-SCAN_OVERLAP:]
-            newline = tail.find(b'\n')
-            if newline >= 0:              # the next window starts at a line start (the patterns anchor on ^)
-                tail = tail[newline + 1:]
+    for chunk in iter(lambda: handle.read(SCAN_CHUNK), b''):
+        budget[0] -= len(chunk)
+        if budget[0] < 0:
+            raise ScanLimit()
+        window = tail + chunk
+        found.update(rules.secret_findings(window))
+        tail = window[-SCAN_OVERLAP:]
+        newline = tail.find(b'\n')
+        if newline >= 0:              # the next window starts at a line start (the patterns anchor on ^)
+            tail = tail[newline + 1:]
+
+
+def scan_secrets(path: Path, name: Optional[str] = None) -> List[str]:
+    """The secret scan over a file in chunks with an overlap, never the whole file in memory (review S4).
+
+    gzip files are scanned decompressed, zip, xlsx and docx member by member, parquet cell by cell (GitLab #54).
+    Raises ScanLimit when a packed file decompresses to more than ``PACKED_SCAN_MAX_BYTES``."""
+    import gzip  # noqa: PLC0415
+    ending = rules.file_extension(name or path.name)
+    found: set = set()
+    budget = [PACKED_SCAN_MAX_BYTES]
+    if ending in ('.gz', '.tsv.gz', '.csv.gz'):
+        with gzip.open(path, 'rb') as handle:
+            _scan_stream(handle, found, budget)
+    elif ending in ('.zip', '.xlsx', '.docx'):
+        with zipfile.ZipFile(path) as archive:
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                with archive.open(info) as handle:
+                    _scan_stream(handle, found, budget)
+    elif ending == '.parquet':
+        import duckdb  # noqa: PLC0415
+        connection = duckdb.connect()
+        try:
+            cursor = connection.execute('SELECT * FROM read_parquet(?)', [str(path)])
+            while True:
+                batch = cursor.fetchmany(10000)
+                if not batch:
+                    break
+                text = '\n'.join('\t'.join('' if cell is None else str(cell) for cell in row) for row in batch)
+                _scan_stream(io.BytesIO(text.encode('utf-8', 'replace')), found, budget)
+        finally:
+            connection.close()
+    else:
+        with open(path, 'rb') as handle:
+            _scan_stream(handle, found, [float('inf')])
     return sorted(found)
+
+
+def _capped_lines(handle, cap: int = DONOR_TEXT_CAP) -> Iterator[str]:
+    """Lines of a text handle, each at most ``cap`` characters (the rest of a longer line is skipped), so a
+    file without newlines never becomes one string in memory (GitLab #56)."""
+    while True:
+        line = handle.readline(cap)
+        if not line:
+            return
+        if len(line) >= cap and not line.endswith('\n'):
+            while True:                    # skip the rest of the long line in bounded reads
+                rest = handle.readline(cap)
+                if not rest or rest.endswith('\n'):
+                    break
+        yield line
+
+
+def _xlsx_texts(handle, cap: int = DONOR_TEXT_CAP) -> Iterator[str]:
+    """Text of the ``<t>`` and ``<v>`` nodes of one xlsx part, streamed with SAX; a node keeps at most ``cap``
+    characters, so one huge node cannot exhaust memory (GitLab #56)."""
+    import xml.sax  # noqa: PLC0415
+    import xml.sax.handler  # noqa: PLC0415
+    texts: List[str] = []
+
+    class Handler(xml.sax.handler.ContentHandler):
+        def __init__(self) -> None:
+            super().__init__()
+            self.parts: Optional[List[str]] = None
+            self.size = 0
+
+        def startElement(self, tag, attrs):  # noqa: N802 - SAX API
+            if tag.split(':')[-1] in ('t', 'v'):
+                self.parts, self.size = [], 0
+
+        def characters(self, content):
+            if self.parts is not None and self.size < cap:
+                self.parts.append(content[:cap - self.size])
+                self.size += len(content)
+
+        def endElement(self, tag):  # noqa: N802 - SAX API
+            if self.parts is not None and tag.split(':')[-1] in ('t', 'v'):
+                texts.append(''.join(self.parts))
+                self.parts = None
+
+    parser = xml.sax.make_parser()
+    parser.setFeature(xml.sax.handler.feature_external_ges, False)
+    parser.setFeature(xml.sax.handler.feature_external_pes, False)
+    parser.setContentHandler(Handler())
+    for chunk in iter(lambda: handle.read(SCAN_CHUNK), b''):
+        parser.feed(chunk)
+        yield from texts
+        texts.clear()
+    parser.close()
+    yield from texts
 
 
 def _token_hits(values: set, tokens) -> set:
@@ -165,7 +265,7 @@ def donor_hits(path: Path, name: str, values: set, row_cap: int = DONOR_ROW_CAP)
             handle = gzip.open(path, 'rt', encoding='utf-8', errors='replace', newline='') if lower.endswith('.gz') \
                 else open(path, 'r', encoding='utf-8', errors='replace', newline='')
             with handle:
-                for row in csv.reader(handle, delimiter='\t' if '.tsv' in lower else ','):
+                for row in csv.reader(_capped_lines(handle), delimiter='\t' if '.tsv' in lower else ','):
                     rows += 1
                     if rows > row_cap:
                         return len(hits), True
@@ -188,30 +288,29 @@ def donor_hits(path: Path, name: str, values: set, row_cap: int = DONOR_ROW_CAP)
             finally:
                 connection.close()
         elif lower.endswith('.xlsx'):
-            import xml.etree.ElementTree as ElementTree  # noqa: PLC0415
             with zipfile.ZipFile(path) as archive:
                 for member in archive.namelist():
                     if not (member == 'xl/sharedStrings.xml' or member.startswith('xl/worksheets/')):
                         continue
                     with archive.open(member) as handle:
-                        for _event, element in ElementTree.iterparse(handle):
-                            if element.tag.endswith('}t') or element.tag.endswith('}v'):
-                                rows += 1
-                                if rows > row_cap:
-                                    return len(hits), True
-                                text = (element.text or '').strip().lower()
-                                if text in values:
-                                    hits.add(text)
-                            element.clear()
+                        for node_text in _xlsx_texts(handle):
+                            rows += 1
+                            if rows > row_cap:
+                                return len(hits), True
+                            text = node_text.strip().lower()
+                            if text in values:
+                                hits.add(text)
         else:
             with open(path, 'r', encoding='utf-8', errors='replace') as handle:
-                for line in handle:
+                for line in _capped_lines(handle):
                     rows += 1
                     if rows > row_cap:
                         return len(hits), True
                     hits.update(_token_hits(values, (token.lower() for token in TOKEN_RE.findall(line))))
     except (OSError, EOFError, zipfile.BadZipFile, ValueError) as exc:
         raise Stop('failed', f'{name} could not be read for the donor identifier scan ({exc})')
+    except __import__('xml.sax', fromlist=['SAXException']).SAXException as exc:
+        raise Stop('failed', f'{name} could not be read for the donor identifier scan (xml: {exc})')
     except Exception as exc:  # noqa: BLE001 - e.g. a parquet DuckDB cannot read: never a silent pass
         raise Stop('failed', f'{name} could not be read for the donor identifier scan ({type(exc).__name__})')
     return len(hits), False
@@ -764,16 +863,28 @@ class ArtefactPublisher:
         donors_found = []
         crosswalk_values = self._crosswalk_values()
         not_scanned = []
+        pickles: List[str] = []
         for check in checks:
             ending = rules.file_extension(check.name)
             local = check.local if check.local is not None and check.local.exists() else None
-            scannable = ending in rules.TEXT_EXTENSIONS or ending in DONOR_SCAN_ENDINGS or ending == '.mus'
+            secret_scan = ending in rules.TEXT_EXTENSIONS or ending == '.mus' or ending in rules.PACKED_SCAN_EXTENSIONS
+            scannable = secret_scan or ending in DONOR_SCAN_ENDINGS
+            if ending in rules.PICKLE_EXTENSIONS:
+                pickles.append(check.name)
             if local is None:
                 if scannable:
                     not_scanned.append(check.name)   # review C7: held, never a silent pass
                 continue
-            if ending in rules.TEXT_EXTENSIONS or ending == '.mus':
-                found = scan_secrets(local)
+            if secret_scan:
+                try:
+                    found = scan_secrets(local, check.name)
+                except ScanLimit:
+                    not_scanned.append(check.name)
+                    found = []
+                except (OSError, EOFError, zipfile.BadZipFile, ValueError) as exc:
+                    raise Stop('failed', f'{check.name} could not be read for the secret scan ({exc})')
+                except Exception as exc:  # noqa: BLE001 - e.g. a parquet DuckDB cannot read: never a silent pass
+                    raise Stop('failed', f'{check.name} could not be read for the secret scan ({type(exc).__name__})')
                 if found:
                     secrets_found.append(f'{check.name}: {", ".join(found)}')
             if ending in DONOR_SCAN_ENDINGS and crosswalk_values:
@@ -783,9 +894,13 @@ class ArtefactPublisher:
                 if truncated:
                     add('content.donors_cap', 'warn', f'{check.name}: only the first {DONOR_ROW_CAP} rows were '
                                                       f'scanned for donor identifiers')
+        if pickles:
+            add('content.pickle', 'warn', 'Python pickle format, loading it runs code: ' + ', '.join(pickles),
+                'prefer a format that holds only data (onnx, safetensors, parquet), or say how it was made')
         if not_scanned:
             held.append('not_scanned')
-            add('content.not_scanned', 'held', 'larger than the content check limit, not scanned: '
+            add('content.not_scanned', 'held', 'larger than the content check limit, or more than 4 GB once decompressed, '
+                'not scanned: '
                 + ', '.join(not_scanned), 'an admin looks at the files, or raise artefacts_content_check_max_gb')
         if secrets_found:
             held.append('possible_secret')
