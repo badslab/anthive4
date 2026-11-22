@@ -1,5 +1,10 @@
 # anthive4 — upgrade procedure
 
+> **Legacy, host installs only.** This runbook upgrades a host that runs the
+> uv scripts directly. Container sites upgrade with `ant-stack pull` and
+> `ant-stack up` and the upgrade table in
+> [DEPLOY_CONTAINERS.md](DEPLOY_CONTAINERS.md).
+
 This is the operational runbook for pulling the full stack up to head. It
 covers three separable layers you can upgrade independently or together:
 

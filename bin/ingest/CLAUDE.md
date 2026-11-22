@@ -76,4 +76,4 @@ For ant-convert to accept a file, the .h5ad must have:
 - Consistent `var` index (gene symbols, not Ensembl IDs unless you're OK
   with `top_genes` being empty)
 
-See `doc/INGESTION_CHECKLIST.md` for the longer form.
+See `doc/H5AD_INGESTION_SPEC.md` for the longer form and `doc/DATASET_INGESTION.md` for the checks.

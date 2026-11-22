@@ -1,7 +1,30 @@
 # Anthive Configuration
 
-Configuration is managed through `anthive.yaml` in the base anthive folder.
-All parameters are optional - if missing, defaults from `anthive.default.yaml` are used.
+Configuration is managed through `anthive.yaml` in the base anthive folder,
+or the file named by the environment variable `ANTHIVE_CONFIG` (the
+containers mount a rendered config there, outside the read-only image).
+All parameters are optional; missing ones take their value from
+`anthive.default.yaml`, which documents every key in its comments. This page
+covers a subset; when the two disagree, `anthive.default.yaml` and
+`lib/config.py` are right.
+
+## Precedence and locations
+
+For the keys that name a place a deployment may move, the order is the
+environment variable, then `anthive.yaml`, then the default. A relative
+path is anchored at the repo root. Never hard-code a path under the repo
+for runtime writes: the images mount the tree read-only.
+
+| Key | Env | Default | Holds |
+| --- | --- | --- | --- |
+| `state_dir` | `ANTHIVE_STATE_DIR` | `var` | persistent site state: SQLite caches, MCP link tokens, generated secrets. Back it up. |
+| `tmp_dir` | `ANTHIVE_TMP_DIR` | `tmp` | disposable scratch: metadata cache, analytics sessions, facet cache |
+| `log_dir` | `ANTHIVE_LOG_DIR` | `tmp_dir` | job logs and `ant-serve.log` |
+| `webapp_dir` | `ANTHIVE_WEBAPP_DIR` | `webapp` | static bundles served by the proxy (jupyter/, plots/, artifacts/) |
+| `duckdb_temp_directory` | `ANTHIVE_DUCKDB_TEMP_DIR` | `<tmp_dir>/duckdb_spill` | DuckDB spill files |
+
+Each has a `get_*` helper in `lib/config.py`; new locations get a key in
+`anthive.default.yaml` and a helper there too.
 
 ## Configuration Parameters
 

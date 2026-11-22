@@ -1,5 +1,9 @@
 # Anthive Quick Start
 
+> **Legacy, host installs only.** This page describes a development host
+> (paths of the original dev machine, uv scripts under `ant-supervisor`).
+> New sites use containers: follow [DEPLOY_CONTAINERS.md](DEPLOY_CONTAINERS.md).
+
 ## Setup
 
 Set up the anthive environment in your current shell:

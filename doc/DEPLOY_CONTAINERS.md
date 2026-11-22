@@ -1511,7 +1511,8 @@ resolve inside the containers.
 | `auth.smtp` | Authelia mode only: `address`, `username`, `sender` for password-reset mail; with a `username` the password goes in `<state_dir>/authelia/secrets/smtp` (see "Login modes") |
 | `auth.internal_requires_auth` | whether datasets that are not `access: public` need a signed-in caller (default `true`; see "Internal datasets") |
 | `auth.*`, `tls.*`, `ports.*` | see above |
-| `run_as` | the user id the containers run as (default: whoever runs ant-stack); uid 0 is refused by `check` |
+| `run_as.uid`, `run_as.gid` | the user and group id the containers run as (default: the user and group running ant-stack); uid 0 is refused by `check` |
+| `data.starcatstore` | optional starCAT reference catalog folder, mounted read-only (null: none) |
 | `images.*` | registry, image names, tag (the release number; change it at every upgrade) |
 | `services.mcp` | personal MCP links for AI clients (on by default; the supported way to use AI with anthive) |
 | `ui.facets`, `ui.caveats`, `ui.api`, `ui.mcp` | which parts of the web UI the site shows (all `true` by default; `ui.mcp: false` also stops the mcp service). Caveats carry data-quality warnings: switching them off hides those warnings from visitors. See "A public mirror: switch off facets, caveats, API pages and MCP" |
