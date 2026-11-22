@@ -48,6 +48,13 @@ scripts, applies `docker/lock-overrides.txt`, and resolves one lock with
 - mcp stays on 1.x: ant-mcp uses the 1.x FastMCP API.
 - duckdb is pinned to the tested 1.3 to 1.5 range.
 
+gen-lock compiles into a temporary file and writes the `.in` and the lock
+only after the compile succeeded. The lock's second line records the sha256
+of the input it came from (`# input sha256:`); `gen-lock --check` fails
+when the `.in` or that hash no longer matches the headers. A regeneration
+starts from the current lock, so uv keeps every version the input does not
+force to change.
+
 `ant-starcat` and `ant-starcat-ext` are excluded entirely (torch-scale
 dependencies; starCAT was purged from the catalog). `make images` runs
 `gen-lock --check` and fails when a header changed without regenerating the
