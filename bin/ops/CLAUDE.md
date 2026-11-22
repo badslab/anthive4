@@ -9,7 +9,7 @@ Process supervision, S3 sync, build helpers, and developer wrappers.
 | `ant-supervisor` | Runs the full stack as host processes (dev boxes, the `all` single-container mode) (api+web+mcp+caddy+authelia), multiplexes their stdout/stderr with colored labels, auto-restarts crashed children. `restart <name>` / `status` / `stop` subcommands. |
 | `ant-sync` | Push/pull `.h5ad` and `.duckdb` files to/from S3 (boto3, mtime-aware, `_`-folder-aware). Never touches `.md` files. Also runs the two-way paper library sync (`ant sync library`: records via git, PDFs via S3, literature index) via `lib/library_sync.py`; `--no-library` / `--library-only`. |
 | `ant_s3` | Lower-level S3 toolkit (credentials, list, status). Mostly invoked via `ant-sync`. |
-| `ant-build-reports` | Pull static report sites from the git repos listed in `anthive.yaml` → `data/reports/`. Served by Caddy at `/report/<slug>/`. |
+| `ant-build-reports` | Pull static report sites from the git repos listed in the config (`reports:`) and build them into `<webapp_dir>/report/<slug>/` (repos cached in `<tmp_dir>/report-repos/`; both via `lib/config`, so `ANTHIVE_CONFIG` works). Served by Caddy at `/report/<slug>/`. Test: `tests/test_build_reports.py`. |
 | `ant-inactive` | Mark/unmark a dataset as inactive (drops a `.inactive` sidecar; hides it from `ant-serve`). |
 | `ant-db` | DuckDB inspection / one-off queries against an h5adstore database. |
 | `dev-jupyter` | Start a local JupyterLab against `frontend/jupyter/jupyter` for developing the JupyterLite notebooks. |
