@@ -10,7 +10,7 @@ annotation), and the integrity of the underlying h5ad/duckdb/S3 state.
 | `ant-md-check` | Sanity-check `.md` files (group_id, id uniqueness, sha256 freshness, schema compliance) and lint the facet mapping and lineage (`lib/facet_lint.py`): closed `ant_*` namespace (`--strict-namespace` makes unregistered targets errors), mapping rules, `reanalysis_of` / `is_secondary`, `replicate_unit` / `replicate_column` (warning when missing, error when the column is not an obs column), `disease_basis` / `disease_derivation`; `--with-data` reads each `.duckdb` read-only. Prints files per violated rule. Skips `_` folders. Report-only by default; `--fix` writes generated `group_id` / `id` values as a one-line `md_edit` edit (atomic); the log goes to `config.get_log_dir()`. |
 | `ant-migrate-donor-uid` | One-shot data migration (`--dry-run` first): value-map `ant_donor_uid` derives to the crosswalk join form (verified entry by entry), and the `{group_id}:{value}` template form for every other dataset that renames a column to `ant_donor`. Text edit of the front matter, verified by re-parsing; prints counts, never ids. See `doc/DESIGN_canonical_columns.md`. |
 | `ant-set-replicate` | Writes `replicate_unit` / `replicate_column` into every dataset `.md` (verified text edit, patch version bump): inferred default plus the hand-checked `DECISIONS` table for xenograft, mouse, in vitro and bulk data; prints the datasets it could not decide (`none`). Skips `.md` files with uncommitted changes. |
-| `ant-check` | Wrapper that runs `ant-h5ad-check` + `ant-duckdb-check` + `ant-md-check` over a target. **Rewrites the `.md`** (through `ant-h5ad-check`) and writes into the database (`ant-duckdb-check`): never run it on a submission or a live dataset; use `ant ingest-check` (`bin/ingest/`) instead. |
+| `ant-check` | Wrapper (stdlib only) that runs `ant-h5ad-check` + `ant-duckdb-check` as subprocesses over one h5ad. **Rewrites the `.md`** (through `ant-h5ad-check`) and writes into the database (`ant-duckdb-check`): never run it on a submission or a live dataset; use `ant ingest-check` (`bin/ingest/`) instead. |
 | `ant-api-check` | Probe a running `bin/api/ant-serve` for endpoint correctness + data sanity. |
 | `ant-s3-check` | Verify S3 mirror parity vs local h5adstore (size + mtime). Read-only — push/pull lives in `bin/ops/ant-sync`. |
 | `ant-cellxgene` | Import datasets from the CZ CELL×GENE Discover portal. Downloads, validates, runs ant-convert. |
@@ -44,7 +44,7 @@ effective annotation served to clients.
 - `ant-md-check` checks frontmatter shape and cross-references.
 - `ant-h5ad-check` (in `bin/ingest/`) checks layer contracts; `ant-duckdb-check`
   (also `bin/ingest/`) checks the DuckDB schema.
-- `ant-check` is the umbrella that runs all three.
+- `ant-check` is the umbrella that runs `ant-h5ad-check` and `ant-duckdb-check`.
 - `ant-api-check` is the integration check — hits a running ant-serve.
 - `ant-s3-check` is read-only S3 parity verification.
 
