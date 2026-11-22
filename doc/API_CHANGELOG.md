@@ -163,6 +163,12 @@ hidden_by, hidden_at, hidden_reason}`.
 - MCP (all tools): a tool answer of the form `Error <HTTP status>: ...` is now returned as a failed call
   (`isError: true`) with the same text, instead of a successful call.
 
+### Served views and metadata fixes (code review 2026-11)
+
+- `GET /databases/{db_id}/obs_summary` (and the dataset page): `pct_missing` of a module score column now
+  counts every cell of the dataset. A module scored on one cell type scope used to report 0% missing
+  (GitLab #61).
+
 ## 2.48.0 (2026-10-27)
 
 Minor, additive. Nothing is removed or renamed.

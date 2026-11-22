@@ -1214,6 +1214,10 @@ class AnthiveDB:
                         ORDER BY source, catalog, module
                     """, [str(sidecar)]).fetchall()
                     reverse_index = {v: k for k, v in score_index.items()}
+                    # A module has sidecar rows for its cell type scope only,
+                    # so the denominator of pct_missing is every cell of the
+                    # dataset, not the sidecar rows (GitLab #61).
+                    n_cells = int(self._conn.execute("SELECT COUNT(*) FROM __cells").fetchone()[0] or 0)
                     for (source, catalog, module, min_value, max_value, mean_value,
                          quantiles, n_rows, n_null) in triple_rows:
                         col_name = reverse_index.get((source, catalog, module))
@@ -1229,7 +1233,8 @@ class AnthiveDB:
                             'mean': _coerce_num(mean_value),
                             'median': median,
                             'q05': q05, 'q25': q25, 'q75': q75, 'q95': q95,
-                            'pct_missing': round(100.0 * (n_null or 0) / n_rows, 2) if n_rows else 0.0,
+                            'pct_missing': _pct_missing(n_cells or int(n_rows or 0),
+                                                        int(n_rows or 0) - int(n_null or 0)),
                         }
                         _flag_nonfinite(out[col_name], [min_value, max_value, mean_value, *(quantiles or [])])
             except duckdb.Error:

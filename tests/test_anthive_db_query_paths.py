@@ -217,6 +217,14 @@ def test_obs_summary_includes_score_sidecar(db):
     assert 'ucell__Other/set__m1' in summary
 
 
+def test_obs_summary_score_pct_missing_counts_all_cells(db):
+    # GitLab #61: Green has no sidecar row for cell 5 (out of its scope), so
+    # one of 40 cells is missing; the denominator is every cell.
+    summary = db.obs_summary()
+    assert summary['Study::WGCNA::Green']['pct_missing'] == pytest.approx(100.0 / N_CELLS)
+    assert summary['Study::WGCNA::Blue']['pct_missing'] == 0.0
+
+
 def test_obs_summary_memo_hits_and_is_not_poisoned(db, monkeypatch):
     first = db.obs_summary()
     calls = []
