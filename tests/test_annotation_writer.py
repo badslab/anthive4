@@ -399,3 +399,53 @@ def test_refuses_when_rebuilding_sentinel_present(tmp_path):
 
     with pytest.raises(AnnotationWriterError, match="being rebuilt"):
         AnnotationWriter(path, annotator='a', run_id='r1').__enter__()
+
+
+# ---------- several new columns in one block (GitLab #9) ----------
+
+@pytest.mark.parametrize('with_obs_tables', [True, False])
+def test_several_new_columns_in_one_block(tmp_path, with_obs_tables):
+    """DuckDB refuses an ALTER after an UPDATE on the same table in one transaction; the writer must still
+    commit two or more new columns per table in one with-block (ant-score, ant-starcat, ant-annotate)."""
+    path = tmp_path / "test.duckdb"
+    build_synthetic_duckdb(path, with_obs_tables=with_obs_tables)
+    nums = {f'score_{k}': pd.Series({name: float(i * k) for i, name in enumerate(CELL_NAMES)})
+            for k in (1, 2, 3)}
+    cats = {f'label_{k}': pd.Series({name: f'L{(i + k) % 2}' for i, name in enumerate(CELL_NAMES)})
+            for k in (1, 2)}
+    with AnnotationWriter(path, annotator='ant-score', run_id='ws-multi') as w:
+        for name, values in nums.items():
+            w.add_numerical(name, values)
+        for name, values in cats.items():
+            w.add_categorical(name, values)
+        w.add_numerical('score_1', nums['score_1'] * 10, on_conflict='overwrite')
+        w.commit()
+    con = duckdb.connect(str(path), read_only=True)
+    try:
+        num = con.execute("SELECT * FROM obsnum ORDER BY cell_name").fetchdf()
+        cat = con.execute("SELECT * FROM obscat ORDER BY cell_name").fetchdf()
+    finally:
+        con.close()
+    assert list(num['score_1']) == [float(i * 10) for i in range(len(CELL_NAMES))]
+    assert list(num['score_3']) == [float(i * 3) for i in range(len(CELL_NAMES))]
+    assert list(cat['label_2']) == [f'L{(i + 2) % 2}' for i in range(len(CELL_NAMES))]
+    assert sorted(read_pending_cols(path)['col_name']) == ['label_1', 'label_2', 'score_1', 'score_2', 'score_3']
+
+
+def test_several_new_columns_roll_back_together(tmp_path):
+    """A failure after two new columns leaves the duckdb exactly as it was (views included)."""
+    path = tmp_path / "test.duckdb"
+    build_synthetic_duckdb(path)
+    values = pd.Series({name: float(i) for i, name in enumerate(CELL_NAMES)})
+    with pytest.raises((AnnotationWriterError, ValueError)):
+        with AnnotationWriter(path, annotator='ant-score', run_id='ws-rb') as w:
+            w.add_numerical('score_a', values)
+            w.add_numerical('score_b', values)
+            w.add_numerical('bad name', values)
+    assert duckdb_obs_columns(path)['obsnum'] == ['n_counts']
+    con = duckdb.connect(str(path), read_only=True)
+    try:
+        assert 'score_a' not in con.execute("SELECT * FROM obsnum LIMIT 1").fetchdf().columns
+    finally:
+        con.close()
+    assert read_pending_cols(path).empty

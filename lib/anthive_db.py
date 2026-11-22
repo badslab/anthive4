@@ -2567,6 +2567,12 @@ class AnnotationWriter:
         # Track (col_name, target_table) for each column added in this txn,
         # for rollback. Cleared on commit().
         self._txn_cols: List[Tuple[str, str]] = []
+        # Value writes and view rebuilds wait for commit(): DuckDB refuses an
+        # ALTER TABLE after an UPDATE of the same table in one transaction
+        # (TransactionException at COMMIT), so every ADD COLUMN of the block
+        # runs first and the UPDATEs after (GitLab #9).
+        self._queued_updates: List[Tuple[str, Any]] = []
+        self._touched_views: List[str] = []
         self._committed = False
         self._in_transaction = False
 
@@ -2834,26 +2840,72 @@ class AnnotationWriter:
                 cast = 'DOUBLE' if kind == 'num' else 'VARCHAR'
                 assignments = ', '.join(f"{self._ident(name)} = CAST(f.{self._ident(name)} AS {cast})"
                                         for name in names)
-                self._conn.execute(f"UPDATE {safe_ident(table)} t SET {assignments} FROM temp_frame f "
-                                   f"WHERE t.cell_id = f.cell_id")
+                self._queued_updates.append(('frame', (table, assignments, frame)))
                 if record_pending:
                     for name in names:
                         self._record_pending(name, target, kind, source_hash)
-                self._refresh_view(target, table)
+                self._touch_view(target)
         finally:
             self._conn.unregister('temp_frame')
 
     def commit(self) -> None:
-        """COMMIT the with-block's transaction and seal the writer."""
+        """Write the queued values, rebuild the touched views, then COMMIT the
+        with-block's transaction and seal the writer."""
         if self._committed:
             return
         if self._conn is None:
             raise AnnotationWriterError("Writer not entered (use `with`).")
+        self._flush()
         if self._in_transaction:
-            self._conn.execute("COMMIT")
+            try:
+                self._conn.execute("COMMIT")
+            except Exception as exc:
+                # DuckDB aborts the transaction on a failed COMMIT; nothing of
+                # the block was written, so there is nothing to undo by hand.
+                self._in_transaction = False
+                self._txn_cols = []
+                try:
+                    self._conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise AnnotationWriterError(
+                    f"COMMIT of {self.duckdb_path.name} failed, nothing was written: {exc}"
+                ) from exc
             self._in_transaction = False
         self._txn_cols = []
         self._committed = True
+
+    def _flush(self) -> None:
+        """Run the queued UPDATEs (after every ADD COLUMN of the block) and
+        rebuild the views the block touched."""
+        queued, self._queued_updates = self._queued_updates, []
+        for op, payload in queued:
+            if op == 'frame':
+                table, assignments, frame = payload
+                self._conn.register('temp_frame', frame)
+                try:
+                    self._conn.execute(f"UPDATE {safe_ident(table)} t SET {assignments} FROM temp_frame f "
+                                       f"WHERE t.cell_id = f.cell_id")
+                finally:
+                    self._conn.unregister('temp_frame')
+            else:
+                table, col_name, frame = payload
+                self._conn.register('temp_anno', frame)
+                try:
+                    self._conn.execute(
+                        f"UPDATE {safe_ident(table)} t "
+                        f"SET {self._ident(col_name)} = ta.val "
+                        f"FROM temp_anno ta WHERE t.cell_id = ta.cell_id"
+                    )
+                finally:
+                    self._conn.unregister('temp_anno')
+        touched, self._touched_views = self._touched_views, []
+        for target in touched:
+            self._refresh_view(target, f"__{target}")
+
+    def _touch_view(self, target: str) -> None:
+        if target not in self._touched_views:
+            self._touched_views.append(target)
 
     # --------- internals ---------
 
@@ -2933,18 +2985,18 @@ class AnnotationWriter:
                         f"Column '{col_name}' already exists in {underscore_table}; "
                         f"pass on_conflict='overwrite' to replace."
                     )
-                # Overwrite path: skip ADD COLUMN, just UPDATE.
+                # Overwrite path: skip ADD COLUMN, just UPDATE (at commit).
                 self._update_values(underscore_table, col_name, values, cell_id_by_name)
                 if record_pending:
                     self._record_pending(col_name, target, kind, source_hash)
-                self._refresh_view(target, underscore_table)
+                self._touch_view(target)
                 return
 
         # --- ensure base table exists (first annotation of this kind) ---
         if not underscore_exists:
             self._create_obs_base_table(underscore_table, col_name, sql_type, cell_rows)
             self._txn_cols.append((col_name, target))
-            self._refresh_view(target, underscore_table)
+            self._touch_view(target)
             self._update_values(underscore_table, col_name, values, cell_id_by_name)
             if record_pending:
                 self._record_pending(col_name, target, kind, source_hash)
@@ -2966,7 +3018,7 @@ class AnnotationWriter:
         self._update_values(underscore_table, col_name, values, cell_id_by_name)
         if record_pending:
             self._record_pending(col_name, target, kind, source_hash)
-        self._refresh_view(target, underscore_table)
+        self._touch_view(target)
 
     def _ident(self, name: str) -> str:
         """Quoted identifier: strict for annotator names, verbatim-quoted for restored author names."""
@@ -3003,23 +3055,14 @@ class AnnotationWriter:
         values: pd.Series,
         cell_id_by_name: Dict[str, int],
     ) -> None:
-        """UPDATE underscore_table SET col = ta.val FROM temp_anno ta WHERE ..."""
+        """Queue ``UPDATE underscore_table SET col = ta.val FROM temp_anno ta
+        WHERE ...`` for commit(). Cells the annotator did not provide keep
+        their value (NULL for a new column); an explicit None sets NULL."""
         df = pd.DataFrame({
             'cell_id': [cell_id_by_name[str(n)] for n in values.index],
             'val':     list(values.values),
         })
-        # Drop rows with None val to leave existing values / NULL in place
-        # for cells the annotator didn't write. (For OVERWRITE we want this
-        # too — explicit None means "set NULL".)
-        self._conn.register('temp_anno', df)
-        try:
-            self._conn.execute(
-                f"UPDATE {safe_ident(underscore_table)} t "
-                f"SET {self._ident(col_name)} = ta.val "
-                f"FROM temp_anno ta WHERE t.cell_id = ta.cell_id"
-            )
-        finally:
-            self._conn.unregister('temp_anno')
+        self._queued_updates.append(('column', (underscore_table, col_name, df)))
 
     def _refresh_view(self, view_name: str, underscore_table: str) -> None:
         """DROP & re-CREATE the obscat/obsnum view so new columns are visible.
@@ -3093,40 +3136,21 @@ class AnnotationWriter:
 
     def _rollback_txn(self) -> None:
         """ROLLBACK the with-block's transaction (schema, values, views and
-        __pending_cols all revert). Falls back to dropping the added columns
-        by hand only if ROLLBACK itself fails."""
+        __pending_cols all revert). If ROLLBACK itself fails, nothing is done
+        by hand: an uncommitted DuckDB transaction never reaches the file, and
+        closing the connection discards it. (A manual DROP COLUMN or view
+        rebuild in autocommit could leave the dataset without an obs view.)"""
+        self._queued_updates = []
+        self._touched_views = []
         if self._conn is None:
             return
         if self._in_transaction:
             try:
                 self._conn.execute("ROLLBACK")
-                self._in_transaction = False
-                self._txn_cols = []
-                return
             except Exception as exc:
-                print(f"  ⚠ rollback: ROLLBACK failed ({exc}); dropping added columns manually")
-                self._in_transaction = False
-        if not self._txn_cols:
-            return
-        for col_name, target in reversed(self._txn_cols):
-            underscore_table = f"__{target}"
-            try:
-                self._conn.execute(
-                    f"ALTER TABLE {safe_ident(underscore_table)} "
-                    f"DROP COLUMN {self._ident(col_name)}"
-                )
-            except Exception as exc:
-                print(f"  ⚠ rollback: drop {col_name} from {underscore_table}: {exc}")
-            try:
-                self._conn.execute(
-                    "DELETE FROM __pending_cols WHERE col_name = ?", [col_name]
-                )
-            except Exception:
-                pass
-            try:
-                self._refresh_view(target, underscore_table)
-            except Exception:
-                pass
+                print(f"  ⚠ rollback: ROLLBACK failed ({exc}); the uncommitted transaction is discarded "
+                      f"when the connection closes")
+            self._in_transaction = False
         self._txn_cols = []
 
     def _table_exists(self, name: str) -> bool:

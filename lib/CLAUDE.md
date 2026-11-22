@@ -106,6 +106,10 @@ Context manager for adding obs columns without an h5ad rebuild. Invariants:
   added_at, annotator, run_id, catalog, source_hash) — the audit trail
   `ant-merge-h5ad` and `ant-convert`'s guard read.
 - All-or-nothing per `with` block; auto-rollback on exception or no-commit.
+  `add_*` run the `ALTER TABLE ... ADD COLUMN` at once; the value UPDATEs
+  and view rebuilds are queued and run in `commit()`, because DuckDB refuses
+  an ALTER after an UPDATE of the same table in one transaction. No manual
+  undo in autocommit when ROLLBACK fails.
 - Optional `db_id`+`ant_serve_url`: on DuckDB "Conflicting lock", POSTs
   `/admin/release/{db_id}`, retries, POSTs `/admin/restore/{db_id}` on exit.
 
