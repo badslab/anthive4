@@ -136,7 +136,9 @@ import {$ANTHIVE_HTTP_REDIRECT_SNIPPET:caddy-http-redirect.dev}
 	# `handle_path`, so this runs first.
 	@anthive_admin_api_forbidden {
 		path /api/admin/*
-		not header Remote-Groups *admins*
+		# Remote-Groups is a comma-separated list: match the whole element
+		# `admins`, so `sysadmins` or `admins-old` do not pass.
+		not header_regexp Remote-Groups (^|,)\s*admins\s*(,|$)
 	}
 	handle @anthive_admin_api_forbidden {
 		header Content-Type application/json
