@@ -29,6 +29,9 @@ Per (dataset, stratum) with at least 12 replicates of at least 40 cells (`--min-
 3. **Normalisation.** TMM factors (edgeR algorithm, own numpy implementation, reference by upper quartile) are computed once per
    replicate on the full pseudobulk of the gate genes and applied to both halves; library size is the all-gene total of the half.
    Scale: edgeR `cpm(log = TRUE)`, prior count 2 scaled by library size.
+   The trim ranks ties by their average rank, as edgeR does (R `rank()`); results made before 2026-11-22 used ordinal
+   ranks, which moved the factors by up to 0.03 log2 on low-count data (GitLab #65; pinned against edgeR 4.4.0 in
+   `tests/test_donor_variability.py`).
 4. **Gates.** A gene is reported when its expected count per half reaches 10 in at least 30 percent of the replicates (70th
    percentile of replicate count / 2), a gene is in the module matrix when it reaches 1. The review asked for the median
    replicate; the 70th percentile keeps genes of one sex (UTY, RPS4Y1, DDX3Y, KDM5D) in cohorts with fewer than half males and

@@ -296,6 +296,23 @@ def test_tmm_recovers_planted_composition_shift_and_is_neutral_otherwise():
     assert factors[0] < 0.97 * factors[1:].mean()                 # inflated library: factor below the others
 
 
+def test_tmm_matches_edger_on_tied_low_counts():
+    """GitLab #65: edgeR ranks ties by their average (R ``rank()``); ordinal ranks moved the factors.
+
+    Reference: edgeR 4.4.0 (R 4.4.3, envs/facet-test-r), ``calcNormFactors(counts, method = "TMM")`` on the same
+    genes x samples matrix, default library sizes (column sums).
+    """
+    counts = np.array([[((i * 7 + j * 13 + i * j * 3) % 9) + (j % 4 == 0) * (i + 2) * 3 for j in range(80)]
+                       for i in range(6)], dtype=float)
+    edger_factors = [1.051324139309, 0.891844020203, 0.946510408536, 0.981921677617, 0.898268524563,
+                     1.277515078076]
+    assert dv.tmm_norm_factors(counts, counts.sum(axis=1)) == pytest.approx(edger_factors, abs=1e-9)
+
+
+def test_rank_gives_ties_their_average_rank():
+    assert dv._rank(np.array([3.0, 1.0, 3.0, 2.0, 2.0, 2.0, 5.0])).tolist() == [5.5, 1.0, 5.5, 3.0, 3.0, 3.0, 7.0]
+
+
 def test_log2_cpm_matches_edger_formula():
     counts = np.array([[10.0, 90.0], [1.0, 3.0]])
     lib = np.array([100.0, 4.0])

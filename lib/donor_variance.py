@@ -42,7 +42,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-TOOL_METHOD = 'split-half covariance, TMM on the full replicate, nested design rungs'
+TOOL_METHOD = 'split-half covariance, TMM (edgeR average ranks for ties) on the full replicate, nested design rungs'
 
 # ---- gates and parameters (written to every manifest) -------------------------------------------------------------
 MIN_REPLICATES = 12                # compute V_donor and reliability
@@ -137,8 +137,19 @@ def assign_quarters(replicate_index: np.ndarray, cell_ids: np.ndarray, seed: int
 # ---- normalisation -------------------------------------------------------------------------------------------------
 
 def _rank(values: np.ndarray) -> np.ndarray:
-    ranks = np.empty(len(values), dtype=np.int64)
-    ranks[np.argsort(values, kind='mergesort')] = np.arange(1, len(values) + 1)
+    """Ranks 1..n with ties given their average rank, as R's ``rank()`` default that edgeR's TMM trim uses.
+
+    Ordinal ranks (an earlier version) split tied values over the trim boundary in input order, which moved
+    the factors by up to 0.03 log2 on low-count data (GitLab #65).
+    """
+    values = np.asarray(values)
+    order = np.argsort(values, kind='mergesort')
+    sorted_values = values[order]
+    starts = np.r_[0, np.flatnonzero(sorted_values[1:] != sorted_values[:-1]) + 1]
+    ends = np.r_[starts[1:], len(values)]
+    average = (starts + ends + 1) / 2.0                   # mean of the ranks starts+1 .. ends
+    ranks = np.empty(len(values), dtype=float)
+    ranks[order] = np.repeat(average, ends - starts)
     return ranks
 
 
