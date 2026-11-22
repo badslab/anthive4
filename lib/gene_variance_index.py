@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from compact_keys import CodedKeys
 from index_freshness import FreshnessChecker, extract_fingerprints
 
 
@@ -151,13 +152,14 @@ class GeneVarianceIndex:
                 na_position='last',
                 kind='mergesort',
             ).reset_index(drop=True)
-            by_triple = {
-                (dataset, gene, facet): idx
-                for idx, (dataset, gene, facet) in enumerate(
-                    zip(df['dataset'].values, df['gene'].values, df['facet'].values)
-                )
-            }
-            self._state = _State(df, _pair_bounds(df), by_triple, freshness)
+            # Coded int64 keys instead of a {(dataset, gene, facet): row} dict, and categorical identifier
+            # columns (GitLab #110). Same .get() as the dict.
+            by_triple = CodedKeys([df['dataset'].values, df['gene'].values, df['facet'].values])
+            by_pair = _pair_bounds(df)
+            for column in ('dataset', 'gene', 'facet', 'facet_type', 'layer'):
+                if column in df.columns:
+                    df[column] = df[column].astype('category')
+            self._state = _State(df, by_pair, by_triple, freshness)
             self.n_rows = int(len(df))
             self.n_datasets = int(df['dataset'].nunique())
             self.n_genes = int(df['gene'].nunique())

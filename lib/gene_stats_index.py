@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 
 import pandas as pd
 
+from compact_keys import CodedKeys
 from index_freshness import FreshnessChecker, extract_fingerprints
 
 
@@ -145,14 +146,13 @@ class GeneStatsIndex:
             df = df.reset_index(drop=True)
             datasets = df['dataset'].values
             genes = df['gene'].values
-            by_key_ci = {
-                (dataset, gene.lower()): idx
-                for idx, (dataset, gene) in enumerate(zip(datasets, genes))
-            }
-            by_key_cs = {
-                (dataset, gene): idx
-                for idx, (dataset, gene) in enumerate(zip(datasets, genes))
-            }
+            # Coded int64 keys instead of {(dataset, gene): row} dicts, and categorical identifier columns:
+            # about 1 KB less per row (GitLab #110). Same .get() as the dicts, last row wins.
+            by_key_ci = CodedKeys([datasets, df['gene'].str.lower().values])
+            by_key_cs = CodedKeys([datasets, genes])
+            for column in ('dataset', 'gene', 'layer'):
+                if column in df.columns:
+                    df[column] = df[column].astype('category')
             self._state = _State(df, by_key_ci, by_key_cs, freshness)
             self.n_rows = int(len(df))
             self.n_datasets = int(df['dataset'].nunique())
