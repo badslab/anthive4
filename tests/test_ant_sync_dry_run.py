@@ -384,3 +384,50 @@ def test_container_only_api_url_is_warned_on_the_host(ant_sync, monkeypatch, cap
     monkeypatch.setitem(ant_sync._API_URL_WARNED, 'done', False)
     assert ant_sync._ant_serve_url({'rest_api_port': 9000}) == 'http://localhost:9000'
     assert capsys.readouterr().err == ''
+
+
+def _real_duckdb(path: Path, pending: bool) -> None:
+    import duckdb
+    path.unlink(missing_ok=True)
+    connection = duckdb.connect(str(path))
+    try:
+        connection.execute('CREATE TABLE __cells (cell_id INTEGER)')
+        if pending:
+            connection.execute('CREATE TABLE __pending_cols (col_name VARCHAR)')
+            connection.execute("INSERT INTO __pending_cols VALUES ('my_score')")
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize('mode', ['all', 'priority'])
+def test_a_primary_never_pulls_over_newer_local_work(ant_sync, monkeypatch, tmp_path, capsys, mode):
+    """GitLab #36: on a primary a local file newer than S3, or a duckdb with pending obs columns, stays."""
+    store = _store(tmp_path)
+    client = RecordingS3(S3_OBJECTS)
+    _patch(ant_sync, monkeypatch, client, store, mode=mode)
+    monkeypatch.setattr(ant_sync, 'is_slave', lambda cfg=None: False)
+    ant_sync.get_config()['sync_policy']['role'] = 'primary'
+    local = store / 'G1' / 'a.duckdb'
+    os.utime(local, (MTIME + 500, MTIME + 500))                    # ant-score wrote it after the last push
+    ant_sync.cmd_pull(_args(dry_run=False, include_duckdb=True), {'bucket': 'bk'}, store)
+    assert local.read_bytes() == b'old'
+    assert ('download_file', 'G1/a.duckdb') not in client.writes
+    _real_duckdb(local, pending=True)                              # older than S3, but pending columns
+    os.utime(local, (MTIME - 100, MTIME - 100))
+    before = local.read_bytes()
+    client.writes.clear()
+    ant_sync.cmd_pull(_args(dry_run=False, include_duckdb=True), {'bucket': 'bk'}, store)
+    assert local.read_bytes() == before and ('download_file', 'G1/a.duckdb') not in client.writes
+    _real_duckdb(local, pending=False)                             # nothing pending, S3 newer: pulled
+    os.utime(local, (MTIME - 100, MTIME - 100))
+    ant_sync.cmd_pull(_args(dry_run=False, include_duckdb=True), {'bucket': 'bk'}, store)
+    assert local.read_bytes() == S3_OBJECTS['G1/a.duckdb']
+
+
+def test_a_slave_still_pulls_over_a_newer_local_file(ant_sync, monkeypatch, tmp_path):
+    store = _store(tmp_path)
+    client = RecordingS3(S3_OBJECTS)
+    _patch(ant_sync, monkeypatch, client, store, mode='all')
+    os.utime(store / 'G1' / 'a.duckdb', (MTIME + 500, MTIME + 500))
+    ant_sync.cmd_pull(_args(dry_run=False, include_duckdb=True), {'bucket': 'bk'}, store)
+    assert (store / 'G1' / 'a.duckdb').read_bytes() == S3_OBJECTS['G1/a.duckdb']

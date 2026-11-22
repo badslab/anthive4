@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
-# dependencies = ["boto3", "pyyaml"]
+# dependencies = ["boto3", "pyyaml", "duckdb>=1.3,<1.6"]
 # ///
 
 """
@@ -942,6 +942,39 @@ def _split_priority_index(s3_meta: Dict[str, Tuple[int, int]]
     return duckdbs, bundles, global_files
 
 
+def _duckdb_pending_columns(path: Path) -> list:
+    """Names in ``__pending_cols`` of a local duckdb (obs columns not yet in the h5ad). Raises when the file
+    cannot be read; the caller keeps the local copy then."""
+    import duckdb  # noqa: PLC0415
+    connection = duckdb.connect(str(path), read_only=True)
+    try:
+        if not connection.execute("SELECT 1 FROM information_schema.tables "
+                                  "WHERE table_name = '__pending_cols'").fetchone():
+            return []
+        return [row[0] for row in connection.execute('SELECT col_name FROM __pending_cols').fetchall()]
+    finally:
+        connection.close()
+
+
+def _primary_keep_reason(path: Path, s3_mtime: int) -> Optional[str]:
+    """Why a primary must not pull over its local ``path`` (GitLab #36), else None: the local copy is newer
+    than the S3 one (work not pushed yet: ant-score, ant-merge-h5ad, an ingest), or it is a duckdb with
+    pending obs columns (they exist nowhere else), or such a duckdb cannot be read (fail closed)."""
+    if not path.exists():
+        return None
+    local_mtime = int(path.stat().st_mtime)
+    if local_mtime > int(s3_mtime):
+        return f'primary: local copy newer than S3 by {local_mtime - int(s3_mtime)}s (not pushed yet?)'
+    if path.suffix == '.duckdb':
+        try:
+            pending = _duckdb_pending_columns(path)
+        except Exception as exc:  # noqa: BLE001
+            return f'primary: cannot read __pending_cols of the local duckdb ({exc})'
+        if pending:
+            return f'primary: local duckdb has {len(pending)} pending obs column(s) ({", ".join(pending[:5])})'
+    return None
+
+
 def _file_status(path: Path, size: int, mtime: int, *, cheap_repull: bool,
                  etag: Optional[str] = None) -> Tuple[str, str]:
     """(status, reason) of one file against its S3 (size, LastModified, ETag): HERE / TOUCH / PULL / PULL*.
@@ -1073,6 +1106,9 @@ def _build_priority_plan(
             elif is_local:
                 status = 'PULL*'   # size differs ⇒ content changed ⇒ re-pull
                 reason = f'size differs (local {_fmt_size(local_size)}, S3 {_fmt_size(size)})'
+                keep = _primary_keep_reason(data_folder / rel, mtime) if primary else None
+                if keep:
+                    status, reason = 'KEEP', keep
             else:
                 status = 'PULL'
                 reason = 'absent locally'
@@ -1083,7 +1119,16 @@ def _build_priority_plan(
                     side_status, side_reason = 'KEEP', f'primary keeps its local copy ({side_reason})'
                 sidecars.append((side_rel, side_size, side_mtime, side_status,
                                  local_meta.get(side_rel, (None, None))[0], side_reason))
-            if primary and status in ('PULL', 'PULL*', 'TOUCH') and any(entry[3] == 'KEEP' for entry in sidecars):
+            if status == 'KEEP':
+                # the local duckdb stays, and so do its sidecars (a new sidecar next to another version's
+                # duckdb would be inconsistent); it occupies what is local now
+                cumulative -= bundle_size - (local_size or 0)
+                bundle_size = local_size or 0
+                sidecars = [(entry[0], entry[1], entry[2],
+                             'SKIP' if entry[4] is None else ('HERE' if entry[3] == 'HERE' else 'KEEP'), entry[4],
+                             entry[5])
+                            for entry in sidecars]
+            elif primary and status in ('PULL', 'PULL*', 'TOUCH') and any(entry[3] == 'KEEP' for entry in sidecars):
                 # Keep the local version of the whole dataset: no new duckdb and no new
                 # sidecar next to layer parquets of another version. It occupies what is
                 # local now (its local duckdb is in the budget, local sidecars are not).
@@ -1571,7 +1616,7 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
     target_set: Set[str] = set(s3_index.keys())
     if args.evict:
         print("(--evict only acts under sync_policy.mode='priority'; nothing is evicted here)")
-    downloaded = skipped = skipped_no_fit = realigned = 0
+    downloaded = skipped = skipped_no_fit = realigned = kept_local = 0
     pull_list = sorted(target_set)
 
     slave_mode = is_slave(cfg)
@@ -1588,6 +1633,11 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
 
             if local_path.exists() and local_path.stat().st_size != s3_size:
                 reason = f'size differs (local {_fmt_size(local_path.stat().st_size)}, S3 {_fmt_size(s3_size)})'
+                keep = None if slave_mode else _primary_keep_reason(local_path, s3_lastmod)
+                if keep:
+                    print(f'  KEEP {rel}: {keep}; push it or resolve by hand')
+                    kept_local += 1
+                    continue
             elif local_path.exists():
                 # Same size. A primary keeps its copy. A slave checks that it is the same version:
                 # the local mtime a pull stamped (S3 LastModified) or the pushed original-mtime
@@ -1681,6 +1731,8 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
         print(f"  {'would realign' if dry_run else 'realigned'} mtime (same content)={realigned}", end='')
     if skipped_no_fit:
         print(f"  skipped (no room)={skipped_no_fit}", end='')
+    if kept_local:
+        print(f"  kept (primary, local work)={kept_local}", end='')
     if uncatalogued:
         print(f"  not catalogued (not pulled)={len(uncatalogued)}", end='')
     print()
