@@ -141,7 +141,8 @@ and a cache file at once. The rule: **never write a file in place** (`'r+'`,
 it over the name (`durable_io`). A tool that must write in place checks
 `st_nlink == 1` first and refuses (or unlinks its own name and starts a new
 file) otherwise. Current checks: `_download_resumable` in
-`ingest_pipeline.py` (unlinks a linked cache file before a new pull).
+`ingest_pipeline.py` (unlinks a linked cache file before a new pull);
+`bin/ingest/ant-merge-h5ad` and `h5ad_merge.py` write a copy and rename it.
 
 ## Tests
 `tests/test_annotation_writer.py`, `test_ant_annotate_cli.py`,

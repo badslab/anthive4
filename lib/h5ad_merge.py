@@ -191,6 +191,35 @@ def _safe_name(db_id: str) -> str:
     return re.sub(r'[^A-Za-z0-9._-]', '_', db_id)
 
 
+def pending_snapshot(pending: Sequence[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """The identity of each ``__pending_cols`` row a merge read: ``{col_name, run_id, added_at}`` (ISO text).
+    The merge clears only rows that still match, so a column overwritten while the merge ran stays pending
+    (GitLab #16)."""
+    out: List[Dict[str, str]] = []
+    for row in pending:
+        added = row.get('added_at')
+        added_text = added.isoformat() if hasattr(added, 'isoformat') else str(added or '')
+        out.append({'col_name': str(row['col_name']), 'run_id': str(row.get('run_id') or ''),
+                    'added_at': added_text})
+    return out
+
+
+def clear_pending_rows(connection: Any, snapshot: Sequence[Dict[str, str]]) -> List[str]:
+    """Delete the ``__pending_cols`` rows of ``snapshot`` that are unchanged (same run_id and added_at).
+    Returns the columns whose row changed since the snapshot and therefore stay pending."""
+    kept: List[str] = []
+    for row in snapshot:
+        deleted = connection.execute(
+            'DELETE FROM __pending_cols WHERE col_name = ? AND run_id = ? AND added_at = CAST(? AS TIMESTAMP) '
+            'RETURNING col_name', [row['col_name'], row['run_id'], row['added_at']]).fetchall()
+        if not deleted:
+            still = connection.execute('SELECT 1 FROM __pending_cols WHERE col_name = ?',
+                                       [row['col_name']]).fetchone()
+            if still:
+                kept.append(row['col_name'])
+    return kept
+
+
 # ── the merger ───────────────────────────────────────────────────────────────
 
 @dataclass
@@ -411,7 +440,7 @@ class H5adMerger:
                 'post_pending': True, 'kind': 'h5ad_merge', 'db_id': db_id, 'md': str(md), 'columns': columns,
                 'sha_before': sha_before, 'sha_after': sha_after, 'old_version': old_version,
                 'new_version': new_version, 'rel_dir': rel_dir, 'basename': basename,
-                'part': classification.part})
+                'part': classification.part, 'pending_rows': pending_snapshot(pending)})
             links, _remove = ingest_versions.archive_plan(dataset_dir, basename, old_version, data_changed=False)
             for source, destination in links:
                 journal.link(source, destination)
@@ -440,7 +469,10 @@ class H5adMerger:
         db_id = meta['db_id']
         result = MergeResult(db_id, 'finished', version=meta.get('new_version'), columns=list(meta['columns']),
                              sha256=meta.get('sha_after'), previous_sha256=meta.get('sha_before'))
-        self._clear_pending(md.with_suffix('.duckdb'), db_id, result.columns)
+        kept = self._clear_pending(md.with_suffix('.duckdb'), db_id, result.columns, meta.get('pending_rows'))
+        if kept:
+            result.warnings.append(f'{", ".join(kept)} changed in the duckdb while the merge ran; they stay pending '
+                                   f'for the next merge')
         h5ad_ok = self._push(md.with_suffix('.h5ad'), meta['sha_after'], result.warnings)
         self._push(md.with_suffix('.duckdb'), None, result.warnings)
         if not h5ad_ok:
@@ -487,11 +519,16 @@ class H5adMerger:
             results.append(result)
         return results
 
-    def _clear_pending(self, duckdb_path: Path, db_id: str, columns: Sequence[str]) -> None:
+    def _clear_pending(self, duckdb_path: Path, db_id: str, columns: Sequence[str],
+                       snapshot: Optional[Sequence[Dict[str, str]]] = None) -> List[str]:
+        """Clear the merged rows of ``__pending_cols``: with ``snapshot`` only rows still identical to the ones
+        the merge read (returns the columns kept pending); without it (a resume marker from before 2.49) by
+        column name."""
         import duckdb  # noqa: PLC0415
         from ingest_pipeline import TransientError, writer_lock  # noqa: PLC0415
         if not columns:
-            return
+            return []
+        kept: List[str] = []
         released = False
         with writer_lock(duckdb_path, timeout=600):
             try:
@@ -503,8 +540,12 @@ class H5adMerger:
                 released = True
                 connection = duckdb.connect(str(duckdb_path), read_only=False)
             try:
-                placeholders = ', '.join('?' * len(columns))
-                connection.execute(f'DELETE FROM __pending_cols WHERE col_name IN ({placeholders})', list(columns))
+                if snapshot is not None:
+                    kept = clear_pending_rows(connection, snapshot)
+                else:
+                    placeholders = ', '.join('?' * len(columns))
+                    connection.execute(f'DELETE FROM __pending_cols WHERE col_name IN ({placeholders})',
+                                       list(columns))
             finally:
                 connection.close()
                 if released:
@@ -512,6 +553,7 @@ class H5adMerger:
                         self.api.post_with_retry(f'/admin/restore/{db_id}')
                     except Exception as exc:  # noqa: BLE001 - it reopens on the next rescan or start
                         self.log(f'h5ad merge: restore of {db_id} failed ({exc})')
+        return kept
 
     def _restamp_sidecar(self, md: Path, warnings: List[str]) -> bool:
         """The sidecar's ``s3_*`` keys name the new catalog object (as the dataset route re-stamps them after a

@@ -281,3 +281,60 @@ def test_an_overwritten_column_already_in_the_h5ad_gets_the_new_values(tmp_path)
         assert con.execute("SELECT COUNT(*) FROM __pending_cols").fetchone()[0] == 0
     finally:
         con.close()
+
+
+def _load_merge_module():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader('ant_merge_h5ad', str(ANT_MERGE))
+    spec = importlib.util.spec_from_loader('ant_merge_h5ad', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def test_the_merge_writes_a_copy_and_leaves_hard_links_alone(tmp_path):
+    """GitLab #17 / #86: no h5py 'r+' on the served h5ad; an archived version hard-linked to it keeps its bytes."""
+    md = _setup_dataset(tmp_path)
+    h5 = md.with_suffix('.h5ad')
+    archived = tmp_path / '_versions' / 'dataset' / '1.0.0' / 'dataset.h5ad'
+    archived.parent.mkdir(parents=True)
+    import os
+    os.link(h5, archived)
+    before = archived.read_bytes()
+    with AnnotationWriter(md.with_suffix('.duckdb'), annotator='ant-score', run_id='r1') as w:
+        w.add_numerical('module_score_M3', pd.Series({name: 1.0 for name in CELL_NAMES}))
+        w.commit()
+    result = _run_merge(str(md))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert archived.read_bytes() == before
+    assert h5.stat().st_nlink == 1 and archived.stat().st_nlink == 1
+    with h5py.File(h5, 'r') as f:
+        assert 'module_score_M3' in f['obs']
+    assert not list(tmp_path.glob('.*ant-merge-partial'))
+
+
+def test_a_column_overwritten_during_the_legacy_merge_stays_pending(tmp_path, monkeypatch):
+    """GitLab #16: an overwrite that lands while the h5ad is written keeps its pending row."""
+    module = _load_merge_module()
+    md = _setup_dataset(tmp_path)
+    db = md.with_suffix('.duckdb')
+    with AnnotationWriter(db, annotator='ant-score', run_id='r1') as w:
+        w.add_numerical('score_a', pd.Series({name: 1.0 for name in CELL_NAMES}))
+        w.add_numerical('score_b', pd.Series({name: 2.0 for name in CELL_NAMES}))
+        w.commit()
+    original_copy = module.shutil.copyfile
+
+    def copy_then_overwrite(source, destination):
+        original_copy(source, destination)
+        with AnnotationWriter(db, annotator='ant-score', run_id='later') as w:
+            w.add_numerical('score_b', pd.Series({name: 9.0 for name in CELL_NAMES}), on_conflict='overwrite')
+            w.commit()
+    monkeypatch.setattr(module.shutil, 'copyfile', copy_then_overwrite)
+    assert module.merge_dataset(md) == 0
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        rows = con.execute("SELECT col_name, run_id FROM __pending_cols").fetchall()
+    finally:
+        con.close()
+    assert rows == [('score_b', 'later')]

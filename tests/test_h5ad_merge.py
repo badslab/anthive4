@@ -261,3 +261,25 @@ def test_an_obs_deposit_then_its_merge_keep_the_version_chain_consistent(tmp_pat
     with h5py.File(md.with_suffix('.h5ad'), 'r') as handle:
         assert 'state' in handle['obs'] and 'score' in handle['obs']
     assert list(md.parent.parent.rglob('*.duckdb.lock')) == []         # no lock file left (2.47.1)
+
+
+def test_a_column_overwritten_during_the_merge_stays_pending(tmp_path, monkeypatch):
+    """GitLab #16: ant-score / ant-annotate overwrite a column while the h5ad copy is written; the merge must
+    not clear the new pending row (the next rebuild would revert the column silently)."""
+    md = make_dataset(tmp_path / 'store')
+    instance, s3, _git, _api = merger(tmp_path)
+    publish_catalog(s3, md)
+    original = h5ad_merge.write_pending_into
+
+    def overwrite_during_copy(h5ad_path, duckdb_path, pending):
+        replaced = original(h5ad_path, duckdb_path, pending)
+        with AnnotationWriter(duckdb_path, annotator='ant-score', run_id='later') as writer:
+            writer.add_numerical('score', pd.Series(np.full(12, 5.0), index=CELLS), on_conflict='overwrite')
+            writer.commit()
+        return replaced
+    monkeypatch.setattr(h5ad_merge, 'write_pending_into', overwrite_during_copy)
+    result = instance.run_pending()[0]
+    assert result.state == 'merged'
+    rows = read_pending_cols(md.with_suffix('.duckdb'))
+    assert list(rows['col_name']) == ['score'] and list(rows['run_id']) == ['later']
+    assert any('score changed in the duckdb while the merge ran' in warning for warning in result.warnings)

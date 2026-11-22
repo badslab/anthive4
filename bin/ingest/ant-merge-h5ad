@@ -31,6 +31,7 @@ The companion .h5ad and .duckdb are inferred from the .md path.
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -45,6 +46,12 @@ lib_dir = script_dir.parent.parent / 'lib'
 sys.path.insert(0, str(lib_dir))
 
 import duckdb_lock  # noqa: E402
+from durable_io import durable_replace  # noqa: E402
+from h5ad_merge import clear_pending_rows, pending_snapshot  # noqa: E402
+
+# the copy written next to the h5ad; not '.merge-work' (the watcher's merge
+# removes those leftovers at each run, it could delete a copy in progress)
+LEGACY_WORK_SUFFIX = '.ant-merge-partial'
 
 from anthive_db import (  # noqa: E402
     _post_ant_serve,
@@ -325,18 +332,26 @@ def merge_dataset(
     finally:
         con.close()
 
-    # --- Acquire lock for the brief duckdb update after h5ad write ---
-    # duckdb_lock: removed on release, never removed when another writer holds it
-    lock_path = duckdb_lock.lock_path_for(duckdb_path)
-    lock_fd = duckdb_lock.try_acquire(lock_path)
-    if lock_fd is None:
-        print(f"  ✗ {md_path.name}: cannot acquire write lock — "
-              f"another writer is active")
-        return 4
-    try:
+    # The identity (run_id, added_at) of each pending row whose values were
+    # just read: only rows still identical are cleared at the end, so a
+    # column overwritten by ant-score / ant-annotate while the h5ad copy is
+    # written stays pending (GitLab #16).
+    snapshot = pending_snapshot(mergeable.to_dict('records'))
 
-        # --- Write into h5ad (h5py opens 'r+', appends datasets) ---
-        with h5py.File(h5ad_path, 'r+') as f:
+    # --- Write a copy of the h5ad, then rename it over the served file ---
+    # Never h5py 'r+' on the served h5ad (GitLab #17, #86): a crash mid-write
+    # would corrupt the only copy, and the inode may be hard-linked into
+    # _versions/ (an archived version would change with it).
+    work = h5ad_path.with_name(f'.{h5ad_path.name}{LEGACY_WORK_SUFFIX}')
+    size = h5ad_path.stat().st_size
+    if shutil.disk_usage(h5ad_path.parent).free < size * 1.1 + 1024 ** 3:
+        print(f"  ✗ {md_path.name}: not enough free disk next to the h5ad for a "
+              f"copy of {size / 1024 ** 3:.1f} GB")
+        return 5
+    work.unlink(missing_ok=True)
+    try:
+        shutil.copyfile(h5ad_path, work)
+        with h5py.File(work, 'r+') as f:
             obs = f['obs']
             existing_order = _h5_column_order(obs)
 
@@ -353,19 +368,34 @@ def merge_dataset(
             new_order = existing_order + [c for c in new_cols
                                           if c not in existing_order]
             obs.attrs['column-order'] = np.array(new_order, dtype=object)
+        durable_replace(work, h5ad_path)
+    finally:
+        work.unlink(missing_ok=True)
 
-        # --- Clear __pending_cols rows we just merged ---
-        merged_names = list(mergeable['col_name']) + stale
-        if merged_names:
+    # --- Clear the __pending_cols rows we just merged, under the writer lock ---
+    # duckdb_lock: removed on release, never removed when another writer holds it
+    lock_path = duckdb_lock.lock_path_for(duckdb_path)
+    try:
+        lock_fd = duckdb_lock.acquire(lock_path, timeout=600)
+    except duckdb_lock.LockBusy:
+        print(f"  ⚠ {md_path.name}: the h5ad holds the merged columns, but the "
+              f"write lock stayed busy; __pending_cols is not cleared (the "
+              f"next merge writes the same values again)")
+        return 4
+    kept: List[str] = []
+    try:
+        if snapshot or stale:
             con_rw, released_db = _open_duckdb_rw_with_release(
                 duckdb_path, db_id, ant_serve_url,
             )
             try:
-                placeholders = ','.join(['?'] * len(merged_names))
-                con_rw.execute(
-                    f"DELETE FROM __pending_cols WHERE col_name IN ({placeholders})",
-                    merged_names,
-                )
+                kept = clear_pending_rows(con_rw, snapshot)
+                if stale:
+                    placeholders = ','.join(['?'] * len(stale))
+                    con_rw.execute(
+                        f"DELETE FROM __pending_cols WHERE col_name IN ({placeholders})",
+                        stale,
+                    )
             finally:
                 con_rw.close()
                 if released_db and db_id and ant_serve_url:
@@ -376,7 +406,14 @@ def merge_dataset(
     finally:
         duckdb_lock.release(lock_fd, lock_path)
 
+    merged_names = [name for name in list(mergeable['col_name']) + stale if name not in kept]
+    if kept:
+        print(f"  ⚠ {md_path.name}: {', '.join(kept)} changed in the duckdb while "
+              f"the merge ran; they stay pending for the next merge")
     print(f"  ✓ {md_path.name}: merged {len(merged_names)} columns")
+    print(f"  ⚠ {md_path.name}: the .md sha256 and the S3 catalog copy were not "
+          f"updated; prefer 'ant ingest-watch merge-pending', which versions the "
+          f"h5ad, archives the old one and pushes it")
     return 0
 
 
