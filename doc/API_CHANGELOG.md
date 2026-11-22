@@ -180,6 +180,9 @@ hidden_by, hidden_at, hidden_reason}`.
   its public name with an `obs_rename` / `obs_derive` / `obs_constant` target is refused and rolled back;
   it used to be served as `<name>_1`. Other view builds log the clash, and `ant md-check --with-data`
   reports it as `public_name_clash` (GitLab #23).
+- Gene names given in another case resolve to the gene with exactly that spelling when the dataset has one:
+  `Apoe` is the mouse gene in a xenograft dataset that also holds human `APOE` (plots, `/gene_stats`, gene
+  search, where an exact match now comes first) (GitLab #22).
 
 ## 2.48.0 (2026-10-27)
 

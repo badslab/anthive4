@@ -1331,17 +1331,19 @@ class AnthiveDB:
             where_clause = "WHERE gene_name ILIKE ?" if not case_sensitive else "WHERE gene_name LIKE ?"
             param = f"%{query}%"
 
-        limit_clause = f"LIMIT {limit}" if limit else ""
+        limit_clause = f"LIMIT {int(limit)}" if limit else ""
 
+        # An exact-case match sorts first: in a mixed-case (xenograft)
+        # dataset 'Apoe' must find the mouse gene, not human APOE (GitLab #22).
         sql = f"""
             SELECT gene_name
             FROM genes
             {where_clause}
-            ORDER BY gene_name
+            ORDER BY (gene_name = ?) DESC, gene_name
             {limit_clause}
         """
 
-        result = self._conn.execute(sql, [param]).fetchall()
+        result = self._conn.execute(sql, [param, query]).fetchall()
         return [row[0] for row in result]
 
     def get_gene_info(self, gene_name: str) -> Dict[str, Any]:
@@ -1791,11 +1793,16 @@ class AnthiveDB:
                     f"SELECT gene_name, gene_id FROM __genes WHERE LOWER(gene_name) IN ({placeholders})",
                     lower_names,
                 ).fetchall()
+                # An exact-case match wins (a mixed-case xenograft dataset holds
+                # both APOE and Apoe); otherwise the first name in sort order,
+                # as search_genes orders them (GitLab #22).
+                exact_stored: Dict[str, Tuple[str, int]] = {}
                 lower_to_stored: Dict[str, Tuple[str, int]] = {}
-                for stored_n, gid in lookup_rows:
-                    lower_to_stored[stored_n.lower()] = (stored_n, int(gid))
+                for stored_n, gid in sorted(lookup_rows):
+                    exact_stored[stored_n] = (stored_n, int(gid))
+                    lower_to_stored.setdefault(stored_n.lower(), (stored_n, int(gid)))
                 for n in gene_names:
-                    hit = lower_to_stored.get(n.lower())
+                    hit = exact_stored.get(n) or lower_to_stored.get(n.lower())
                     if hit is not None:
                         stored, gid = hit
                         resolved[n] = stored
