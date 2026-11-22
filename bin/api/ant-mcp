@@ -107,6 +107,15 @@ _current_identity: contextvars.ContextVar[Optional[dict]] = contextvars.ContextV
 )
 
 
+def _dataset_path(db_id: str) -> str:
+    """``/databases/<group>/<file>`` with each segment quoted, so dots or slashes in a crafted id cannot move
+    the request to another route (GitLab #48)."""
+    parts = str(db_id).strip('/').split('/')
+    if any(part in ('', '.', '..') for part in parts):
+        raise ValueError(f'invalid dataset id {db_id!r}')
+    return '/databases/' + '/'.join(quote(part, safe='') for part in parts)
+
+
 def _is_admin(identity: Optional[dict]) -> bool:
     return bool(identity) and 'admins' in {g.lower() for g in identity.get('groups', [])}
 
@@ -1324,7 +1333,7 @@ def main() -> None:
             db_id: Dataset identifier from search_datasets (e.g. 'B26/SOF').
         """
         try:
-            data = await _get(f'/databases/{db_id}/info')
+            data = await _get(f'{_dataset_path(db_id)}/info')
         except httpx.HTTPStatusError as error:
             if error.response.status_code == 404:
                 return f"Dataset '{db_id}' not found. Use search_datasets to find valid IDs."
@@ -1372,7 +1381,7 @@ def main() -> None:
             limit:  Maximum number of results (default 20).
         """
         try:
-            data = await _get(f'/databases/{db_id}/genes', q=query, limit=limit)
+            data = await _get(f'{_dataset_path(db_id)}/genes', q=query, limit=limit)
         except httpx.HTTPStatusError as error:
             if error.response.status_code == 404:
                 return f"Dataset '{db_id}' not found."
@@ -1507,7 +1516,7 @@ def main() -> None:
         )
         allowed = PLOT_COMMON_PARAMS | PLOT_GEOM_PARAMS[geom]
         image_bytes, headers = await _get_plot(
-            f'/databases/{db_id}/plot/{geom}',
+            f'{_dataset_path(db_id)}/plot/{geom}',
             **{name: value for name, value in candidate_params.items() if name in allowed},
         )
         caption = headers.get('x-plot-caption', '')
@@ -1529,7 +1538,7 @@ def main() -> None:
             db_id: Dataset identifier (e.g. 'S25/SGM').
         """
         try:
-            data = await _get(f'/databases/{db_id}/analytics/schema')
+            data = await _get(f'{_dataset_path(db_id)}/analytics/schema')
         except httpx.HTTPStatusError as error:
             if error.response.status_code == 404:
                 return f"Dataset '{db_id}' not found. Use search_datasets to find valid IDs."
@@ -1625,7 +1634,7 @@ def main() -> None:
         if attach_sessions:
             body['attach_sessions'] = attach_sessions
         try:
-            data = await _get_post(f'/databases/{db_id}/analytics/query', body)
+            data = await _get_post(f'{_dataset_path(db_id)}/analytics/query', body)
         except httpx.HTTPStatusError as error:
             code = error.response.status_code
             if code == 404:
@@ -1921,7 +1930,7 @@ def main() -> None:
             with_ranks: Add the rank among gene sets (default false).
         """
         try:
-            data = await _get(f'/databases/{db_id}/module_scores')
+            data = await _get(f'{_dataset_path(db_id)}/module_scores')
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return f"Dataset {db_id!r} not found."
@@ -1930,7 +1939,7 @@ def main() -> None:
         rank_note = ''
         if with_ranks:
             try:
-                rank_data = await _get(f'/databases/{db_id}/module-ranks')
+                rank_data = await _get(f'{_dataset_path(db_id)}/module-ranks')
                 if rank_data.get('available'):
                     ranks = {row['column_name']: row for row in rank_data.get('modules') or []}
                 else:
@@ -2098,9 +2107,9 @@ def main() -> None:
         limit = max(1, min(int(limit), 2000))
         try:
             if level == 'summary':
-                data = await _get(f'/databases/{db_id}/facet-tests')
+                data = await _get(f'{_dataset_path(db_id)}/facet-tests')
             else:
-                data = await _get(f'/databases/{db_id}/facet-tests/{level}', facet=facet,
+                data = await _get(f'{_dataset_path(db_id)}/facet-tests/{level}', facet=facet,
                                   cell_type=cell_type, q=q, limit=limit)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
@@ -2446,7 +2455,7 @@ def main() -> None:
                                          rung: str, feature_type: str, n: int) -> str:
         """donor_variability for one dataset: ``/databases/{db_id}/donor-variability`` summary plus rows."""
         try:
-            summary = await _get(f'/databases/{db_id}/donor-variability')
+            summary = await _get(f'{_dataset_path(db_id)}/donor-variability')
         except httpx.HTTPStatusError as exc:
             return f'error {exc.response.status_code}: {exc.response.text[:300]}'
         lines = [f"EXPLORATORY. Donor variability in {db_id} [{summary.get('facet_scope')}]: {summary.get('status')}"
@@ -2471,7 +2480,7 @@ def main() -> None:
             return '\n'.join(lines)
         kind = 'module' if (geneset or (not gene and feature_type == 'module')) else 'gene'
         try:
-            data = await _get(f'/databases/{db_id}/donor-variability', feature_type=kind, cell_type=cell_type, rung=rung,
+            data = await _get(f'{_dataset_path(db_id)}/donor-variability', feature_type=kind, cell_type=cell_type, rung=rung,
                               feature=gene or geneset, sort='excess' if kind == 'gene' else 'sd',
                               limit=max(1, min(int(n), 2000)))
         except httpx.HTTPStatusError as exc:
@@ -3008,7 +3017,7 @@ def main() -> None:
             subset:    Cell subset filters (same syntax as plot tool).
         """
         try:
-            data = await _get_post(f'/databases/{db_id}/module_score', {
+            data = await _get_post(f'{_dataset_path(db_id)}/module_score', {
                 'genes': genes,
                 'layer': layer,
                 'n_control': n_control,
@@ -3039,9 +3048,6 @@ def main() -> None:
 
     _de_scan_state: Dict[str, Any] = {}
     _DE_SCAN_TTL = 3600.0
-
-    def _dataset_path(db_id: str) -> str:
-        return '/databases/' + '/'.join(quote(part, safe='') for part in db_id.strip('/').split('/'))
 
     async def _de_studies_by_dataset() -> Dict[str, List[dict]]:
         """db_id -> stored DE studies for every dataset the caller may see; cached an hour per identity."""
@@ -3403,7 +3409,7 @@ def main() -> None:
             budget_tokens: approximate size limit (default 4000).
         """
         try:
-            data = await _get(f'/databases/{db_id}/context', level=level,
+            data = await _get(f'{_dataset_path(db_id)}/context', level=level,
                               budget_tokens=min(max(int(budget_tokens), 500), 20000))
         except httpx.HTTPStatusError as exc:
             return f"Error {exc.response.status_code}: {exc.response.text}"
@@ -3766,7 +3772,7 @@ def main() -> None:
             limit:       1 to 200 (default 50).
         """
         if db_id:
-            path, params = f"/databases/{str(db_id).strip()}/journal", {}
+            path, params = _dataset_path(str(db_id).strip()) + '/journal', {}
         elif target_type and target_id:
             path, params = '/journal', {'target_type': target_type, 'target_id': target_id}
         else:
@@ -3836,7 +3842,7 @@ def main() -> None:
         if reply_to is not None:
             path = f'/journal/entries/{int(reply_to)}/replies'
         elif db_id:
-            path = f"/databases/{str(db_id).strip()}/journal"
+            path = _dataset_path(str(db_id).strip()) + '/journal'
         elif target_type and target_id:
             path = '/journal'
             payload.update(target_type=target_type, target_id=target_id)
@@ -3985,7 +3991,7 @@ def main() -> None:
         papers: Dict[str, Any] = {}
         for entry in datasets[:5]:
             try:
-                found = await _get(f"/databases/{entry.get('db_id')}/papers")
+                found = await _get(_dataset_path(entry.get('db_id') or '') + '/papers')
             except Exception:  # noqa: BLE001 - papers are a courtesy; the collection answer stands without them
                 continue
             for paper in found.get('papers') or []:
@@ -4197,7 +4203,7 @@ def main() -> None:
     @mcp.resource('anthive://dataset/{group_id}/{file_id}/context', name='dataset-context',
                   title='Dataset background pack', mime_type='text/markdown')
     async def dataset_context_resource(group_id: str, file_id: str) -> str:
-        data = await _get(f'/databases/{group_id}/{file_id}/context', level='full', budget_tokens=8000)
+        data = await _get(_dataset_path(f'{group_id}/{file_id}') + '/context', level='full', budget_tokens=8000)
         return data.get('text') or ''
 
     # ── run ────────────────────────────────────────────────────────────────────

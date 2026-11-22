@@ -28,10 +28,10 @@ MCP_SOURCE = MCP_PATH.read_text()
 MCP_TREE = ast.parse(MCP_SOURCE)
 
 MODULE_NAMES = ('PLOT_COMMON_PARAMS', 'PLOT_GEOM_PARAMS', 'de_method_level', 'de_level_note', 'DE_TECHNICAL_TERM',
-                'DE_RULES', 'ANTHIVE_GUIDE', 'WARMING_UP_MESSAGE', 'ServerWarmingUp')
+                'DE_RULES', 'ANTHIVE_GUIDE', 'WARMING_UP_MESSAGE', 'ServerWarmingUp', '_dataset_path')
 NESTED_NAMES = ('_fmt_number', 'plot', 'facet_overview', 'get_facet_tests', 'facet_donor_values', 'donor_variability',
                 '_dataset_donor_variability', '_rank_phrase', '_geneset_rank_lines', 'get_geneset', 'list_module_scores',
-                '_dataset_path', '_de_studies_by_dataset', '_de_study_line', 'list_de_studies', 'de_study', 'gene_de',
+                '_de_studies_by_dataset', '_de_study_line', 'list_de_studies', 'de_study', 'gene_de',
                 'facet_effects')
 
 
