@@ -632,6 +632,12 @@ def _as_list(value) -> list:
     return value if isinstance(value, list) else [value]
 
 
+def _safe_links(value) -> list:
+    """The ``link`` field of a dataset as a list of safe hrefs (safe_markdown.safe_href); unsafe ones
+    (``javascript:``, ``data:``, protocol-relative and the like) are dropped. Depositors write these."""
+    return [href for href in (safe_markdown.safe_href(str(item)) for item in _as_list(value)) if href]
+
+
 # Embeddings that are scVI / PCA / other latent spaces produce dense-blob
 # scatter plots and are not useful for the visual chip row on the dataset
 # page. Filter them out. Keep UMAP / tSNE / FDG / diffmap / pymde / spatial /
@@ -2453,7 +2459,7 @@ def get_collection_datasets(api_url: str, group_id: str) -> tuple:
             'tech_class':      _tech_class(db.get('technology')),
             # External resources — surfaced as small link icons after the name.
             'doi':             _as_list(db.get('doi')),
-            'link':            _as_list(db.get('link')),
+            'link':            _safe_links(db.get('link')),
             'accession':       db.get('accession'),
             'accession_url':   _accession_url(str(db.get('accession'))) if db.get('accession') else None,
             # Caveats summary → ⚠ badge next to the dataset name; folder.html
@@ -4005,7 +4011,7 @@ async def dataset_view(request: Request, folder_browse_id: str, dataset_browse_i
         'accession_url':   _accession_url(str(accession)) if accession else None,
         'doi':             _as_list(db.get('doi')),
         'pmid':            _as_list(db.get('pmid')),
-        'link':            _as_list(db.get('link')),
+        'link':            _safe_links(db.get('link')),
         # UI hints from .md
         'top_genes':       _top_genes,
         'top_cat':         _as_list(db.get('top_cat')),

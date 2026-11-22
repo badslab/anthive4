@@ -3507,6 +3507,31 @@ def test_folder_external_link_icons(client):
     assert "https://example.org/ds1" in resp.text
 
 
+def test_dataset_link_field_drops_unsafe_schemes(client, monkeypatch):
+    # GitLab #31: a depositor's `link: javascript:...` must not become a clickable href on the
+    # collection page or the dataset page; safe links still render.
+    hostile = ["javascript:alert(1)", "data:text/html,x", "//evil.example", "https://example.org/ok"]
+    dbs = [dict(db, link=hostile) if db["id"] == "GroupA/ds1" else db for db in _DATABASES]
+    info = dict(_INFO["GroupA/ds1"], link=hostile)
+
+    def fake(api_url, path, **kwargs):
+        if path == "/databases":
+            return {"databases": dbs}
+        if path == "/databases/GroupA/ds1/info":
+            return info
+        return _fake_api_get(api_url, path, **kwargs)
+
+    monkeypatch.setattr(browser, "_api_get", fake)
+    assert browser._safe_links(hostile) == ["https://example.org/ok"]
+    for url in ("/browse/GroupA", "/browse/GroupA/ds1"):
+        resp = client.get(url)
+        assert resp.status_code == 200
+        assert "javascript:alert" not in resp.text
+        assert 'href="data:text/html' not in resp.text
+        assert 'href="//evil.example"' not in resp.text
+        assert 'href="https://example.org/ok"' in resp.text
+
+
 def test_dataset_quick_links(client):
     # DOI / PubMed / accession surfaced as compact badges in the top provenance
     # row (.ds-prov), just after the id strip.
