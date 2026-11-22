@@ -56,6 +56,7 @@ from h5adstore import find_h5ad  # noqa: E402
 from metadata import parse_md_file  # noqa: E402
 from celltype_scope import cell_type_groups, group_summary, module_scope  # noqa: E402
 from scores_parquet import delete_scores, summarize, upsert_scores  # noqa: E402
+from facet_rules import MIN_MODULE_GENES  # noqa: E402
 
 
 def main() -> int:
@@ -173,6 +174,10 @@ def main() -> int:
                         )
                     except ValueError as exc:
                         print(f"  ✗ {gs.name}: {exc}", file=sys.stderr)
+                        continue
+                    if len(meta['genes_found']) < MIN_MODULE_GENES:
+                        print(f"  ✗ {gs.name}: only {len(meta['genes_found'])} of {len(genes)} genes found "
+                              f"(need >= {MIN_MODULE_GENES}), not scored", file=sys.stderr)
                         continue
                     merged = scores_df.merge(
                         cell_map.rename('cell_id'), left_on='cell_name',

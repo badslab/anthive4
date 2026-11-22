@@ -698,6 +698,11 @@ of modules in scope for that stratum. Strata with an unmapped label (and the sin
 receive `all` modules. Per unit the manifest records `n_modules_in_scope` and `n_modules_out_of_scope`.
 This tool has no donor-pooled units, so the `--pool` runs of `ant-facet-test` have no module counterpart.
 
+Both variants test a module only when at least `facet_rules.MIN_MODULE_GENES` (3) of its `.grp` genes are found in
+the dataset; `ant-score` and `ant-score-ext` do not score a module below it (UCell keeps its own minimum of 5). Variant A
+had no such rule before 2026-11-22, so 1 and 2 gene scores sat in its BH families (GitLab #25). Per unit the manifest
+records `n_modules_too_few_genes`.
+
 ### Variants (column `method`)
 
 | Variant | `method` | Per-donor module score | Needs |

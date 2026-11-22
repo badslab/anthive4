@@ -48,6 +48,10 @@ P_FLOOR_NUMERIC_BY_UNIT = {'donor': 10, 'animal': 6, 'sample': 6}
 #: A cohort with fewer analysed replicates than this is "small": it keeps counting towards m (every tested cohort
 #: does) and is reported as ``n_small`` so the badge can say "m includes n cohorts below 20 donors".
 SMALL_COHORT_REPLICATES = 20
+#: Genes of a module that must be found in a dataset before it is scored or facet-tested (GitLab #25): ``ant-score``,
+#: ``ant-score-ext``, both variants of ``ant-facet-test-modules`` and ``ant-donor-variability``. A 1 or 2 gene "module"
+#: is a single-gene score and does not belong in a module BH family. (``ant-ucell`` keeps its own, stricter --min-n 5.)
+MIN_MODULE_GENES = 3
 #: Strong tier of the effect threshold: log2(1.25) (a 25 percent change), per Braak stage / per decade scaled as tau.
 STRONG_FACTOR = 1.25
 #: Genomic inflation factor above which a unit is flagged ``inflated`` (median chi-square of the p values / 0.4549).
@@ -144,5 +148,5 @@ __all__ = [
     'p_floor_per_level', 'p_floor_numeric',
     'LAMBDA_INFLATED', 'AGE_FACET_MIN_AGE', 'min_per_level', 'min_numeric', 'MIN_DONORS_FOR_AGE_PMI', 'MIN_COVARIATE_COVERAGE', 'BRAAK_MIN_DONORS',
     'BRAAK_MIN_DISTINCT', 'TAU_TWO_GROUP', 'TAU_BRAAK_PER_STAGE', 'TAU_AGE_PER_DECADE', 'AGE_UNIT_YEARS',
-    'MODULE_STD_EFFECT_GATE', 'gate_tau', 'strong_tau',   # the module gates (``module_gate``) are used by the module tool and reader only
+    'MODULE_STD_EFFECT_GATE', 'MIN_MODULE_GENES', 'gate_tau', 'strong_tau',   # the module gates (``module_gate``) are used by the module tool and reader only
 ]

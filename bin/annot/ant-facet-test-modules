@@ -143,7 +143,7 @@ SEED = aft.SEED                     # 20261004, base seed; unit seeds derive fro
 N_PERMUTATIONS = 10000              # default shuffles (was 1,000 until 2026-10-05; floor of p_perm is 1 / 10,001)
 N_BINS = 25                         # scanpy score_genes defaults, as ant-score
 CTRL_SIZE = 50
-MIN_MODULE_GENES = 3                # as ant-score
+MIN_MODULE_GENES = facet_rules.MIN_MODULE_GENES   # both variants, ant-score and ant-score-ext
 MIN_SCORE_COVERAGE = 0.9            # fraction of a sample's cells carrying a score
 DEFAULT_SOURCES = ('geneset', 'ucell')
 GENE_LIST_SOURCE = 'gene_list'      # source label of variant B (independent of the sidecar source)
@@ -534,6 +534,18 @@ def load_module_genes(registry: GenesetRegistry, modules: pd.DataFrame, symbols:
         if len(found) >= MIN_MODULE_GENES:
             indices[(GENE_LIST_SOURCE, catalog, module)] = np.array(found, dtype=int)
     return indices, counts
+
+
+def enough_module_genes(columns: Iterable[ModuleKey], gene_counts: Dict[Tuple[str, str], Dict[str, int]]
+                        ) -> np.ndarray:
+    """Mask over variant A columns: False for a module with fewer than MIN_MODULE_GENES genes in the dataset.
+
+    ``gene_counts`` comes from ``load_module_genes`` (``.grp`` modules of the registry). A module without a count
+    (not in the registry, or a ranked ``.rnk`` list) is kept, as before. Variant A had no gene-count rule, so 1 and 2
+    gene scores entered the module BH families (GitLab #25).
+    """
+    return np.array([gene_counts.get((catalog, module), {}).get('found', MIN_MODULE_GENES) >= MIN_MODULE_GENES
+                     for _source, catalog, module in columns], dtype=bool)
 
 
 def module_is_directionless(registry: GenesetRegistry, catalog: str, module: str) -> bool:
@@ -1032,6 +1044,9 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
                                              for _source, catalog, module in a_values.columns])
                 record['n_modules_in_scope'] = int(in_scope_columns.sum())
                 record['n_modules_out_of_scope'] = int((~in_scope_columns).sum())
+                enough_genes = enough_module_genes(a_values.columns, gene_counts)
+                record['n_modules_too_few_genes'] = int((in_scope_columns & ~enough_genes).sum())
+                in_scope_columns = in_scope_columns & enough_genes
                 for source in sorted(set(a_values.columns.get_level_values('source'))):
                     sub = a_values.loc[:, (a_values.columns.get_level_values('source') == source) & in_scope_columns]
                     if sub.shape[1] == 0:

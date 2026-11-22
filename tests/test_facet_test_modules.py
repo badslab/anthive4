@@ -153,6 +153,15 @@ def test_control_genes_are_bin_matched_and_exclude_module_genes():
     assert np.array_equal(controls, again)
 
 
+def test_module_gene_minimum_is_shared_and_applies_to_variant_a():
+    """GitLab #25: one minimum in facet_rules; variant A had no gene-count rule."""
+    import facet_rules
+    assert mod.MIN_MODULE_GENES == facet_rules.MIN_MODULE_GENES == 3
+    columns = [('geneset', 'Cat', 'two'), ('ucell', 'Cat', 'three'), ('geneset', 'Cat', 'unknown')]
+    counts = {('Cat', 'two'): {'requested': 5, 'found': 2}, ('Cat', 'three'): {'requested': 3, 'found': 3}}
+    assert mod.enough_module_genes(columns, counts).tolist() == [False, True, True]
+
+
 def test_default_number_of_permutations_is_ten_thousand():
     import inspect
     assert mod.N_PERMUTATIONS == 10000
