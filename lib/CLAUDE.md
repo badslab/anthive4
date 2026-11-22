@@ -110,6 +110,10 @@ Context manager for adding obs columns without an h5ad rebuild. Invariants:
   and view rebuilds are queued and run in `commit()`, because DuckDB refuses
   an ALTER after an UPDATE of the same table in one transaction. No manual
   undo in autocommit when ROLLBACK fails.
+- Refuses to open when the sibling `.md` exists but its `api:` section does
+  not parse (`_load_api_config_for(strict=True)`): a view rebuilt from the
+  empty config would publish `obs_hidden` columns. A write rebuilds both
+  views, with the duckdb's own store root for join derives.
 - Optional `db_id`+`ant_serve_url`: on DuckDB "Conflicting lock", POSTs
   `/admin/release/{db_id}`, retries, POSTs `/admin/restore/{db_id}` on exit.
 

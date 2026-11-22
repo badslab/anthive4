@@ -613,26 +613,51 @@ def clear_obs_summary_memo() -> None:
         _OBS_SUMMARY_MEMO.clear()
 
 
-def _load_api_config_for(duckdb_path: Path) -> Dict[str, Any]:
+def _load_api_config_for(duckdb_path: Path, strict: bool = False) -> Dict[str, Any]:
     """Load the api: section from the sibling .md (same stem as the duckdb).
 
-    Best-effort: any error (missing file, YAML issue, validation failure) is
-    swallowed and returns the empty-config dict, since view builds must not
-    crash on a malformed .md. Callers wanting to validate an .md's api
-    section should use ``metadata.get_api_config`` directly.
+    Best-effort by default: any error (missing file, YAML issue, validation
+    failure) is swallowed and returns the empty-config dict. That is only
+    safe for read-only listings. A caller that rebuilds a view must pass
+    ``strict=True``: an ``.md`` that exists but cannot be read then raises,
+    because a view built from the empty config publishes the ``obs_hidden``
+    columns under their raw names and drops every rename and derive
+    (GitLab #10). A missing ``.md`` is the empty config either way.
     """
     empty = {'obs_rename': {}, 'obs_hidden': []}
+    md_path = Path(duckdb_path).with_suffix('.md')
     try:
         # Local import to avoid a top-level cycle.
         from metadata import parse_md_file, get_api_config  # noqa: PLC0415
-        md_path = Path(duckdb_path).with_suffix('.md')
         if not md_path.exists():
             return empty
         yaml_dict, _ = parse_md_file(md_path)
         return get_api_config(yaml_dict)
     except Exception:
+        if strict:
+            raise
         return empty
 
+
+def _store_root_for(duckdb_path: Path) -> Optional[Path]:
+    """The h5adstore root a duckdb belongs to, for join tables of the view.
+
+    The configured store when it holds the duckdb; else the parent of the
+    nearest folder (upwards) with an ``index.md``; else None (the configured
+    store, ``build_obs_view_sql``'s default).
+    """
+    path = Path(duckdb_path).resolve()
+    try:
+        from config import get_data_folder  # noqa: PLC0415
+        configured = Path(get_data_folder()).resolve()
+        if configured in path.parents:
+            return configured
+    except Exception:
+        pass
+    for folder in list(path.parents)[:4]:
+        if (folder / 'index.md').is_file():
+            return folder.parent
+    return None
 
 
 #: score-column index per sidecar, shared by every AnthiveDB of this process (GitLab #111)
@@ -640,6 +665,7 @@ _SCORE_INDEX_CACHE: 'collections.OrderedDict[Tuple[str, int, int], Dict[str, Tup
     collections.OrderedDict()
 _SCORE_INDEX_LOCK = threading.Lock()
 _SCORE_INDEX_MAX = 512
+
 
 class AnthiveDB:
     """Interface to a single Anthive DuckDB database"""
@@ -2554,9 +2580,18 @@ class AnnotationWriter:
         self.db_id = db_id
         self.ant_serve_url = ant_serve_url.rstrip('/') if ant_serve_url else None
         # Load the .md's api: config so view rebuilds preserve the current
-        # rename+hide. Best-effort — if the sibling .md is missing (fresh
-        # ingest before .md written), we fall back to no-op api_config.
-        self.api_config = _load_api_config_for(self.duckdb_path)
+        # rename+hide. A missing .md (fresh ingest) is the no-op config; an
+        # .md that exists but does not parse refuses the write: a rebuild
+        # from the empty config would publish obs_hidden columns (#10).
+        try:
+            self.api_config = _load_api_config_for(self.duckdb_path, strict=True)
+        except Exception as exc:
+            raise AnnotationWriterError(
+                f"cannot read the api: section of {self.duckdb_path.with_suffix('.md').name} "
+                f"({exc}); refusing to write, the view rebuild would drop its hides and renames. "
+                f"Fix the .md first."
+            ) from exc
+        self.store_root = _store_root_for(self.duckdb_path)
         self.lock_path = self.duckdb_path.with_suffix(self.duckdb_path.suffix + '.lock')
         self.rebuilding_path = self.duckdb_path.with_suffix(
             self.duckdb_path.suffix + '.rebuilding'
@@ -2900,8 +2935,12 @@ class AnnotationWriter:
                 finally:
                     self._conn.unregister('temp_anno')
         touched, self._touched_views = self._touched_views, []
-        for target in touched:
-            self._refresh_view(target, f"__{target}")
+        if touched:
+            # Rebuild both views: a derive or computed facet in one view can
+            # read a column of the other table (GitLab #10).
+            for target in ('obsnum', 'obscat'):
+                if self._table_exists(f"__{target}"):
+                    self._refresh_view(target, f"__{target}")
 
     def _touch_view(self, target: str) -> None:
         if target not in self._touched_views:
@@ -3095,6 +3134,7 @@ class AnnotationWriter:
             sibling_underscore_table=sibling_underscore,
             sibling_columns=sibling_cols,
             group_id=self._group_id_for_views(),
+            store_root=getattr(self, 'store_root', None),
         ))
 
     def _group_id_for_views(self) -> Optional[str]:

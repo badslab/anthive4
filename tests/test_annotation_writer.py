@@ -449,3 +449,65 @@ def test_several_new_columns_roll_back_together(tmp_path):
     finally:
         con.close()
     assert read_pending_cols(path).empty
+
+
+# ---------- the view rebuild fails closed and rebuilds both views (GitLab #10) ----------
+
+def _write_md(path: Path, api_yaml: str) -> None:
+    path.with_suffix('.md').write_text('---\nid: test\ntitle: test\n' + api_yaml + '---\n\nbody\n')
+
+
+def _view_columns(path: Path, view: str):
+    con = duckdb.connect(str(path), read_only=True)
+    try:
+        return list(con.execute(f"SELECT * FROM {view} LIMIT 0").fetchdf().columns)
+    finally:
+        con.close()
+
+
+def test_unreadable_api_section_refuses_the_write(tmp_path):
+    """A broken .md must not make the rebuilt obscat view publish an obs_hidden column."""
+    path = tmp_path / "test.duckdb"
+    build_synthetic_duckdb(path)
+    _write_md(path, 'api:\n  obs_hidden:\n    - sample\n  obs_rename: [not, a, mapping]\n')
+    values = pd.Series({name: 'x' for name in CELL_NAMES})
+    with pytest.raises(AnnotationWriterError, match='api: section'):
+        with AnnotationWriter(path, annotator='ant-annotate', run_id='r1') as w:
+            w.add_categorical('new_label', values)
+            w.commit()
+    assert 'new_label' not in duckdb_obs_columns(path)['obscat']
+
+
+def test_hidden_column_stays_hidden_after_a_write(tmp_path):
+    path = tmp_path / "test.duckdb"
+    build_synthetic_duckdb(path)
+    _write_md(path, 'api:\n  obs_hidden:\n    - sample\n')
+    with AnnotationWriter(path, annotator='ant-annotate', run_id='r1') as w:
+        w.add_categorical('new_label', pd.Series({name: 'x' for name in CELL_NAMES}))
+        w.commit()
+    columns = _view_columns(path, 'obscat')
+    assert 'new_label' in columns and 'sample' not in columns
+
+
+def test_a_write_rebuilds_the_other_view_too(tmp_path):
+    """A categorical derive whose source is a new numeric column appears in obscat after an obsnum write."""
+    path = tmp_path / "test.duckdb"
+    build_synthetic_duckdb(path)
+    _write_md(path, "api:\n  obs_derive:\n    grade_label:\n      source: grade\n      dtype: categorical\n"
+                    "      map:\n        '1.0': low\n      default: other\n")
+    with AnnotationWriter(path, annotator='ant-annotate', run_id='r1') as w:
+        w.add_numerical('grade', pd.Series({name: 1.0 for name in CELL_NAMES}))
+        w.commit()
+    assert 'grade_label' in _view_columns(path, 'obscat')
+
+
+def test_store_root_is_the_duckdbs_own_store(tmp_path, monkeypatch):
+    """Join tables resolve against the store that holds the duckdb, not the configured one (GitLab #10)."""
+    from anthive_db import _store_root_for
+    monkeypatch.setenv('ANTHIVE_H5ADSTORE', str(tmp_path / 'other_store'))
+    group = tmp_path / 'store' / 'Group2026'
+    group.mkdir(parents=True)
+    (group / 'index.md').write_text('---\ngroup: Group2026\n---\n')
+    assert _store_root_for(group / 'ds.duckdb') == (tmp_path / 'store').resolve()
+    monkeypatch.setenv('ANTHIVE_H5ADSTORE', str(tmp_path / 'store'))
+    assert _store_root_for(group / 'ds.duckdb') == (tmp_path / 'store').resolve()
