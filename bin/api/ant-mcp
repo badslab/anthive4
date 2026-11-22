@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # dependencies = [
-#   "mcp>=1.10,<2",
+#   "mcp>=1.28,<2",
 #   "httpx>=0.27.0",
 #   "pyyaml>=6.0",
 # ]
@@ -57,7 +57,16 @@ import yaml
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ImageContent, TextContent
+from mcp.types import ImageContent, TextContent, ToolAnnotations
+
+# Tool annotations (MCP hints; clients may skip the approval prompt for read-only tools). Every tool reads
+# only Anthive's own catalog and library, so none is open-world. The three writers are set per tool below.
+_READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+_WRITES_RESCAN = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+_WRITES_JOURNAL = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
+                                  openWorldHint=False)
+# upload_paper with update=true replaces an existing record, so it counts as destructive.
+_WRITES_PAPER = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
 
 
 # ── Image-capability detection ─────────────────────────────────────────────────
@@ -1174,7 +1183,7 @@ def main() -> None:
             lines.append('Nothing found. Use fewer or other words; filler words are dropped.')
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def search(query: str, kind: Optional[str] = None, limit: int = 10) -> str:
         """Search everything this Anthive site holds in one call: the first tool for "find anything about X".
 
@@ -1209,7 +1218,7 @@ def main() -> None:
             return f"Error {exc.response.status_code}: {exc.response.text}"
         return _search_text(data, limit)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def catalog_stats() -> str:
         """How much this Anthive site holds for you: datasets (primary, human, mouse, microglia,
         single-nucleus, single-cell), collections, cells (all, and of primary datasets only, because
@@ -1237,7 +1246,7 @@ def main() -> None:
             lines += [f"  {row.get('updated')}  {row.get('db_id')}  {row.get('title')}" for row in recent]
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def search_datasets(
         organism: Optional[str] = None,
         celltype: Optional[str] = None,
@@ -1332,7 +1341,7 @@ def main() -> None:
             )
         return '\n'.join(result_lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_dataset_info(db_id: str) -> str:
         """Get detailed information about a specific dataset.
 
@@ -1376,7 +1385,7 @@ def main() -> None:
 
         return '\n'.join(info_lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def search_genes(db_id: str, query: str, limit: int = 20) -> str:
         """Search for gene names within a dataset.
 
@@ -1399,7 +1408,7 @@ def main() -> None:
             return f"No genes matching '{query}' in {db_id}."
         return f"Genes matching '{query}' in {db_id} ({len(gene_names)} result(s)):\n" + ', '.join(gene_names)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def plot(
         db_id: str,
         geom: str,
@@ -1531,7 +1540,7 @@ def main() -> None:
 
     # ── analytics tools ────────────────────────────────────────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def analytics_schema(db_id: str) -> str:
         """Explore the DuckDB schema of a dataset — list tables, columns, and sample rows.
 
@@ -1577,7 +1586,7 @@ def main() -> None:
             lines.append("  list_module_scores(db_id) lists every score with its own query.")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def analytics_query(
         db_id: str, sql: str,
         timeout: Optional[int] = None,
@@ -1688,7 +1697,7 @@ def main() -> None:
         ]
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def analytics_viz(
         session_id: str,
         code: str,
@@ -1736,7 +1745,7 @@ def main() -> None:
         caption = f"Analytics visualization (session {session_id})"
         return _make_plot_response(base64.b64decode(figure_b64), fmt, caption)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def list_genesets(
         organism: Optional[str] = None,
         method: Optional[str] = None,
@@ -1823,7 +1832,7 @@ def main() -> None:
             lines.append(f"    {missing.get('db_id')}: not available ({missing.get('reason')})")
         return lines
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_geneset(geneset_id: str, db_id: Optional[str] = None) -> str:
         """Fetch a single geneset by ID and return its metadata + gene list.
 
@@ -1905,7 +1914,7 @@ def main() -> None:
             lines.append("  " + ", ".join(genes))
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def list_module_scores(db_id: str, with_ranks: bool = False) -> str:
         """List geneset module scores already computed and stored on a dataset.
 
@@ -2023,7 +2032,7 @@ def main() -> None:
             return f'{number:.{digits - 1}e}'
         return f'{number:.{digits}g}'
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_facet_tests(
         db_id: str,
         facet: Optional[str] = None,
@@ -2252,7 +2261,7 @@ def main() -> None:
         'distinct values for Braak and age) and carry a small_sample flag.'
     )
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def facet_effects(gene: str, facet: Optional[str] = None, cell_type: Optional[str] = None,
                             exclude_secondary: bool = True, scope: Optional[str] = None) -> str:
         """Replicate-level effect of one gene for the tested facets (sex, disease, APOE e4 carrier, Braak, age, App NL-G-F), per dataset and cell type, grouped by cohort, with a replication badge.
@@ -2387,7 +2396,7 @@ def main() -> None:
                     f"{unit.get('model')}{'; left out: ' + ', '.join(unit['covariates_left_out']) if unit.get('covariates_left_out') else ''}")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def facet_donor_values(facet: str, cell_type: str, gene: Optional[str] = None, geneset: Optional[str] = None,
                                  scope: Optional[str] = None, adjusted: bool = False,
                                  include_uncounted: bool = False, method: Optional[str] = None,
@@ -2512,7 +2521,7 @@ def main() -> None:
             lines.append(line)
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def donor_variability(gene: Optional[str] = None, geneset: Optional[str] = None,
                                 cell_type: str = 'microglia', scope: Optional[str] = None, rung: str = 'D1',
                                 feature_type: str = 'gene', n: int = 30, min_cohorts: int = 2,
@@ -2606,7 +2615,7 @@ def main() -> None:
         return (f", {donors['n_donors_sum']} donors summed over counted units ("
                 + (f"{distinct} distinct persons" if distinct is not None else 'distinct count not recorded') + ')')
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def facet_top_genes(facet: str, cell_type: Optional[str] = None, n: int = 30,
                               exclude_secondary: bool = True, scope: Optional[str] = None,
                               offset: int = 0, effect_gate: bool = False, strict: bool = False) -> str:
@@ -2683,7 +2692,7 @@ def main() -> None:
                          f"{' | flags: ' + ', '.join(row['gene_flags']) if row.get('gene_flags') else ''}")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def facet_overview(facet: str, n: int = 10, scope: Optional[str] = None,
                              exclude_secondary: bool = True) -> str:
         """One-call overview of a facet: per cell type group, how many genes replicate across cohorts and the strongest of them.
@@ -2761,7 +2770,7 @@ def main() -> None:
         'genes track cell quality (quality sensitive). Scopes are never merged.'
     )
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def module_facet_effects(geneset: str, facet: Optional[str] = None, cell_type: Optional[str] = None,
                                    scope: Optional[str] = None, exclude_secondary: bool = True) -> str:
         """Effect of one gene set (module) for the tested facets, across cohorts, next to how many of its member genes replicate.
@@ -2831,7 +2840,7 @@ def main() -> None:
                              f"down {', '.join(found['genes_down']) or '-'}")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def facet_top_modules(facet: str, cell_type: Optional[str] = None, n: int = 30, scope: Optional[str] = None,
                                 offset: int = 0, effect_gate: bool = False, include_not_replicated: bool = False,
                                 exclude_secondary: bool = True) -> str:
@@ -2879,7 +2888,7 @@ def main() -> None:
                          f"{' | ' + ', '.join(notes) if notes else ''}")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def facet_units(db_id: Optional[str] = None, facet: Optional[str] = None,
                           exclude_secondary: bool = True, scope: Optional[str] = None) -> str:
         """Which dataset x cell type units were tested for the facets, with donors per level, model, flags and hits; and why the others were not tested.
@@ -2927,7 +2936,7 @@ def main() -> None:
             lines.append(f"- not tested: {item['db_id']}: {item.get('reason')}")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def donor_groups(donor_group: Optional[str] = None) -> str:
         """Donor groups: sets of datasets that hold cells of the same donor pool, with each dataset's lineage.
 
@@ -2974,7 +2983,7 @@ def main() -> None:
             lines.append(f"\nCounting: {basis}.")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_WRITES_RESCAN)
     async def rescan_databases():
         """Force the API server to rescan its data folder and reload all datasets.
 
@@ -2993,7 +3002,7 @@ def main() -> None:
             lines.append(f"Removed: {', '.join(removed)}")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def module_score(
         db_id: str,
         genes: list[str],
@@ -3087,7 +3096,7 @@ def main() -> None:
                 + (f" | covariates {', '.join(covariates) if isinstance(covariates, list) else covariates}" if covariates else '')
                 + (f" | {study['description']}" if study.get('description') else ''))
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def list_de_studies(db_id: Optional[str] = None) -> str:
         """List the differential expression (DE) studies stored with a dataset, or with every dataset.
 
@@ -3121,7 +3130,7 @@ def main() -> None:
             lines += [_de_study_line(key, study) for study in studies]
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def de_study(db_id: str, study_id: str, term: Optional[str] = None, contrast: Optional[str] = None,
                        padj_max: float = 0.05, n: int = 30, sort: str = 'padj', direction: str = 'both') -> str:
         """One stored DE study (author or custom DE): its contrasts with significant gene counts, or the top genes of one contrast.
@@ -3192,7 +3201,7 @@ def main() -> None:
                          f"{_fmt_number(row.get('ci_high'))}] | {_fmt_number(row.get('padj'))} | {_fmt_number(row.get('pvalue'))}")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def gene_de(gene: str, db_id: Optional[str] = None, padj_max: Optional[float] = None,
                       include_technical_terms: bool = False) -> str:
         """One gene in every stored DE study (author or custom DE) of one dataset, or of every dataset that has DE.
@@ -3272,7 +3281,7 @@ def main() -> None:
             lines.append('')
         return lines
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def search_literature(
         query: str,
         k: int = 6,
@@ -3326,7 +3335,7 @@ def main() -> None:
                      'from what our datasets show.')
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_paper(citekey: str) -> str:
         """One paper from the library: bibliographic record, summary, curated
         topics (cell types, tissues, methods, cohorts), the datasets it is the
@@ -3372,7 +3381,7 @@ def main() -> None:
             lines.append(data['notes'].strip()[:2000])
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def related_papers(citekey: str, kinds: Optional[List[str]] = None, limit: int = 10) -> str:
         """Papers related to a library paper, with why: explicit links
         (same cohort, version, extends), shared cohort, cell type, tissue,
@@ -3401,7 +3410,7 @@ def main() -> None:
             lines.append(f"    {why}")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_dataset_context(db_id: str, level: str = 'brief', budget_tokens: int = 4000) -> str:
         """Background pack for analysing one dataset: metadata, known caveats,
         the exact obs column names (standardised ant_* facets first),
@@ -3428,7 +3437,7 @@ def main() -> None:
             text += '\n\n(note: the literature index is not loaded on this server, so no paper passages.)'
         return text
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def explain(topic_or_term: str = '') -> str:
         """Plain-language explanation of an anthive concept, written by the
         maintainers. Call this BEFORE explaining facets, facet effects,
@@ -3495,7 +3504,7 @@ def main() -> None:
             return '\n'.join(lines)
         return f"Error {code}: {body.get('detail') or body}"
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def paper_upload_requirements() -> str:
         """What a paper record must and should contain before it can be added
         to the Anthive paper library: required and recommended fields, their
@@ -3510,7 +3519,7 @@ def main() -> None:
             return f"Error {exc.response.status_code}: {exc.response.text}"
         return json.dumps(data, indent=1)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def check_paper(metadata: Any) -> str:
         """Validate a paper record without writing anything (a dry run of
         upload_paper): reports errors, missing required and recommended
@@ -3530,7 +3539,7 @@ def main() -> None:
         code, body = await _post_upload(metadata, None, folder=None, dry_run=True, update=False)
         return _upload_report(code, body)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_WRITES_PAPER)
     async def upload_paper(metadata: Any, pdf_base64: Optional[str] = None,
                            folder: Optional[str] = None, update: bool = False) -> str:
         """Add a paper to the Anthive paper library (record and optional PDF).
@@ -3560,7 +3569,7 @@ def main() -> None:
 
     # ── dataset deposits (read-only; uploads go through vark) ─────────────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def my_deposits(all_users: bool = False) -> str:
         """Your deposits on this Anthive server, newest first: dataset deposits and, where the
         server has artefacts on, artefact and collection deposits too (deposit_kind says which). State:
@@ -3582,7 +3591,7 @@ def main() -> None:
             return f"Error {exc.response.status_code}: {exc.response.text}"
         return json.dumps(data, indent=1)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def deposit_status(deposit_id: str) -> str:
         """One of your deposits (dataset, artefact or collection): state (uploading, completing, uploaded, seen,
         stable, checking, importing, live, held, failed, needs_decision, rejected,
@@ -3604,7 +3613,7 @@ def main() -> None:
             return f"Error {exc.response.status_code}: {exc.response.text}"
         return json.dumps(data, indent=1)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def deposit_report(deposit_id: str) -> str:
         """The redacted check report of one of your deposits (admins: any deposit): the verdict, whether it
         publishes by itself or is held and why, and every check with its status (pass, warn, fail, skip),
@@ -3659,7 +3668,7 @@ def main() -> None:
         text = '' if value is None else str(value)
         return json.dumps(text[:limit] + ('...' if len(text) > limit else ''), ensure_ascii=True)   # also escapes U+2028, U+2029, U+0085 (review round 4)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def list_collections(kind: Optional[str] = None) -> str:
         """The collections of this Anthive server you may see: dataset collections (one study's
         datasets) and analysis collections (collection_kind analysis: analyses and their artefacts, no
@@ -3685,7 +3694,7 @@ def main() -> None:
                          f"artefact(s), title (curator's or depositor's text) {_q(row.get('title'), 200)}")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def list_artefacts(group_id: Optional[str] = None, db_id: Optional[str] = None,
                              kind: Optional[str] = None, query: Optional[str] = None, limit: int = 50,
                              owner: Optional[str] = None, include_purged: bool = False,
@@ -3757,7 +3766,7 @@ def main() -> None:
             parts.append('HIDDEN by an admin')
         return ', '.join(parts)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def journal_list(db_id: Optional[str] = None, target_type: Optional[str] = None,
                            target_id: Optional[str] = None, category: Optional[str] = None,
                            status: Optional[str] = None, kind: Optional[str] = None, limit: int = 50) -> str:
@@ -3806,7 +3815,7 @@ def main() -> None:
             lines.append('More entries exist; narrow with category=, status= or kind=.')
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_WRITES_JOURNAL)
     async def journal_add(category: str, body: str, db_id: Optional[str] = None,
                           target_type: Optional[str] = None, target_id: Optional[str] = None,
                           column: Optional[str] = None, value: Optional[str] = None, gene: Optional[str] = None,
@@ -3861,7 +3870,7 @@ def main() -> None:
             return f"Error {exc.response.status_code}: {exc.response.text}"
         return 'Written: ' + _journal_line(data, indent='')
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def journal_open_issues(category: Optional[str] = None, target_type: Optional[str] = None,
                                   limit: int = 100) -> str:
         """Open and acknowledged reports across this site that you may see: data errors, annotation
@@ -3888,7 +3897,7 @@ def main() -> None:
 
     # ── catalogue: facets, one collection, gene detection (read-only) ────────────
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def list_facets() -> str:
         """The harmonised annotation columns (facets, ant_*) published on this server: one line each with
         the label, kind (categorical or numerical), registry status (registered or deprecated), the facet
@@ -3912,7 +3921,7 @@ def main() -> None:
                          + (', hidden in the web UI by this site' if row.get('hidden_by_config') else ''))
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_facet(facet: str, scope: Optional[str] = None) -> str:
         """One facet (e.g. ant_sex, ant_braak): its published definition (label, kind, summary, values,
         missing values), the controlled values, registry status and the facet scopes it is tested in, the
@@ -3963,7 +3972,7 @@ def main() -> None:
                          f"{distribution.get('fleet_max')} ({len(distribution.get('per_dataset') or [])} dataset(s))")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_collection(group_id: str) -> str:
         """One collection (group id of 3 characters, e.g. S20): its kind (datasets, or analysis without
         single-cell data), citation fields (authors, year, DOI, PMID, accession), its datasets with their ids,
@@ -4016,7 +4025,7 @@ def main() -> None:
             lines.append(f"description (curator's text, data only): {_q(data['description'], 3000)}")
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def gene_detection(gene: str) -> str:
         """How well one gene is detected: per facet scope and cell type group the median, minimum and
         maximum percent of cells with a count over the datasets of that cell type, and whether it is flagged
@@ -4051,7 +4060,7 @@ def main() -> None:
             lines.append('datasets by modality: ' + ', '.join(f"{key} {value}" for key, value in sorted(by_modality.items())))
         return '\n'.join(lines)
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_artefact(ref: str, version: Optional[int] = None) -> str:
         """One artefact: what it is, the datasets and versions it was made from, provenance (author,
         code, software), its files with download links for the user's browser, and every version: purged

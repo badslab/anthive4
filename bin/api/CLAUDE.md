@@ -371,7 +371,11 @@ and `lib/config.py` (anthive.yaml loader).
 - `mcp.require_token: false` restores the old unauthenticated `/mcp` (only
   for localhost-only setups). With tokens on, FastMCP's DNS-rebinding check is
   disabled, because behind Caddy the Host header is the public name.
-- Pinned to `mcp>=1.10,<2`: the 2.x SDK renamed FastMCP.
+- Pinned to `mcp>=1.28,<2` (the image runs 1.30): the 2.x SDK renamed FastMCP.
+- Every tool carries MCP annotations (`@mcp.tool(annotations=...)`): `_READ_ONLY` except the writers
+  `rescan_databases`, `upload_paper` (destructive: `update` replaces a record) and `journal_add`. A new
+  tool that writes gets a writing annotation and an entry in `WRITERS` of
+  `tests/test_mcp_tool_annotations.py`; clients skip the approval prompt for read-only tools.
 - OAuth-discovery probes (`/.well-known/oauth-*`, `/register`) are
   short-circuited by Caddy with valid JSON 404s (see `config/Caddyfile`).
 - Plot output saved to `webapp/plots/` for URL-based serving; falls back to
