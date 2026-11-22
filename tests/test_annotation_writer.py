@@ -275,6 +275,23 @@ def test_conflict_overwrite(tmp_path):
     assert set(vals) == {2.0}
 
 
+def test_case_variant_overwrite_refused(tmp_path):
+    """GitLab #57: overwriting 'n_counts' as 'N_Counts' would update the stored
+    column but record the new spelling in __pending_cols."""
+    path = tmp_path / "test.duckdb"
+    build_synthetic_duckdb(path)
+    values = pd.Series({name: 1.0 for name in CELL_NAMES})
+    with AnnotationWriter(path, annotator='a', run_id='r1') as w:
+        w.add_numerical('n_counts_new', values)
+        w.commit()
+    with pytest.raises(AnnotationWriterError, match="exists as 'n_counts_new'"):
+        with AnnotationWriter(path, annotator='a', run_id='r2') as w:
+            w.add_numerical('N_Counts_New', values, on_conflict='overwrite')
+            w.commit()
+    pending = read_pending_cols(path)
+    assert 'N_Counts_New' not in set(pending['col_name'])
+
+
 # ---------- alignment checks ----------
 
 def test_unknown_cell_names_fail(tmp_path):

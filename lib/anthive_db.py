@@ -3031,6 +3031,16 @@ class AnnotationWriter:
                         f"Column '{col_name}' already exists in {underscore_table}; "
                         f"pass on_conflict='overwrite' to replace."
                     )
+                if col_name not in existing:
+                    # Same refusal as add_frame: the UPDATE would hit the
+                    # stored column while __pending_cols records the new
+                    # spelling, and pending_state_diagnosis would then
+                    # report it missing and unrecorded.
+                    stored = next(c for c in existing if c.lower() == col_name.lower())
+                    raise AnnotationWriterError(
+                        f"Column '{col_name}' exists as '{stored}' in {underscore_table}; "
+                        f"a replacement keeps the exact name"
+                    )
                 # Overwrite path: skip ADD COLUMN, just UPDATE (at commit).
                 self._update_values(underscore_table, col_name, values, cell_id_by_name)
                 if record_pending:
