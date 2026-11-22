@@ -176,6 +176,10 @@ hidden_by, hidden_at, hidden_reason}`.
   column a value hide or rename that is not a number is ignored; it used to make every query of `obsnum`
   fail. `/facets` and `/databases/{db_id}/facets` no longer describe a mapping the view does not apply
   (GitLab #19, #20, #91). Views change only when they are rebuilt.
+- An obs column write (`ant-annotate`, `ant-score`, obs-columns deposits) whose new column would share
+  its public name with an `obs_rename` / `obs_derive` / `obs_constant` target is refused and rolled back;
+  it used to be served as `<name>_1`. Other view builds log the clash, and `ant md-check --with-data`
+  reports it as `public_name_clash` (GitLab #23).
 
 ## 2.48.0 (2026-10-27)
 

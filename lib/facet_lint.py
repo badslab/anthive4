@@ -75,6 +75,7 @@ RULES: Dict[str, str] = {
     'template_group_id': 'template uses {group_id} but the dataset has no group id',
     'join_unmatched': 'source value not in the crosswalk and no fallback_template',
     'numeric_from_text': 'numerical facet published from a text column',
+    'public_name_clash': 'two sources publish the same column name in one obs view (served as <name>_1)',
     'numeric_value_key': 'value rename, hide or derive map key on a numerical column is not a number (the view ignores it)',
     'reanalysis_target_missing': 'reanalysis_of names a dataset that does not exist',
     'reanalysis_not_secondary': 'reanalysis_of is set but is_secondary is not true',
@@ -366,6 +367,7 @@ def lint_api_data(api: Mapping[str, Any], columns: Mapping[str, str],
     value_rename = api.get('obs_value_rename') or {}
 
     findings.extend(_lint_numeric_value_keys(api, columns))
+    findings.extend(_lint_public_name_clashes(api, columns))
 
     for source, target in (api.get('obs_rename') or {}).items():
         if _facet_of(target) is None:
@@ -435,6 +437,42 @@ def lint_api_data(api: Mapping[str, Any], columns: Mapping[str, str],
                                     f'obs_derive[{target}] maps {len(missing)} non-NULL value(s) of {source} '
                                     f'to NULL without a map entry or default: {listed}{more}. Add the '
                                     f'values to the map (null for an intended NULL)'))
+    return findings
+
+
+def _lint_public_name_clashes(api: Mapping[str, Any], columns: Mapping[str, str]) -> List[Finding]:
+    """Two sources for one public column name in the same obs view (GitLab #23).
+
+    Mirrors the projection of ``anthive_db.build_obs_view_sql``: stored
+    columns that are not hidden under their published name, then the
+    ``obs_constant`` and ``obs_derive`` targets of the view's dtype. A clash
+    is served as ``<name>_1`` (or refused by the AnnotationWriter).
+    """
+    rename = api.get('obs_rename') or {}
+    hidden = set(api.get('obs_hidden') or [])
+    findings: List[Finding] = []
+    for dtype in ('categorical', 'numerical'):
+        names: List[Tuple[str, str]] = [(str(rename.get(column, column)), f'stored column {column}')
+                                        for column, kind in columns.items()
+                                        if kind == dtype and column not in hidden]
+        for target, spec in (api.get('obs_constant') or {}).items():
+            if isinstance(spec, Mapping) and spec.get('dtype') == dtype:
+                names.append((str(target), 'obs_constant'))
+        for target, spec in (api.get('obs_derive') or {}).items():
+            if not isinstance(spec, Mapping) or spec.get('source') not in columns:
+                continue
+            spec_dtype = spec.get('dtype') or ('categorical' if derive_form(spec) in (FORM_TEMPLATE, FORM_JOIN)
+                                               else None)
+            if spec_dtype == dtype:
+                names.append((str(target), 'obs_derive'))
+        by_lower: Dict[str, List[str]] = {}
+        for name, origin in names:
+            by_lower.setdefault(name.lower(), []).append(f'{name} ({origin})')
+        for origins in by_lower.values():
+            if len(origins) > 1:
+                findings.append(Finding(ERROR, 'public_name_clash',
+                                        f'{dtype} view publishes one name from {len(origins)} sources: '
+                                        f'{", ".join(origins)}; the view serves the second as <name>_1'))
     return findings
 
 

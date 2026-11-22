@@ -102,6 +102,18 @@ def _computed_facet_sql(target: str, source_expr: str) -> str:
     raise ValueError(f'no central rule for {target}')
 
 
+class ObsViewClashError(ValueError):
+    """Two columns of an obs view would get the same public name."""
+
+
+def public_name_clashes(names: Sequence[str]) -> List[str]:
+    """Public names that occur more than once, compared case-insensitively."""
+    seen: Dict[str, int] = {}
+    for name in names:
+        seen[str(name).lower()] = seen.get(str(name).lower(), 0) + 1
+    return sorted({str(name) for name in names if seen[str(name).lower()] > 1})
+
+
 def build_obs_view_sql(
     view_name: str,
     underscore_table: str,
@@ -112,8 +124,20 @@ def build_obs_view_sql(
     db_label: Optional[str] = None,
     group_id: Optional[str] = None,
     store_root: Optional[Path] = None,
+    on_clash: Any = 'warn',
 ) -> str:
     """Return the ``CREATE VIEW`` SQL for the obscat/obsnum view.
+
+    Two projections with the same public name (case-insensitive, as DuckDB
+    compares names), for example a stored ``ant_cell_type`` next to an
+    ``obs_rename`` to ``ant_cell_type``, used to be served silently as
+    ``ant_cell_type`` and ``ant_cell_type_1`` (GitLab #23). ``on_clash``
+    decides: ``raise`` refuses with :class:`ObsViewClashError`; a
+    collection of column names refuses only a clash one of those names is
+    part of (the AnnotationWriter passes the columns it is adding, so the
+    write rolls back while an older clash does not block every write);
+    ``warn`` logs the clash and keeps DuckDB's suffix (callers that DROP the
+    view before building the new one must not fail half way).
 
     Applies the ``api_config`` rename+hide+derive to the column projection
     so the resulting view exposes only public names — internal renamed
@@ -371,6 +395,21 @@ def build_obs_view_sql(
             join_sibling = join_sibling or needs_sibling
             projections.append(f"{_computed_facet_sql(target, expression)} AS {safe_ident(target)}")
             projected_names.append(target)
+
+    clashes = public_name_clashes(projected_names)
+    if clashes:
+        message = (f"{view_name}{f' ({db_label})' if db_label else ''}: public column name(s) "
+                   f"{', '.join(clashes)} come from more than one source (stored column, obs_rename, "
+                   f"obs_derive, obs_constant or a computed facet); fix the .md api: section or drop the "
+                   f"stored column")
+        if isinstance(on_clash, str):
+            refuse = on_clash == 'raise'
+        else:   # names being written now: refuse only a clash one of them causes
+            new_names = {str(name).lower() for name in on_clash}
+            refuse = any(name.lower() in new_names for name in clashes)
+        if refuse:
+            raise ObsViewClashError(message)
+        log.warning("%s; DuckDB serves the second one with a _1 suffix", message)
 
     join_sql = f"JOIN __cells c ON o.cell_id = c.cell_id"
     if join_sibling and sibling_underscore_table:
@@ -3178,15 +3217,20 @@ class AnnotationWriter:
             ).fetchall()]
         except Exception:
             sibling_cols = []
-        self._conn.execute(f"DROP VIEW IF EXISTS {safe_ident(view_name)}")
-        self._conn.execute(build_obs_view_sql(
+        # Built before the DROP, and a public-name clash (a new column named
+        # like an obs_rename / obs_derive target) refuses the write instead
+        # of serving it as <name>_1 (GitLab #23); the with-block rolls back.
+        view_sql = build_obs_view_sql(
             view_name, underscore_table, cols,
             getattr(self, 'api_config', None),
             sibling_underscore_table=sibling_underscore,
             sibling_columns=sibling_cols,
             group_id=self._group_id_for_views(),
             store_root=getattr(self, 'store_root', None),
-        ))
+            on_clash=[name for name, _target in self._txn_cols],
+        )
+        self._conn.execute(f"DROP VIEW IF EXISTS {safe_ident(view_name)}")
+        self._conn.execute(view_sql)
 
     def _group_id_for_views(self) -> Optional[str]:
         """Group id for ``{group_id}`` templates: the db_id prefix when the
