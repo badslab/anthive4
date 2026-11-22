@@ -103,8 +103,12 @@ unless `--no-library`: records via `git pull --rebase` (+ push with
 state table in `lib/library_sync.py` (`plan_pdf_sync`, conflict copies,
 deletes only with `--propagate-deletes`, `--prefer local|remote`,
 `--dry-run`), then `ant lib-index --add` and the index publisher rule
-(`library_index_publisher`). `library_index_pull: false` stops the download of the shared index; a library folder without its own `.git` never gets a git command (`git_sync` skips it). Read-only (slave) sites only download. Tests:
-`tests/test_library_upload.py` (fake S3).
+(`library_index_publisher`). `library_index_pull: false` stops the download of the shared index; a library folder without its own `.git` never gets a git command (`git_sync` skips it). Read-only (slave) sites only download. Steps 1 and 2 hold the library lock the API upload holds
+(`library_sync.sync_lock`, same flock as `library_upload.library_lock`; `publish-library` sets
+`ANTHIVE_LIBRARY_LOCK_HELD=1` for its child). The manifest records its S3 location (`remote`); one
+for another bucket/prefix is ignored. `--propagate-deletes` refuses more than 5 deletes that are also
+more than 10% of the known PDFs unless `--force-deletes`. Tests:
+`tests/test_library_upload.py` (fake S3), `tests/test_library_sync_guard.py`.
 
 S3 credentials come from `anthive.yaml`:
 ```yaml

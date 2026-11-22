@@ -2855,7 +2855,8 @@ def cmd_publish_library(args: argparse.Namespace) -> int:
         elif host_config:
             sync = [str(REPO / 'bin' / 'ops' / 'ant-sync'), 'library', '--no-git'] + (['--dry-run'] if args.dry_run else [])
             _say(f"PDFs: {' '.join(sync)} (on this host, ANTHIVE_CONFIG={host_config})")
-            host_env = {**os.environ, 'ANTHIVE_CONFIG': str(host_config)}
+            # this process holds the library lock; the child must not wait for it (lib/library_sync.sync_lock)
+            host_env = {**os.environ, 'ANTHIVE_CONFIG': str(host_config), 'ANTHIVE_LIBRARY_LOCK_HELD': '1'}
             try:
                 result = subprocess.run(sync, env=host_env, cwd=str(REPO))
                 failed = result.returncode != 0
@@ -2871,8 +2872,8 @@ def cmd_publish_library(args: argparse.Namespace) -> int:
             apply_role_config(site, 'ingest')
             sync = ['ant', 'sync', 'library', '--no-git'] + (['--dry-run'] if args.dry_run else [])
             _say("PDFs: " + ' '.join(sync) + " (ingest container)")
-            if run_compose(site, '--profile', 'ingest', 'run', '--rm', '--no-deps', '-T', 'ingest',
-                           *sync, check=False) != 0:
+            if run_compose(site, '--profile', 'ingest', 'run', '--rm', '--no-deps', '-T',
+                           '-e', 'ANTHIVE_LIBRARY_LOCK_HELD=1', 'ingest', *sync, check=False) != 0:
                 errors += 1
                 _warn("the library S3 sync failed; see the output above")
     finally:

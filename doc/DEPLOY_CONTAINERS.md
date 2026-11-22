@@ -1317,6 +1317,8 @@ catalogue from git.
 | `check`: "symlink(s) ... will dangle in the containers" | a store or library symlink points outside every mounted folder | add the target folder to `data.extra_mounts` |
 | `publish-library`: "dubious ownership" or permission denied | the command runs as another user than the one owning the library checkout | run it as the `run_as` user (the `User=` of the systemd unit) |
 | `publish-library`: git push failed, "Permission denied (publickey)" | the deploy key is not added to the repository with write access, or the remote is HTTPS | add the `.pub` as a write deploy key; `git remote set-url origin git@...` |
+| `ant sync library` says "refusing to delete N PDF(s)" | with `--propagate-deletes` the run would delete more than 5 PDFs and more than 10% of the known ones: usually a changed `s3.prefix`, an emptied bucket or a missing `papers/` folder | check those first; if the deletes are meant, run again with `--force-deletes` |
+| `ant sync library` says the library lock "stayed locked" | a paper upload or `publish-library` held the library for 10 minutes | run it again later |
 | `ant sync library` reports a conflict | the same PDF changed on this site and on S3 | keep one: `ant sync library --prefer local` or `--prefer remote`, then delete the `.conflict-*.pdf` copy |
 | papers show but "PDF not available" | the PDFs were not pulled, or the library repo is not checked out at `data.library` | clone the library repo, then `ant sync pull --library-only` |
 | anything else | | `bin/ops/ant-stack logs <service>`; the first error line usually names the problem |

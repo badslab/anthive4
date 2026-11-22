@@ -36,6 +36,7 @@ is reported as S3-only and never deleted automatically.
 """
 
 import argparse
+import contextlib
 import fnmatch
 import re
 import shutil as _shutil
@@ -1869,21 +1870,32 @@ def _sync_library(args, s3_cfg: dict, push: Optional[bool] = None) -> int:
     errors = 0
     print('\nLibrary (two-way):' + ('  [read-only site: downloads only]' if read_only else ''))
 
-    # 1. records: git pull --rebase, push when allowed
-    if not getattr(args, 'no_git', False):
-        allow_push = bool(cfg.get('library_git_push', False)) and not read_only
-        git = ls.git_sync(library_dir, push=allow_push, dry_run=dry_run)
-        print(f"  records (git): {git['status']}: {git['detail']}")
-        errors += git['status'] in ('conflict', 'push_failed')
-
-    # 2. PDFs: two-way against S3
+    # Steps 1 and 2 hold the library lock the API's paper upload holds (GitLab #38): a git pull
+    # --rebase --autostash or a manifest rewrite in the middle of an upload's commit breaks either side.
+    # A dry run writes nothing and takes no lock.
     papers_report = None
-    if (library_dir / 'papers').is_dir():
-        papers_report = ls.sync_library_pdfs(
-            client, bucket, prefix, library_dir, dry_run=dry_run,
-            propagate_deletes=bool(getattr(args, 'propagate_deletes', False)),
-            prefer=getattr(args, 'prefer', None), allow_remote_writes=not read_only,
-            say=lambda msg: print('  ' + msg))
+    try:
+        lock = ls.sync_lock(library_dir) if not dry_run and library_dir.is_dir() else contextlib.nullcontext()
+        with lock:
+            # 1. records: git pull --rebase, push when allowed
+            if not getattr(args, 'no_git', False):
+                allow_push = bool(cfg.get('library_git_push', False)) and not read_only
+                git = ls.git_sync(library_dir, push=allow_push, dry_run=dry_run)
+                print(f"  records (git): {git['status']}: {git['detail']}")
+                errors += git['status'] in ('conflict', 'push_failed')
+
+            # 2. PDFs: two-way against S3
+            if (library_dir / 'papers').is_dir():
+                papers_report = ls.sync_library_pdfs(
+                    client, bucket, prefix, library_dir, dry_run=dry_run,
+                    propagate_deletes=bool(getattr(args, 'propagate_deletes', False)),
+                    prefer=getattr(args, 'prefer', None), allow_remote_writes=not read_only,
+                    force_deletes=bool(getattr(args, 'force_deletes', False)),
+                    say=lambda msg: print('  ' + msg))
+    except ls.LibraryBusy as exc:
+        print(f"  ERROR library: {exc}")
+        return errors + 1
+    if papers_report is not None:
         counts = {k: papers_report.count(k) for k in
                   ('upload', 'download', 'conflict', 'move_remote', 'move_local', 'delete_remote',
                    'delete_local', 'report', 'resolve_local', 'resolve_remote')}
@@ -1977,6 +1989,9 @@ def main() -> None:
         sub.add_argument('--propagate-deletes', action='store_true',
                          help='library: delete a PDF on the other side when it was deleted on one side '
                               '(default: report only)')
+        sub.add_argument('--force-deletes', action='store_true',
+                         help='library: with --propagate-deletes, delete even when the run would remove more '
+                              'than 5 PDFs and more than 10%% of the known ones (the mass-delete guard)')
         sub.add_argument('--prefer', choices=['local', 'remote'], default=None,
                          help='library: resolve PDF conflicts by keeping the local or the S3 copy')
         sub.add_argument('--no-git', action='store_true',

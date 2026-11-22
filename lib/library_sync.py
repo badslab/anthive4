@@ -185,13 +185,69 @@ def pull_area(client, bucket: str, s3_prefix: str, area: Area, *, dry_run: bool 
 # changes are detected from the ETag and the sha256 stored in the object
 # metadata, so nothing is downloaded to compare.
 
+import contextlib
 import datetime as _dt
+import fcntl
 import hashlib
 import json
 import re
 import subprocess
+import time
 
 SHA_METADATA_KEY = 'sha256'
+
+# ── the library lock (GitLab #38) ──────────────────────────────────────────
+# The API's paper upload (lib/library_upload.library_lock) and `ant-stack publish-library` hold one flock
+# on <library>/.git/anthive-upload.lock. The sync's git pull --rebase --autostash and its manifest
+# rewrite take the same lock, so they never run in the middle of an upload's commit or another
+# manifest write. A parent that already holds it (publish-library running `ant sync library --no-git`)
+# sets LIBRARY_LOCK_HELD_ENV=1 for the child, which then does not wait on its own parent.
+LIBRARY_LOCK_HELD_ENV = 'ANTHIVE_LIBRARY_LOCK_HELD'
+LIBRARY_LOCK_NAME = '.anthive-upload.lock'          # = library_upload.LOCK_NAME
+SYNC_LOCK_TIMEOUT = 600.0                           # a sync waits up to 10 minutes for an upload
+PUSH_ONE_LOCK_TIMEOUT = 30.0                        # the upload's S3 push gives up sooner (it warns)
+
+
+class LibraryBusy(RuntimeError):
+    """The library lock stayed taken for the whole timeout."""
+
+
+def library_lock_path(library_dir: Path) -> Path:
+    meta_dir = Path(library_dir) / '.git'
+    return meta_dir / LIBRARY_LOCK_NAME.lstrip('.') if meta_dir.is_dir() else Path(library_dir) / LIBRARY_LOCK_NAME
+
+
+@contextlib.contextmanager
+def sync_lock(library_dir: Path, timeout: float = SYNC_LOCK_TIMEOUT):
+    """Hold the library lock (the one the API upload holds) for the block; raise LibraryBusy after
+    ``timeout`` seconds. A library the process cannot write to (a read-only mount) is synced without the
+    lock: nothing there can be written by this process either."""
+    if os.environ.get(LIBRARY_LOCK_HELD_ENV) == '1':
+        yield
+        return
+    path = library_lock_path(library_dir)
+    try:
+        handle = open(path, 'a+')
+    except OSError:
+        yield
+        return
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise LibraryBusy(f"{path} stayed locked for {timeout:.0f}s (a paper upload or a "
+                                      f"publish-library is running); try again later") from None
+                time.sleep(0.5)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    finally:
+        handle.close()
 MANIFEST_NAME = '.anthive-sync.json'
 CONFLICT_RE = re.compile(r'\.conflict-\d{8}(-\d+)?\.pdf$', re.I)
 
@@ -205,18 +261,37 @@ def manifest_path(library_dir: Path) -> Path:
     return meta_dir / MANIFEST_NAME.lstrip('.') if meta_dir.is_dir() else Path(library_dir) / MANIFEST_NAME
 
 
-def load_manifest(library_dir: Path) -> Dict[str, Dict]:
+def remote_id(bucket: str, s3_prefix: str) -> str:
+    """Which S3 location a manifest describes: ``<bucket>/<full library prefix>``."""
+    return f"{bucket}/{_full_prefix(s3_prefix, LIBRARY_S3_PREFIX)}"
+
+
+def load_manifest(library_dir: Path, remote: Optional[str] = None,
+                  say: Callable[[str], None] = print) -> Dict[str, Dict]:
+    """The files recorded at the last sync. With ``remote``: a manifest recorded against another bucket or
+    prefix is ignored (GitLab #81). Its entries would make every local PDF look "deleted on S3", and with
+    --propagate-deletes the sync would delete them. Without the manifest the sync only uploads, downloads
+    or reports conflicts. A manifest from before the location was recorded is taken as it is."""
     path = manifest_path(library_dir)
     try:
-        return (json.loads(path.read_text()) or {}).get('files', {})
+        doc = json.loads(path.read_text()) or {}
     except (OSError, ValueError):
         return {}
+    recorded = doc.get('remote')
+    if remote is not None and recorded and recorded != remote:
+        say(f"the sync manifest was recorded for {recorded}, this sync is against {remote}: "
+            f"starting without it (no file is deleted on either side this run)")
+        return {}
+    return doc.get('files', {})
 
 
-def save_manifest(library_dir: Path, files: Dict[str, Dict]) -> None:
+def save_manifest(library_dir: Path, files: Dict[str, Dict], remote: Optional[str] = None) -> None:
     path = manifest_path(library_dir)
     tmp = path.with_name(path.name + '.tmp')
-    tmp.write_text(json.dumps({'version': 1, 'files': files}, indent=1, sort_keys=True))
+    doc: Dict = {'version': 1, 'files': files}
+    if remote is not None:
+        doc['remote'] = remote
+    tmp.write_text(json.dumps(doc, indent=1, sort_keys=True))
     os.replace(tmp, path)
 
 
@@ -430,21 +505,43 @@ def _entry(path: Path, sha: str, etag: str) -> Dict:
 
 REMOTE_WRITES = {'upload', 'resolve_local', 'move_remote', 'delete_remote'}
 
+# Mass-delete guard (GitLab #81): with --propagate-deletes, a run that would delete more than this many
+# files AND more than this share of the files the manifest knows is refused unless forced. A changed
+# prefix, an emptied bucket or a lost papers/ folder look exactly like "everything was deleted".
+MASS_DELETE_MIN_FILES = 5
+MASS_DELETE_MAX_SHARE = 0.10
+
+
+def guard_mass_deletes(actions: List[Action], n_known: int, *, force: bool = False) -> Optional[str]:
+    """None when the deletes in ``actions`` are within the guard (or forced), else the refusal message."""
+    deletes = [a for a in actions if a.kind in ('delete_local', 'delete_remote')]
+    if force or len(deletes) <= MASS_DELETE_MIN_FILES:
+        return None
+    if n_known and len(deletes) <= MASS_DELETE_MAX_SHARE * n_known:
+        return None
+    local = sum(a.kind == 'delete_local' for a in deletes)
+    return (f"refusing to delete {len(deletes)} PDF(s) ({local} here, {len(deletes) - local} on S3) of "
+            f"{n_known} known: more than {MASS_DELETE_MIN_FILES} and more than "
+            f"{MASS_DELETE_MAX_SHARE:.0%}. Check the bucket, the prefix and the papers/ folder; if the "
+            f"deletes are meant, run again with --force-deletes")
+
 
 def sync_library_pdfs(client, bucket: str, s3_prefix: str, library_dir: Path, *, dry_run: bool = False,
                       propagate_deletes: bool = False, prefer: Optional[str] = None,
-                      allow_remote_writes: bool = True,
+                      allow_remote_writes: bool = True, force_deletes: bool = False,
                       today: Optional[str] = None, say: Callable[[str], None] = print) -> PdfSyncReport:
     """Two-way sync of ``<library>/papers/**.pdf`` with ``_library/papers/`` on S3.
     ``allow_remote_writes=False`` (a read-only site) downloads but reports what
-    it would have uploaded or deleted on S3."""
+    it would have uploaded or deleted on S3. Deletes beyond the mass-delete guard
+    are reported, not done, unless ``force_deletes``."""
     report = PdfSyncReport()
     library_dir = Path(library_dir)
     papers_dir = library_dir / 'papers'
     if not papers_dir.is_dir():
         report.errors.append(f"{papers_dir} does not exist (clone the library repo first)")
         return report
-    manifest = load_manifest(library_dir)
+    location = remote_id(bucket, s3_prefix)
+    manifest = load_manifest(library_dir, location, say=say)
     local = scan_local_pdfs(papers_dir, manifest)
     remote = scan_remote_pdfs(client, bucket, s3_prefix)
     prefix = _full_prefix(s3_prefix, LIBRARY_S3_PREFIX)
@@ -452,6 +549,11 @@ def sync_library_pdfs(client, bucket: str, s3_prefix: str, library_dir: Path, *,
     if not allow_remote_writes:
         actions = [Action('report', a.rel, f"would {a.kind.replace('_', ' ')} on S3, but this site is read-only")
                    if a.kind in REMOTE_WRITES else a for a in actions]
+    refusal = guard_mass_deletes(actions, len(manifest), force=force_deletes)
+    if refusal:
+        report.errors.append(refusal)               # the caller prints report.errors
+        actions = [Action('report', a.rel, f"not {a.kind.replace('_', ' ')}d: mass-delete guard")
+                   if a.kind in ('delete_local', 'delete_remote') else a for a in actions]
     report.actions = actions
     stamp = today or _dt.date.today().strftime('%Y%m%d')
     for action in actions:
@@ -516,7 +618,7 @@ def sync_library_pdfs(client, bucket: str, s3_prefix: str, library_dir: Path, *,
             report.errors.append(f"{action.kind} {rel}: {type(exc).__name__}: {exc}")
             say(f"  ERROR {action.kind} {rel}: {exc}")
     if not dry_run:
-        save_manifest(library_dir, manifest)
+        save_manifest(library_dir, manifest, location)
     return report
 
 
@@ -528,9 +630,11 @@ def push_one_pdf(client, bucket: str, s3_prefix: str, library_dir: Path, pdf: Pa
     stat = Path(pdf).stat()
     local = LocalPdf(Path(pdf), file_sha256(Path(pdf)), stat.st_size, int(stat.st_mtime))
     etag = _upload(client, bucket, _full_prefix(s3_prefix, LIBRARY_S3_PREFIX) + rel, local)
-    manifest = load_manifest(library_dir)
-    manifest[rel] = _entry(local.path, local.sha, etag)
-    save_manifest(library_dir, manifest)
+    location = remote_id(bucket, s3_prefix)
+    with sync_lock(library_dir, timeout=PUSH_ONE_LOCK_TIMEOUT):
+        manifest = load_manifest(library_dir, location, say=lambda _msg: None)
+        manifest[rel] = _entry(local.path, local.sha, etag)
+        save_manifest(library_dir, manifest, location)
     return rel
 
 
