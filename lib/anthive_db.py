@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import re
+import collections
 import threading
 import time
 import urllib.error
@@ -633,6 +634,13 @@ def _load_api_config_for(duckdb_path: Path) -> Dict[str, Any]:
         return empty
 
 
+
+#: score-column index per sidecar, shared by every AnthiveDB of this process (GitLab #111)
+_SCORE_INDEX_CACHE: 'collections.OrderedDict[Tuple[str, int, int], Dict[str, Tuple[str, str, str]]]' = \
+    collections.OrderedDict()
+_SCORE_INDEX_LOCK = threading.Lock()
+_SCORE_INDEX_MAX = 512
+
 class AnthiveDB:
     """Interface to a single Anthive DuckDB database"""
 
@@ -781,8 +789,9 @@ class AnthiveDB:
     def _load_score_index(self) -> Dict[str, Tuple[str, str, str]]:
         """Return {virtual_col_name: (source, catalog, module)}.
 
-        Cached on the AnthiveDB instance (pooled connections reuse it).
-        Cache key = sidecar mtime; on staleness we rebuild.
+        Cached per process (GitLab #111): ant-serve builds a new AnthiveDB per request, so an instance cache
+        rescanned the whole sidecar every time. Key = (path, st_mtime_ns, st_size); a rewrite of the sidecar
+        changes it. Callers get a copy.
         """
         sidecar = self._scores_sidecar_path()
         if sidecar is None:
@@ -790,9 +799,15 @@ class AnthiveDB:
             self._score_index_cache = {}
             return self._score_index_cache
 
-        mtime = sidecar.stat().st_mtime
-        prev_mtime = getattr(self, '_score_index_mtime', None)
-        if prev_mtime == mtime and hasattr(self, '_score_index_cache'):
+        stat = sidecar.stat()
+        key = (str(sidecar), stat.st_mtime_ns, stat.st_size)
+        with _SCORE_INDEX_LOCK:
+            cached = _SCORE_INDEX_CACHE.get(key)
+            if cached is not None:
+                _SCORE_INDEX_CACHE.move_to_end(key)
+        if cached is not None:
+            self._score_index_cache = dict(cached)
+            self._score_index_mtime = stat.st_mtime
             return self._score_index_cache
 
         rows = self._conn.execute(
@@ -804,9 +819,15 @@ class AnthiveDB:
             self._score_col_name(source, catalog, module): (source, catalog, module)
             for source, catalog, module in rows
         }
-        self._score_index_cache = index
-        self._score_index_mtime = mtime
-        return index
+        with _SCORE_INDEX_LOCK:
+            for stale in [other for other in _SCORE_INDEX_CACHE if other[0] == key[0]]:
+                del _SCORE_INDEX_CACHE[stale]
+            _SCORE_INDEX_CACHE[key] = index
+            while len(_SCORE_INDEX_CACHE) > _SCORE_INDEX_MAX:
+                _SCORE_INDEX_CACHE.popitem(last=False)
+        self._score_index_cache = dict(index)
+        self._score_index_mtime = stat.st_mtime
+        return self._score_index_cache
 
     def _get_score_fields(self) -> List[str]:
         """Sorted list of virtual score column names (empty if no sidecar)."""
