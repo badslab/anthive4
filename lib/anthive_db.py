@@ -1587,30 +1587,31 @@ class AnthiveDB:
             if any(f in cat_fields for f in filters):
                 sub_joins.append("LEFT JOIN obscat cat ON c.cell_name = cat.cell_name")
 
-            def _bind(val: Any, numeric: bool) -> Any:
-                if numeric:
-                    try:
-                        return float(val)
-                    except (TypeError, ValueError):
-                        raise ValueError(
-                            f"Filter value {val!r} is not numeric") from None
-                return str(val)
-
+            # Same value rules as get_cell_table (GitLab #62): numeric
+            # columns bind floats, categorical columns compare as text with
+            # an integral float matching both "3" and "3.0", and a tuple on
+            # a categorical column is the IN-list {a, b}.
             for field, value in filters.items():
                 numeric = field in num_fields
                 prefix = 'n' if numeric else 'cat'
                 col_sql = f"{prefix}.{_q(field)}"  # field validated against schema above
-                if isinstance(value, tuple) and len(value) == 2:
-                    sub_where.append(f"{col_sql} BETWEEN ? AND ?")
-                    params.extend([_bind(value[0], True), _bind(value[1], True)])
-                elif isinstance(value, list):
-                    if not value:
-                        raise ValueError(f"Empty value list for filter {field!r}")
-                    sub_where.append(f"{col_sql} IN ({', '.join(['?'] * len(value))})")
-                    params.extend(_bind(v, numeric) for v in value)
+                if isinstance(value, list) and not value:
+                    raise ValueError(f"Empty value list for filter {field!r}")
+                if numeric:
+                    if isinstance(value, tuple) and len(value) == 2:
+                        sub_where.append(f"{col_sql} BETWEEN ? AND ?")
+                        params.extend(_numeric_filter_value(field, v) for v in value)
+                    elif isinstance(value, list):
+                        sub_where.append(f"{col_sql} IN ({', '.join(['?'] * len(value))})")
+                        params.extend(_numeric_filter_value(field, v) for v in value)
+                    else:
+                        sub_where.append(f"{col_sql} = ?")
+                        params.append(_numeric_filter_value(field, value))
                 else:
-                    sub_where.append(f"{col_sql} = ?")
-                    params.append(_bind(value, numeric))
+                    raw_values = list(value) if isinstance(value, (list, tuple)) else [value]
+                    text_values = _categorical_filter_values(raw_values)
+                    sub_where.append(f"{col_sql} IN ({', '.join(['?'] * len(text_values))})")
+                    params.extend(text_values)
             if sub_where:
                 subquery = (
                     f"SELECT c.cell_name FROM __cells c "

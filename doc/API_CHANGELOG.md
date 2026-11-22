@@ -168,6 +168,9 @@ hidden_by, hidden_at, hidden_reason}`.
 - `GET /databases/{db_id}/obs_summary` (and the dataset page): `pct_missing` of a module score column now
   counts every cell of the dataset. A module scored on one cell type scope used to report 0% missing
   (GitLab #61).
+- Embedding plots (`/plot/scatter`, `/plot/hexbin` with `subset=`) filter categorical columns with the
+  same rules as `/cells`: `3` matches a stored `"3"`, and `a,b` on a categorical column is the list {a, b}
+  instead of an error (GitLab #62).
 
 ## 2.48.0 (2026-10-27)
 

@@ -75,6 +75,18 @@ def test_numeric_string_on_categorical_column(db):
     assert len(df) == 0
 
 
+def test_categorical_filter_matches_get_cell_table(db):
+    # GitLab #62: /cells turns "3" into 3.0 and "a,b" into a tuple; the
+    # embedding filter now follows the same rules as get_cell_table instead
+    # of binding the tuple as floats (error) or 3.0 as the text "3.0".
+    db._conn.execute("UPDATE __obscat SET cell_type = '3' WHERE cell_id = 0")
+    assert sorted(db.get_embedding_data('X_umap', filters={'cell_type': 3.0})['cell_name']) == ['cell_0']
+    both = db.get_embedding_data('X_umap', filters={'cell_type': ('microglia', "o'dd")})
+    assert len(both) == 9
+    table = db.get_cell_table(filters={'cell_type': ('microglia', "o'dd")})
+    assert sorted(both['cell_name']) == sorted(table['cell_name'])
+
+
 def test_sample_and_limit(db):
     assert len(db.get_embedding_data('X_umap', limit=3)) == 3
     assert len(db.get_embedding_data('X_umap', sample=4)) == 4
@@ -97,7 +109,7 @@ def test_list_value_injection_is_inert(db):
 
 @pytest.mark.security
 def test_numeric_value_injection_rejected(db):
-    with pytest.raises(ValueError, match="not numeric"):
+    with pytest.raises(ValueError, match="not a number"):
         db.get_embedding_data('X_umap', filters={'n_counts': "0 OR 1=1"})
 
 
