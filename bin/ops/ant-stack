@@ -2155,6 +2155,12 @@ def check(site: dict, running: bool = False) -> list[str]:
         if space_warning:
             _warn(space_warning)
     uid, gid = site['_uid'], site['_gid']
+    if uid == 0:
+        # GitLab #39: `sudo ant-stack up` without run_as ran every app container as root, writing root-owned
+        # files into the stores and the state folder.
+        problems.append(Problem("the containers would run as root (uid 0): run ant-stack as the user that owns "
+                                "the stores, or set run_as.uid / run_as.gid in site.yaml to that user",
+                                id='run_as_root'))
     for field, path in (('data.h5adstore', site['_h5adstore']),
                         ('data.genesetstore', site['_genesetstore']),
                         ('data.starcatstore', site['_starcatstore']),
