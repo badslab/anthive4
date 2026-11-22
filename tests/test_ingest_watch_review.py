@@ -709,3 +709,37 @@ def test_real_ingest_check_report_schema_is_what_the_pipeline_reads(tmp_path):
     assert {entry['status'] for entry in report['checks']} <= {'pass', 'warn', 'fail', 'skip'}
     assert report['result'] == 'fail'                                   # the short description and no changelog
     assert 'meta.required_keys' in {entry['id'] for entry in report['checks'] if entry['status'] == 'fail'}
+
+
+@pytest.mark.parametrize('body', ['', '{"phase": "comm', '[]', '{"phase": "staged"}'])
+def test_an_unreadable_journal_is_quarantined_not_fatal(tmp_path, body):
+    """GitLab #18: a zero-length or truncated swaps/*.json (power loss) used to raise on every poll."""
+    swaps = tmp_path / 'swaps'
+    swaps.mkdir()
+    (swaps / 'broken.json').write_text(body)
+    store = tmp_path / 'store' / 'G'
+    store.mkdir(parents=True)
+    (store / 'd.md').write_text('old')
+    source = tmp_path / 'new.md'
+    source.write_text('new')
+    journal = SwapJournal(swaps, 'good', store)
+    journal.stage(source, store / 'd.md')
+    messages = recover_swaps(swaps, log=lambda message: None)
+    assert messages[0].startswith('ALERT swap broken: journal unreadable')
+    assert messages[1] == 'swap good: rolled back'           # the other journals are still recovered
+    assert not (swaps / 'broken.json').exists()
+    assert [path.name.split('.json')[0] for path in (swaps / 'quarantine').iterdir()] == ['broken']
+    assert recover_swaps(swaps, log=lambda message: None) == []
+
+
+def test_durable_write_replaces_whole_files(tmp_path):
+    """GitLab #85: the helper leaves the old or the new content, never a partial file."""
+    import durable_io
+    target = tmp_path / 'sub' / 'f.json'
+    durable_io.durable_write_text(target, 'one')
+    durable_io.durable_write_text(target, 'two')
+    assert target.read_text() == 'two' and sorted(path.name for path in target.parent.iterdir()) == ['f.json']
+    source = tmp_path / 'src.bin'
+    source.write_bytes(b'data')
+    durable_io.durable_replace(source, target)
+    assert target.read_bytes() == b'data' and not source.exists()

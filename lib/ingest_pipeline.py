@@ -53,6 +53,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set,
 
 import ingest_md_fill as md_fill
 import qc_companion
+import durable_io
 import ingest_versions
 
 H5AD_SUFFIX = '.h5ad'
@@ -642,16 +643,17 @@ def writer_lock(duckdb_path: Path, timeout: float = 600) -> Iterator[None]:
 
 
 def place_file(source: Path, target: Path, partial: Optional[Path] = None) -> None:
-    """Put ``source`` at ``target`` atomically (rename, or copy to a partial name then rename)."""
+    """Put ``source`` at ``target`` atomically and durably (rename, or copy to a partial name then rename;
+    the file and its directory are fsynced, GitLab #85)."""
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        os.replace(source, target)
+        durable_io.durable_replace(source, target)
         return
     except OSError:
         pass
     partial = partial or target.with_name(f'.{target.name}.ingest-partial')
     shutil.copy2(source, partial)
-    os.replace(partial, target)
+    durable_io.durable_replace(partial, target)
 
 
 # ── swap journal ─────────────────────────────────────────────────────────────
@@ -678,16 +680,18 @@ class SwapJournal:
 
     @classmethod
     def load(cls, path: Path) -> 'SwapJournal':
+        """Raises ``ValueError`` (or ``OSError``) for an unreadable journal."""
         data = json.loads(Path(path).read_text())
+        if not isinstance(data, dict) or not isinstance(data.get('root'), str) \
+                or not isinstance(data.get('entries'), list):
+            raise ValueError(f'{path} is not a swap journal')
         journal = cls(Path(path).parent, Path(path).stem, Path(data['root']))
         journal.data = data
         return journal
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        partial = self.path.with_suffix('.json.partial')
-        partial.write_text(json.dumps(self.data, indent=1))
-        os.replace(partial, self.path)
+        durable_io.durable_write_text(self.path, json.dumps(self.data, indent=1),
+                                      partial=self.path.with_suffix('.json.partial'))
 
     def stage(self, source: Path, target: Path) -> None:
         ensure_inside(target.parent, self.root)
@@ -715,13 +719,17 @@ class SwapJournal:
         # Test hook for the end-to-end check of crash recovery: a pause after each rename, so a
         # process can be killed in the middle of a commit. Unset in normal operation.
         pause = float(os.environ.get('ANTHIVE_INGEST_SWAP_PAUSE_SECONDS', '0') or 0)
+        folders = set()
         for entry in entries:
             hidden, final = Path(entry['hidden']), Path(entry['final'])
             if hidden.exists():
                 final.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(hidden, final)
+                folders.add(final.parent)
                 if pause:
                     time.sleep(pause)
+        for folder in sorted(folders):        # the renames reach the disk before the journal goes
+            durable_io.fsync_dir(folder)
         for path in self.data['remove']:
             Path(path).unlink(missing_ok=True)
         for entry in self.data['entries']:
@@ -731,6 +739,7 @@ class SwapJournal:
         if meta.get('post_pending'):          # the publication is finished only after push and post steps
             write_resume(self.path.parent, self.path.stem, {**meta, 'done_steps': [], 'pushed': False})
         self.path.unlink(missing_ok=True)
+        durable_io.fsync_dir(self.path.parent)
 
     def rollback(self) -> None:
         for entry in self.data['entries']:
@@ -756,10 +765,7 @@ def resume_path(journal_dir: Path, name: str) -> Path:
 def write_resume(journal_dir: Path, name: str, data: Dict[str, Any]) -> None:
     """Write (atomically) the marker of a publication whose push or post steps are not finished."""
     path = resume_path(journal_dir, name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix('.json.partial')
-    partial.write_text(json.dumps(data, indent=1))
-    os.replace(partial, path)
+    durable_io.durable_write_text(path, json.dumps(data, indent=1), partial=path.with_suffix('.json.partial'))
 
 
 def recover_swaps(journal_dir: Path, log: Callable[[str], None] = print,
@@ -774,7 +780,22 @@ def recover_swaps(journal_dir: Path, log: Callable[[str], None] = print,
     if not folder.is_dir():
         return messages
     for path in sorted(folder.glob('*.json')):
-        journal = SwapJournal.load(path)
+        try:
+            journal = SwapJournal.load(path)
+        except (OSError, ValueError) as exc:
+            # A journal truncated by a power loss must not stop every poll (GitLab #18): move it aside and
+            # say so loudly. Its hidden .ingest-new siblings (if any) stay for a person to inspect.
+            quarantine = folder / 'quarantine'
+            quarantine.mkdir(parents=True, exist_ok=True)
+            moved = quarantine / f'{path.name}.{time.strftime("%Y%m%dT%H%M%S")}'
+            os.replace(path, moved)
+            durable_io.fsync_dir(folder)
+            message = (f'ALERT swap {path.stem}: journal unreadable ({type(exc).__name__}: {exc}); moved to '
+                       f'{moved}. Check the dataset for hidden .ingest-new files and an unfinished swap '
+                       f'by hand.')
+            log(message)
+            messages.append(message)
+            continue
         if journal.data.get('phase') == 'committing':
             journal.commit()
             message = f'swap {path.stem}: rolled forward'
