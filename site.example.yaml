@@ -102,7 +102,8 @@ auth:
   #   address: submission://smtp.example.org:587
   #   username: no-reply@example.org
   #   sender: "Anthive <no-reply@example.org>"
-  #   (password in <state_dir>/authelia/secrets/smtp)
+  #   (with a username: the password goes in <state_dir>/authelia/secrets/smtp,
+  #   one line, chmod 600; `ant-stack check` refuses a missing or empty file)
 
 tls:
   # internal  Caddy's own CA (self-signed; fine for intranets and testing)

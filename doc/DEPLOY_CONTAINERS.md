@@ -1211,6 +1211,7 @@ Read every entry between your current version (top-right of the site, or
 | **2.47.1** | (1) `ui.jupyter: false` switches JupyterLite off: no notebook buttons or links, Caddy answers `/jupyter/` with 404. (2) `ui.caveats: serious` shows visitors only caveats of level high and known defects (contamination, ambient RNA, integration artifacts, wrong gene names); true and false work as before. (3) Admins can withdraw a whole artefact (it stays downloadable, takes no new versions, and its versions, the latest too, may then be deleted; reversible) from the artefact page or `POST /api/artefacts/.../withdraw`. Nothing changes for a site that sets nothing. (4) Fixes from the 2.47.0 scratch-site check: artefact manifests are committed to the h5adstore although its allow-list `.gitignore` ignores them, and a failed store commit is a WARNING in the watcher log and `ingest-watch status`; `check` names the configured incoming prefix and says less on sites without artefacts; `init` on a live site applies a new config only when `check` accepts it; no `.duckdb.lock` files stay in the store; `owner set` keeps the db id's case and says when it committed. (5) One definition of the ingestion bucket in anthive.yaml: `datasets_deposit_s3`; the watcher derives its ingestion bucket and key pair from it, `ingest_watch.incoming_s3` is only an override and `ingest_watch.incoming_bucket` is removed (refused). | `ant-stack pull`, `ant-stack up`. A watcher host outside ant-stack with `ingest_watch.incoming_bucket`: move the bucket into `datasets_deposit_s3.bucket` (and drop `incoming_s3.bucket` or make it equal). In the h5adstore, add `!**/static/artefacts/**/manifest.json` to `.gitignore` and commit it (artefact section, step 4; `check` says when it is missing). Optional site.yaml keys: `ui.jupyter` (true/false), `ui.caveats` now also `serious`; `ant-stack check` says what is off. |
 | **2.47.2** | (1) A site with `datasets.central_watcher` deposits datasets and artefacts with only the ingestion key pair (`secrets/s3_ingest_*`): `s3.enabled` can stay `false` and `check` no longer asks for the read-write data-bucket pair; artefact deposits on such a site are checked against the ingestion pair. (2) `ant sync pull` never fetches `artefact.md` or `v<N>/manifest.json` (the h5adstore repository tracks them; an untracked copy blocks `git pull --ff-only`). (3) `ant-stack check` and `ant-stack pull` warn when the docker root has less free space than twice the images to pull (about 6.3 GB per release); `pull` lists the old anthive image tags and prints the `docker rmi` command, and removes nothing. | `ant-stack pull`, `ant-stack up`. Nothing to change in site.yaml. On a host where an earlier `ant sync pull` left untracked `artefact.md` or `manifest.json` files in the h5adstore, remove them (the repository's status lists them) before `git pull --ff-only`. |
 | **2.48.0** | New logo and favicons. New front page: one search box under the logo, with browse links and, after a minute without activity, two example questions; the collection list moved to `/collections`, the front page is also at `/home`. A search button in the top bar of every page except the front page. Search also finds papers by their full text and datasets by author names. New optional `site.home_collection` opens one collection's page at `/` instead of the front page (see "Open one collection at /"). | none required. Optional: `site.home_collection`, then `ant-stack check` and `ant-stack up` |
+| **2.49.0** | Ops fixes. (1) `auth.smtp` with a `username` now really reaches Authelia: the password in `<state_dir>/authelia/secrets/smtp` is passed as `AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE` (before, password-reset mail failed to log in). | with `auth.smtp.username` set: put the SMTP password in `<state_dir>/authelia/secrets/smtp`, `ant-stack check`, `ant-stack up` |
 
 The in-app chat assistant is off and being phased out; leave
 `services.chat: false`. AI use goes through the personal MCP links.
@@ -1330,6 +1331,15 @@ catalogue from git.
 
 Only the Authelia container is extra; it only starts in `authelia` mode.
 Personal MCP links work the same in every mode.
+
+Password-reset mail (`authelia` mode): without `auth.smtp` Authelia writes
+the reset links to `<state_dir>/authelia/notification.txt`. With `auth.smtp`
+and a `username`, put the SMTP password in
+`<state_dir>/authelia/secrets/smtp` (one line, `chmod 600`, owned by the
+`run_as` user); `ant-stack check` refuses to go on while that file is
+missing or empty. Before 2.49.0 the container stack never passed this file
+to Authelia, so mail failed to log in, and Authelia's
+`disable_startup_check` hid it.
 
 ### Internal datasets (`auth.internal_requires_auth`)
 
@@ -1491,6 +1501,7 @@ resolve inside the containers.
 | `data.extra_mounts` | absolute host folders bind-mounted read-only at the same path into api, web, mcp and ingest: the targets of symlinks in your stores or library (see "A mirror with a hand-picked subset") |
 | `state_dir` | secrets, users, caches and the rendered config |
 | `scratch_dir` | disk for temporary DuckDB files and conversions (default: a docker volume) |
+| `auth.smtp` | Authelia mode only: `address`, `username`, `sender` for password-reset mail; with a `username` the password goes in `<state_dir>/authelia/secrets/smtp` (see "Login modes") |
 | `auth.internal_requires_auth` | whether datasets that are not `access: public` need a signed-in caller (default `true`; see "Internal datasets") |
 | `auth.*`, `tls.*`, `ports.*` | see above |
 | `run_as` | the user id the containers run as (default: whoever runs ant-stack) |

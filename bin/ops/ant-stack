@@ -1045,6 +1045,18 @@ def render_caddy_servers(site: dict) -> str:
     return head + "servers {\n\ttrusted_proxies static " + ' '.join(ranges) + "\n}\n"
 
 
+# The SMTP password for Authelia's notifier: <state_dir>/authelia/secrets/smtp, /config/secrets/smtp inside.
+SMTP_PASSWORD_FILE = 'authelia/secrets/smtp'
+SMTP_PASSWORD_FILE_IN_AUTHELIA = '/config/secrets/smtp'
+
+
+def _smtp_needs_password(site: dict) -> bool:
+    """auth.mode authelia with auth.smtp and a username: Authelia logs in to the SMTP server."""
+    smtp = site['auth'].get('smtp')
+    return (site['auth']['mode'] == 'authelia' and isinstance(smtp, dict)
+            and bool(smtp.get('address')) and bool(smtp.get('username')))
+
+
 def render_authelia(site: dict) -> str:
     public = site['_public']
     base = site['site']['public_url'].rstrip('/')
@@ -1237,6 +1249,10 @@ def render_compose_site(site: dict, read_from=None) -> dict:
         },
         'authelia': {'volumes': [_bind(state / 'authelia', '/config')]},
     }
+    if _smtp_needs_password(site):
+        # Only with an SMTP login: the variable alone makes Authelia see an smtp notifier, which next to the
+        # filesystem one is a config error (GitLab #37: it was never set, so mail failed to authenticate).
+        services['authelia']['environment'] = {'AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE': SMTP_PASSWORD_FILE_IN_AUTHELIA}
     for name in CONFIG_HASHED_SERVICES:
         services[name]['environment'] = {'ANTHIVE_CONFIG_SHA': config_digest(services[name]['volumes'], read_from)}
     doc: dict[str, Any] = {'services': services}
@@ -2135,6 +2151,18 @@ def check(site: dict, running: bool = False) -> list[str]:
             for secret in ('jwt', 'session', 'storage'):
                 if not (state / 'authelia' / 'secrets' / secret).exists():
                     problems.append(f"missing authelia/secrets/{secret} (run `ant-stack init`)")
+            if _smtp_needs_password(site):
+                smtp_file = state / SMTP_PASSWORD_FILE
+                try:
+                    has_password = smtp_file.is_file() and bool(smtp_file.read_text().strip())
+                except OSError:
+                    has_password = False
+                if not has_password:
+                    problems.append(f"auth.smtp has a username but {smtp_file} is missing or empty: Authelia "
+                                    f"cannot log in to the mail server, so password-reset mail fails (put the "
+                                    f"SMTP password in that file, chmod 600)")
+                elif not _readable_by(smtp_file, uid, gid):
+                    problems.append(f"{smtp_file} is not readable by uid {uid} (Authelia runs as that uid)")
     problems += _check_s3(site)
     problems += _check_datasets(site)
     problems += _check_artefacts(site)
