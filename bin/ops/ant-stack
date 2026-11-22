@@ -73,6 +73,7 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -468,13 +469,24 @@ def stack_dir(site: dict) -> Path:
 # ── secrets ──────────────────────────────────────────────────────────────
 
 def _write_secret(path: Path, value: str, overwrite: bool = False) -> bool:
+    """Write a 0600 secret. The content goes to a temporary file in the same folder that is renamed over
+    ``path``, so a reader (Authelia watching users_database.yml, a container reading a key) never sees a
+    truncated or half-written file (GitLab #78). Authelia watches the folder and reloads on the rename."""
     if path.exists() and not overwrite:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(path.parent, 0o700)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, 'w') as handle:
-        handle.write(value if value.endswith('\n') else value + '\n')
+    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(value if value.endswith('\n') else value + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
     return True
 
 
@@ -541,7 +553,29 @@ def ensure_secrets(site: dict) -> list[str]:
         for line in new_passwords:
             user, password = line.split('\t')
             _say(f"initial password for {user}: {password}  (also in secrets/initial-passwords.txt)")
+        _say("hand the passwords over, then delete secrets/initial-passwords.txt (the ingest container sees "
+             "all of state_dir); `ant-stack check` reminds you while it exists")
     return created
+
+
+# Days after which `check` warns that secrets/initial-passwords.txt is still there.
+INITIAL_PASSWORDS_MAX_DAYS = 7
+
+
+def _check_initial_passwords(site: dict) -> str | None:
+    """A warning when secrets/initial-passwords.txt is older than INITIAL_PASSWORDS_MAX_DAYS: it holds
+    plaintext passwords, and the ingest container mounts all of state_dir."""
+    path = site['_state'] / 'secrets' / 'initial-passwords.txt'
+    try:
+        age_days = (time.time() - path.stat().st_mtime) / 86400
+    except OSError:
+        return None
+    if age_days < INITIAL_PASSWORDS_MAX_DAYS:
+        return None
+    message = (f"{path} still holds initial passwords in plain text ({age_days:.0f} days old) and the ingest "
+               f"container can read it: delete it once the users have logged in and changed their password")
+    _warn(message)
+    return message
 
 
 # ── rendering ────────────────────────────────────────────────────────────
@@ -2168,6 +2202,7 @@ def check(site: dict, running: bool = False) -> list[str]:
     problems += _check_artefacts(site)
     problems += _check_journal(site)
     _check_secret_permissions(site)
+    _check_initial_passwords(site)
     _check_proxy_trust(site)
     store = site['_h5adstore']
     if store and store.is_dir():

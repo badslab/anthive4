@@ -52,6 +52,7 @@ groups, then delete the old entry by hand.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -292,8 +293,18 @@ def main() -> int:
         entry["password"] = digest
         changes.append("password: regenerated")
 
-    yaml.dump(data, users_path)
-    users_path.chmod(0o600)
+    # temp file + rename: Authelia watches the folder and must never reload a half-written file (GitLab #78)
+    tmp = users_path.with_name(f".{users_path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            yaml.dump(data, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, users_path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
     print("================================================================")
     print(f"  Authelia user updated  ({login})")
