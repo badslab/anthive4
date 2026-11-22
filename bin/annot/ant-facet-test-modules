@@ -311,7 +311,7 @@ def fit_modules(scores: pd.DataFrame, design: pd.DataFrame, batch_used: bool, de
     if np.linalg.matrix_rank(np.column_stack([nuisance, facet])) < nuisance.shape[1] + 1:
         raise ValueError('rank deficient design')
     if len(facet) - nuisance.shape[1] - 1 < MIN_RESIDUAL_DF:
-        raise ValueError('fewer than 2 residual df')
+        raise ValueError(f'fewer than {MIN_RESIDUAL_DF} residual df')
     result = facet_effect_statistics(values, facet, nuisance)
     frame = pd.DataFrame(result, index=scores.columns)
     score_sd = values.std(axis=0, ddof=1)
