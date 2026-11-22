@@ -39,6 +39,9 @@ counts. New tag `journal`. Errors are `{status, message}` with 400 (bad input), 
 `changelog_required` (a fixed data-error or annotation-concern without `changelog_ref` and
 `fixed_in_version`) and `same_version` (`fixed_in_version` is the version the problem was reported on).
 
+`POST /databases/{db_id}/obs_click` answers 404 for an unknown dataset and 400 for a column that is not one
+of its public obs columns (GitLab #46). The click store keeps at most 50,000 rows.
+
 **DE names (GitLab #6).** A deposited DE table whose term, contrast or gene names hold markup, quote or
 control characters (`< > " ' ` & `) now fails the new check `de.names`. The DE browser page escapes every
 name it shows, so a hostile name in a link or in older data is shown as text.

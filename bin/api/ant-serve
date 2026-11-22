@@ -4314,14 +4314,21 @@ async def post_obs_click(db_id: str, body: ObsClickBody):
     counts as usage. Response is 204 (no content) so the keepalive fetch
     from the navigating browser doesn't waste bytes on a body.
 
-    Rejects unsafe column names (anything with a slash, leading dot, or
-    over 200 chars) — basic sanity check. We don't validate the column
-    exists in the dataset; a stale click on a recently-renamed column
-    just sits in the counter table until next wipe.
+    The dataset must exist (404) and the column must be one of its public
+    obs columns (400). The store holds at most ``obs_clicks.MAX_ROWS`` rows;
+    beyond that only existing rows are counted.
     """
     column = (body.column or '').strip()
     if not column or '/' in column or column.startswith('.') or len(column) > 200:
         raise HTTPException(status_code=400, detail="invalid column name")
+    # Only a served dataset and one of its public obs columns is counted (GitLab #46): attacker strings
+    # never reach the store or the "frequently used" row.
+    try:
+        obs = (registry.get_database_metadata(db_id) or {}).get('obs') or {}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="dataset not found")
+    if column not in set(obs.get('categorical') or []) | set(obs.get('numerical') or []):
+        raise HTTPException(status_code=400, detail="not an obs column of this dataset")
     try:
         store = _get_obs_click_store()
         await asyncio.to_thread(store.click, db_id, column)

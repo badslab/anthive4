@@ -28,6 +28,9 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 
+#: rows the store keeps at most (a few hundred datasets times their obs columns fit easily)
+MAX_ROWS = 50_000
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS clicks (
     db_id      TEXT    NOT NULL,
@@ -60,8 +63,15 @@ class ObsClickStore:
         self._conn.executescript(_SCHEMA)
 
     def click(self, db_id: str, column: str) -> None:
-        """Increment the counter for (db_id, column). Fire-and-forget."""
+        """Increment the counter for (db_id, column). Fire-and-forget. A new pair is added only while the
+        store holds fewer than ``MAX_ROWS`` rows (GitLab #46); existing pairs are always counted."""
         now = int(time.time())
+        cur = self._conn.execute("UPDATE clicks SET n = n + 1, last_seen = ? WHERE db_id = ? AND column = ?",
+                                 (now, db_id, column))
+        if cur.rowcount:
+            return
+        if self._conn.execute("SELECT count(*) FROM clicks").fetchone()[0] >= MAX_ROWS:
+            return
         # SQLite UPSERT — atomic, single-statement.
         self._conn.execute(
             "INSERT INTO clicks(db_id, column, n, last_seen) "
