@@ -12,7 +12,6 @@ REPO = Path(__file__).resolve().parent.parent
 PATTERN = re.compile(r"parent(\.parent)*(\.resolve\(\))? / '(tmp|logs|var|webapp)'")
 # Known remaining cases, owned elsewhere; remove the entry when fixed.
 ALLOWED = {
-    'bin/api/ant-serve',     # _setup_logging falls back to bin/logs when log_dir is unset (GitLab #40, open)
 }
 
 
