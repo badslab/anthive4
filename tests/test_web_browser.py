@@ -50,6 +50,7 @@ def _all_facets_visible(monkeypatch):
     monkeypatch.setattr(browser, "_ui_cfg", {"facets": True, "caveats": True, "api": True, "mcp": True})
     monkeypatch.setattr(browser, "_caveats_mode_cfg", ["all"])
     monkeypatch.setattr(browser, "_home_collection_cfg", [""])   # "/" is the front door unless a test says so
+    monkeypatch.setattr(browser, "_auth_settings_cfg", [{"mode": None, "admins": set()}])
 
 
 # ── unit tests: _as_list ───────────────────────────────────────────────────────
@@ -8794,3 +8795,32 @@ def test_folder_view_marks_a_qc_companion(client, monkeypatch):
     monkeypatch.setattr(browser, "_api_get", _api_with({"/databases": {"databases": databases}}))
     text = client.get("/browse/GroupA").text
     assert 'class="badge-qc"' in text and '>QC companion of GroupA/ds1</span>' in text
+
+
+# ── _is_admin follows ant-serve's _require_admin (GitLab #71) ─────────────────
+
+@pytest.mark.parametrize("mode, admins, headers, expected", [
+    (None, set(), {"Remote-User": "u", "Remote-Groups": "users, admins"}, True),
+    (None, set(), {"Remote-User": "u", "Remote-Groups": "Admins"}, True),       # case ignored, like ant-serve
+    (None, set(), {"Remote-User": "u", "Remote-Groups": "users"}, False),
+    ("authelia", {"u"}, {"Remote-User": "u"}, False),                            # auth.admins only counts in basic
+    ("basic", {"u"}, {"Remote-User": "u"}, True),                                # basic: no groups, name in auth.admins
+    ("basic", {"u"}, {"Remote-User": "v"}, False),
+    ("basic", {"u"}, {"Remote-User": "u", "Remote-Groups": "users"}, False),     # groups sent: groups decide
+    ("none", set(), {"Remote-User": "u", "Remote-Groups": "admins"}, False),     # no login, no identity to trust
+    (None, set(), {}, False),
+])
+def test_is_admin_matches_ant_serve_rule(monkeypatch, mode, admins, headers, expected):
+    from starlette.requests import Request
+    monkeypatch.setattr(browser, "_auth_settings_cfg", [{"mode": mode, "admins": admins}])
+    scope = {"type": "http", "method": "GET", "path": "/", "query_string": b"",
+             "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]}
+    assert browser._is_admin(Request(scope)) is expected
+
+
+def test_basic_mode_admin_reaches_the_admin_pages(client, monkeypatch):
+    # In auth.mode basic the proxy sends Remote-User and no groups; an admin named in auth.admins
+    # used to get 403 from the admin pages.
+    monkeypatch.setattr(browser, "_auth_settings_cfg", [{"mode": "basic", "admins": {"boss"}}])
+    assert client.get("/admin/feedback", headers={"Remote-User": "boss"}).status_code == 200
+    assert client.get("/admin/feedback", headers={"Remote-User": "someone"}).status_code == 403

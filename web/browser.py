@@ -2935,13 +2935,38 @@ async def browse_celltype(request: Request, key: str):
     return _browse_view(request, 'celltype', key)
 
 
+# auth block (mode, admins) read once; tests set _auth_settings_cfg. A config that cannot be read
+# behaves like mode null: groups from the proxy decide.
+_auth_settings_cfg: List[Dict[str, Any]] = []
+
+
+def _auth_settings() -> Dict[str, Any]:
+    if not _auth_settings_cfg:
+        try:
+            from config import get_auth_settings  # noqa: PLC0415
+            _auth_settings_cfg.append(get_auth_settings())
+        except Exception as error:  # noqa: BLE001
+            print(f"WARNING: auth settings unreadable, admin pages go by Remote-Groups only: {error}",
+                  file=sys.stderr)
+            _auth_settings_cfg.append({'mode': None, 'admins': set()})
+    return _auth_settings_cfg[0]
+
+
 def _is_admin(request: Request) -> bool:
-    """True when Authelia forwarded a Remote-Groups header containing 'admins'.
-    The proxy (Caddy/nginx) sets it from the SSO session; un-proxied access has
-    no header → not admin. This only gates SHOWING/serving the admin UI — the
-    authoritative write gate is server-side in ant-serve."""
-    groups = request.headers.get('remote-groups') or ''
-    return 'admins' in [g.strip() for g in groups.split(',') if g.strip()]
+    """Whether the caller is an admin, by ant-serve's rule (``_require_admin``, which stays the
+    authoritative write gate): never in auth.mode none; a member of ``admins`` in Remote-Groups
+    (case ignored); in basic mode, where the proxy sends no groups, a Remote-User named in
+    ``auth.admins``. The proxy sets these headers from the session; un-proxied access has none.
+    This only gates SHOWING/serving the admin UI."""
+    raw_groups = request.headers.get('remote-groups') or ''
+    groups = {g.strip().lower() for g in raw_groups.split(',') if g.strip()}
+    user = request.headers.get('remote-user') or ''
+    auth = _auth_settings()
+    if auth['mode'] == 'none':
+        return False
+    if 'admins' in groups:
+        return True
+    return auth['mode'] == 'basic' and not raw_groups and bool(user) and user in auth['admins']
 
 
 # Files hidden from any downloads listing across the site — internal artifacts

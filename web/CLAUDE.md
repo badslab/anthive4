@@ -448,6 +448,10 @@ and `index.md` files, so no body is trusted. Plot thumbnails survive as `<img sr
 
 ## Admin editors (Authelia `admins` group, `_is_admin(request)`)
 
+`_is_admin` uses ant-serve's `_require_admin` rule (GitLab #71): never in `auth.mode: none`, `admins` in
+`Remote-Groups` with case ignored, and in basic mode (no groups sent) a `Remote-User` listed in `auth.admins`.
+The auth block is read once (`_auth_settings`; tests set `_auth_settings_cfg`).
+
 - **`/admin/edit/{group}`** (`edit_collection.html`) — collection `index.md`:
   group/group_id read-only, generic fields, markdown body + preview,
   `default_dataset` dropdown.
