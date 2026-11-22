@@ -20,8 +20,12 @@ type belongs to the module's ``celltypes`` group (``lib/celltype_scope.py``:
 modules are scored on every cell. Cells outside the scope get no row (NULL).
 scanpy ``score_genes`` draws its control genes from the expression of the
 cells it scores, so a module scored on a subset gets expression bins rebuilt
-from those cells (``score_module(cell_ids=...)``); all-cells modules use the
-stored ``__gene_bins`` (or bins built from all cells when the table is missing).
+from those cells (``lib/module_scoring.score_module_on_cells``: mean over all
+scored cells, zeros included, as scanpy and ``__gene_bins``); all-cells modules
+use the stored ``__gene_bins`` (or bins built from all cells when the table is
+missing). Before 2026-11-22 the subset bins came from
+``AnthiveDB.score_module(cell_ids=...)``, which averaged over the expressing
+cells only (GitLab #11).
 An experiment with no matching cell in the dataset is not scored and its stale
 sidecar rows (``source=geneset``) are removed.
 
@@ -35,7 +39,7 @@ Examples:
 
 Options:
   --layer NAME     expression layer (default: X — must be log-normalized)
-  --n-control N    scanpy score_genes control-set size (default 100)
+  --n-control N    control genes per expression bin (default 100; scanpy's ctrl_size default is 50)
   --seed N         seed for reproducible control-gene sampling (default 42)
   --dry-run        compute but do not write the parquet
 """
@@ -57,6 +61,7 @@ from metadata import parse_md_file  # noqa: E402
 from celltype_scope import cell_type_groups, group_summary, module_scope  # noqa: E402
 from scores_parquet import delete_scores, summarize, upsert_scores  # noqa: E402
 from facet_rules import MIN_MODULE_GENES  # noqa: E402
+from module_scoring import score_module_on_cells  # noqa: E402
 
 
 def main() -> int:
@@ -165,13 +170,12 @@ def main() -> int:
                 for gs in members:
                     genes = gs.genes
                     try:
-                        scores_df, meta = db.score_module(
-                            module_genes=genes,
-                            layer=layer,
-                            n_control=args.n_control,
-                            seed=args.seed,
-                            cell_ids=subset,
-                        )
+                        if subset is None:      # every cell: the stored __gene_bins
+                            scores_df, meta = db.score_module(
+                                module_genes=genes, layer=layer, n_control=args.n_control, seed=args.seed)
+                        else:                   # bins from the scored cells (lib/module_scoring.py, GitLab #11)
+                            scores_df, meta = score_module_on_cells(
+                                db, genes, subset, layer=layer, n_control=args.n_control, seed=args.seed)
                     except ValueError as exc:
                         print(f"  ✗ {gs.name}: {exc}", file=sys.stderr)
                         continue

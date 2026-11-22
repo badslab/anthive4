@@ -73,8 +73,11 @@ reports it). A per-geneset `.md` may override `celltypes` and `role`. `role: mar
 - Cells outside a module's scope get NO row in the sidecar (NULL, never zero). A catalog with no matching cell is not
   scored and its stale `(source, catalog)` rows are removed (`scores_parquet.delete_scores`).
 - scanpy `score_genes` takes its control genes from the expression of the cells it scores, so a restricted module is scored
-  with bins rebuilt from the matching cells only (`AnthiveDB.score_module(cell_ids=...)`; `ant-score` scores a copy of
-  the matching cells). All-cells modules use the stored `__gene_bins`. UCell ranks genes within a cell, so its scores do not
+  with bins rebuilt from the matching cells only (`lib/module_scoring.score_module_on_cells`: gene mean over all scored
+  cells, zeros included, as scanpy; `ant-score` scores a copy of the matching cells). All-cells modules use the stored
+  `__gene_bins`. Until 2026-11-22 `ant-score-ext` used `AnthiveDB.score_module(cell_ids=...)`, whose subset bins average
+  over the expressing cells only (GitLab #11); that method is no longer called for subsets and still needs the same fix
+  (or removal) in `lib/anthive_db.py`. UCell ranks genes within a cell, so its scores do not
   depend on which other cells are scored.
 - `ant-facet-test-modules` tests a module only in strata of a matching group (all: every stratum, markers: never); the BH
   family is the set of in-scope modules of the stratum. No donor-pooled module units exist.
