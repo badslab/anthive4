@@ -624,7 +624,7 @@ INGEST_WATCH_DEFAULTS: Dict[str, Any] = {
 
 
 def _coerce_like(default: Any, value: Any, key: str) -> Any:
-    """Convert an env or yaml value to the type of its default (bool, int, list, str)."""
+    """Convert an env or yaml value to the type of its default (bool, int, float, list, str)."""
     if isinstance(default, bool):
         return _flag(value, default)
     if isinstance(default, int):
@@ -632,6 +632,11 @@ def _coerce_like(default: Any, value: Any, key: str) -> Any:
             return int(value)
         except (TypeError, ValueError):
             raise ConfigError(f'ERROR: [Config] ingest_watch.{key} must be an integer, got {value!r}')
+    if isinstance(default, float):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            raise ConfigError(f'ERROR: [Config] ingest_watch.{key} must be a number, got {value!r}')
     if isinstance(default, list):
         if isinstance(value, str):
             return [item.strip() for item in value.split(',') if item.strip()]

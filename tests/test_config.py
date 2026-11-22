@@ -216,3 +216,15 @@ class TestLoadConfigReuse:
         assert again["rest_api_port"] == 9000 and again["auth"]["admins"] == []
         (tmp_path / "anthive.yaml").write_text("rest_api_port: 9100\n")
         assert config_module.load_config()["rest_api_port"] == 9100
+
+
+def test_ingest_watch_float_settings_come_back_as_floats(monkeypatch):
+    """GitLab #63: float defaults keep their type from yaml and env, and junk is refused."""
+    import config as config_module
+    settings = config_module.get_ingest_watch_settings({'ingest_watch': {'merge_max_load': 8}})
+    assert settings['merge_max_load'] == 8.0 and isinstance(settings['merge_max_load'], float)
+    monkeypatch.setenv('ANTHIVE_INGEST_WATCH_MERGE_MIN_FREE_GB', '12.5')
+    assert config_module.get_ingest_watch_settings({})['merge_min_free_gb'] == 12.5
+    monkeypatch.setenv('ANTHIVE_INGEST_WATCH_MERGE_MIN_FREE_GB', 'lots')
+    with pytest.raises(config_module.ConfigError):
+        config_module.get_ingest_watch_settings({})
