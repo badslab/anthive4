@@ -691,6 +691,7 @@ def _run(cmd: list[str]) -> int:
 # ── commands ──────────────────────────────────────────────────────────────────
 
 def cmd_import(args: argparse.Namespace, bin_dir: Path, data_folder: Path) -> None:
+    ingest_dir = bin_dir.parent / 'ingest'   # ant-h5ad-check and ant-convert live in bin/ingest/
     kind, uuid = parse_identifier(args.identifier)
 
     if kind == 'collection':
@@ -838,10 +839,6 @@ def cmd_search(args: argparse.Namespace) -> None:
 
 def main() -> None:
     bin_dir     = Path(__file__).parent.resolve()
-    # ant-h5ad-check and ant-convert moved to bin/ingest/ during the
-    # 2026-06 reorg. bin_dir points at bin/meta/; siblings are no
-    # longer the right path for those two.
-    ingest_dir  = bin_dir.parent / 'ingest'
     # NOTE: data_folder is computed relative to the REPO ROOT, not bin/.
     # bin_dir.parent is bin/, so go up TWO levels to the repo, then
     # into data/h5adstore/.
