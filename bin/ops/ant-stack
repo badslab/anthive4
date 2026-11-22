@@ -133,6 +133,37 @@ class SiteError(Exception):
     """A site.yaml problem the operator must fix."""
 
 
+class Problem(str):
+    """A blocking `check` result: the message (a str, so callers print and compare it as before) plus a
+    stable ``id`` and a ``scope``. ``up`` and ``init`` decide what blocks them by scope, never by searching
+    the text (GitLab #35: filtering on the word "ingest" dropped real deposit-key problems).
+
+    Scopes: ``site`` blocks every command; ``ingest_image`` (the ingest image is missing) blocks only
+    `check`, since `up` never starts the ingest image. A plain str in a problem list counts as ``site``."""
+
+    id: str
+    scope: str
+
+    def __new__(cls, text: str, id: str = 'problem', scope: str = 'site') -> 'Problem':
+        obj = super().__new__(cls, text)
+        obj.id = id
+        obj.scope = scope
+        return obj
+
+
+# Scopes that do not stop `up` / `init` (they only matter to `check` and `ingest`).
+NON_BLOCKING_FOR_UP = frozenset({'ingest_image'})
+
+
+def problem_scope(problem: str) -> str:
+    return getattr(problem, 'scope', 'site')
+
+
+def blocking_for_up(problems: list[str]) -> list[str]:
+    """The problems that stop `up` and `init`: all but those whose scope is in NON_BLOCKING_FOR_UP."""
+    return [problem for problem in problems if problem_scope(problem) not in NON_BLOCKING_FOR_UP]
+
+
 def _say(message: str) -> None:
     print(f"[ant-stack] {message}", flush=True)
 
@@ -2150,8 +2181,10 @@ def check(site: dict, running: bool = False) -> list[str]:
         ref = image_ref(site, which)
         result = subprocess.run(['docker', 'image', 'inspect', ref], capture_output=True)
         if result.returncode != 0:
-            problems.append(f"image {ref} not present locally (`ant-stack pull` or `ant-stack build`)"
-                            + (" [ingest image only needed for `ant-stack ingest`]" if which == 'ingest' else ''))
+            text = (f"image {ref} not present locally (`ant-stack pull` or `ant-stack build`)"
+                    + (" [ingest image only needed for `ant-stack ingest`]" if which == 'ingest' else ''))
+            problems.append(Problem(text, id=f'image_missing_{which}',
+                                    scope='ingest_image' if which == 'ingest' else 'site'))
     if site['auth']['mode'] == 'authelia':
         import ipaddress  # noqa: PLC0415
         from urllib.parse import urlparse  # noqa: PLC0415
@@ -2386,7 +2419,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         live = (stack_dir(site) / '.env').exists()
         render(site, quiet=live, apply=False)
         if live:
-            blocking = [p for p in check(site, running=False) if 'ingest' not in p]
+            blocking = blocking_for_up(check(site, running=False))
             if blocking:
                 for problem in blocking:
                     print(f"  PROBLEM  {problem}")
@@ -2430,7 +2463,7 @@ def cmd_up(args: argparse.Namespace) -> int:
     # One lock over stage, check and promote: another ant-stack cannot slip a render in between.
     with _stack_lock(site):
         render(site, quiet=True, apply=False)
-        blocking = [p for p in check(site, running=True) if 'ingest' not in p]
+        blocking = blocking_for_up(check(site, running=True))
         if blocking:
             for problem in blocking:
                 print(f"  PROBLEM  {problem}")

@@ -1011,8 +1011,11 @@ def test_init_promotes_nothing_when_check_blocks(tmp_path, ant_stack, monkeypatc
     assert b'max_obscat_values: 66' in (stack / 'staging' / 'anthive-api.yaml').read_bytes()
     output = capsys.readouterr().out
     assert 'PROBLEM  port in use' in output and 'was not applied' in output
-    monkeypatch.setattr(ant_stack, 'check', lambda site, running=False: ['the ingest image is missing'])
-    assert ant_stack.cmd_init(argparse.Namespace(site=str(path))) == 0  # as in `up`: ingest problems do not block
+    # as in `up`: only the missing ingest image does not block, by its scope (GitLab #35), not by its text
+    missing_ingest = ant_stack.Problem('the ingest image is missing', id='image_missing_ingest',
+                                       scope='ingest_image')
+    monkeypatch.setattr(ant_stack, 'check', lambda site, running=False: [missing_ingest])
+    assert ant_stack.cmd_init(argparse.Namespace(site=str(path))) == 0
     assert b'max_obscat_values: 66' in (stack / 'anthive-api.yaml').read_bytes()
 
 
