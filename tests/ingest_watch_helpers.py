@@ -23,6 +23,18 @@ class S3Error(Exception):
         self.response = {'Error': {'Code': code}}
 
 
+def make_fake_duckdb(path: Path, tag: bytes) -> None:
+    """A real (tiny) duckdb standing in for ant-convert's output: the swap reads its ``__pending_cols``."""
+    import duckdb
+    Path(path).unlink(missing_ok=True)
+    connection = duckdb.connect(str(path))
+    try:
+        connection.execute('CREATE TABLE __fake_convert (tag VARCHAR)')
+        connection.execute('INSERT INTO __fake_convert VALUES (?)', [tag.hex()])
+    finally:
+        connection.close()
+
+
 class FakeS3:
     """Enough of the boto3 S3 client for the pipeline: list, head, get, put, copy, delete_object."""
 
@@ -143,7 +155,7 @@ class FakeRunner:
             if not self.convert_ok:
                 return 1, 'convert exploded'
             h5ad = Path(cmd[1])
-            h5ad.with_suffix('.duckdb').write_bytes(b'duckdb:' + h5ad.read_bytes()[:16])
+            make_fake_duckdb(h5ad.with_suffix('.duckdb'), h5ad.read_bytes()[:16])
             (h5ad.parent / f'{h5ad.stem}.layer.X.by_gene.parquet').write_bytes(b'parquet')
             return 0, 'converted'
         if tool == 'ant-ingest-check':

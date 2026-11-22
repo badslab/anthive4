@@ -1597,6 +1597,8 @@ class Pipeline:
         cfg = self.config
         db_id = outcome.db_id
         version = outcome.previous_version or '0.0.0'
+        store_duckdb = store_dir / f'{item.basename}.duckdb'
+        self._refuse_pending_columns(store_duckdb, group_dir, item.basename, db_id)
         try:
             links, remove_after = ingest_versions.archive_plan(store_dir, item.basename, version, data_changed)
         except FileExistsError as exc:
@@ -1609,9 +1611,10 @@ class Pipeline:
                     [path for path in current if path.exists()], include_h5ad=data_changed)
             except Exception as exc:  # noqa: BLE001
                 raise TransientError(f'S3 copy of version {version} failed ({exc}); nothing was changed') from exc
-        store_duckdb = store_dir / f'{item.basename}.duckdb'
         released = False
         with writer_lock(store_duckdb):
+            # again under the writer lock: an annotator may have written columns since the first check
+            self._refuse_pending_columns(store_duckdb, group_dir, item.basename, db_id)
             meta = self._journal_meta(item, outcome, version)
             meta['archived_local'] = [str(destination) for _, destination in links]
             journal = SwapJournal(cfg.journal_dir, slug(item.key), cfg.store_root / item.data_project, meta)
@@ -1668,6 +1671,26 @@ class Pipeline:
                         outcome.warnings.append(f'restore of {db_id} failed: {exc}')
         self._record_version(outcome, item)
         return placed
+
+    @staticmethod
+    def _refuse_pending_columns(store_duckdb: Path, group_dir: Path, basename: str, db_id: Optional[str]) -> None:
+        """An update that replaces the served ``.duckdb`` must not drop its ``__pending_cols`` (GitLab #8): obs
+        columns written by ``ant-annotate``, ``ant-score`` or an obs-columns deposit live only there until the
+        h5ad merge. Such an update is ``needs_decision``; an unreadable duckdb is a retry, never a pass."""
+        if not (group_dir / f'{basename}.duckdb').exists() or not store_duckdb.exists():
+            return
+        from anthive_db import read_pending_cols  # noqa: PLC0415
+        try:
+            names = sorted(str(name) for name in read_pending_cols(store_duckdb)['col_name'])
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            raise TransientError(f'cannot read __pending_cols of {store_duckdb.name} ({exc}); not replacing it')
+        if names:
+            shown = ', '.join(names[:10]) + (f' and {len(names) - 10} more' if len(names) > 10 else '')
+            raise Blocked('needs_decision',
+                          f'the served {store_duckdb.name} has pending obs columns that are not in its h5ad '
+                          f'({shown}); this update would drop them. Merge them first (ant ingest-watch '
+                          f'merge-pending --now --db-id {db_id or "<db_id>"}), then decide whether the deposit '
+                          f'still applies to the new h5ad version')
 
     def _record_version(self, outcome: Outcome, item: Item) -> None:
         if self.config.state_dir is None:

@@ -771,3 +771,28 @@ def test_a_resumable_pull_never_writes_into_a_hard_linked_inode(tmp_path, monkey
     ingest_pipeline._download_resumable(_RangeS3(b'NEW-BYTES-9876'), 'b', 'k', pulled, 14)
     assert served.read_bytes() == b'old-bytes-1234'
     assert pulled.read_bytes() == b'NEW-BYTES-9876' and pulled.stat().st_nlink == 1
+
+
+def test_a_data_update_never_drops_pending_obs_columns(tmp_path):
+    """GitLab #8: columns from ant-annotate or an obs-columns deposit live only in the served duckdb until the h5ad
+    merge; a data update that replaces the duckdb is needs_decision, and the duckdb keeps them."""
+    import duckdb
+    env = Env(tmp_path)
+    _live_v1(env)
+    served = env.store / 'WatchTest2026' / 'micro.duckdb'
+    connection = duckdb.connect(str(served))
+    try:
+        connection.execute('CREATE TABLE __pending_cols (col_name VARCHAR PRIMARY KEY, target_table VARCHAR, '
+                           'kind VARCHAR, added_at TIMESTAMP, annotator VARCHAR, run_id VARCHAR, catalog VARCHAR, '
+                           'source_hash VARCHAR)')
+        connection.execute("INSERT INTO __pending_cols VALUES ('my_label', 'obscat', 'cat', now(), 'ant-annotate', "
+                           "'r1', NULL, NULL)")
+    finally:
+        connection.close()
+    before = served.read_bytes()
+    keys = env.deposit(seed=1, with_seeds=False)
+    env.clock_value += 10
+    assert env.poll_twice() == {'needs_decision': 1}
+    row = env.row(keys['h5ad'])
+    assert 'pending obs columns' in row['error'] and 'my_label' in row['error']
+    assert served.read_bytes() == before

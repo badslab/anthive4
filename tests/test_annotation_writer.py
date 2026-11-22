@@ -511,3 +511,51 @@ def test_store_root_is_the_duckdbs_own_store(tmp_path, monkeypatch):
     assert _store_root_for(group / 'ds.duckdb') == (tmp_path / 'store').resolve()
     monkeypatch.setenv('ANTHIVE_H5ADSTORE', str(tmp_path / 'store'))
     assert _store_root_for(group / 'ds.duckdb') == (tmp_path / 'store').resolve()
+
+
+# ---------- pending columns and the rebuild (GitLab #8, #87) ----------
+
+def _load_ant_convert():
+    import importlib.machinery
+    import importlib.util
+    tool = REPO_ROOT / 'bin' / 'ingest' / 'ant-convert'
+    loader = importlib.machinery.SourceFileLoader('ant_convert_under_test', str(tool))
+    spec = importlib.util.spec_from_loader('ant_convert_under_test', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def test_ant_convert_rechecks_pending_under_the_writer_lock(tmp_path):
+    """The served duckdb is replaced only under the writer lock and only while __pending_cols is empty."""
+    convert = _load_ant_convert()
+    path = tmp_path / "test.duckdb"
+    build_synthetic_duckdb(path)
+    calls = []
+    convert._replace_served_duckdb(path, {'sample', 'n_counts'}, False, lambda: calls.append('clean'))
+    assert calls == ['clean']
+    with AnnotationWriter(path, annotator='ant-annotate', run_id='r1') as w:
+        w.add_categorical('late_label', pd.Series({name: 'x' for name in CELL_NAMES}))
+        w.commit()
+    with pytest.raises(convert.ConversionError, match='pending obs columns'):
+        convert._replace_served_duckdb(path, {'sample', 'n_counts'}, False, lambda: calls.append('dirty'))
+    assert calls == ['clean'] and 'late_label' in duckdb_obs_columns(path)['obscat']
+    assert not (tmp_path / 'test.duckdb.lock').exists()
+
+
+def test_writer_rechecks_the_rebuilding_sentinel_after_the_lock(tmp_path, monkeypatch):
+    """ant-convert can set its sentinel between the writer's first check and its flock."""
+    path = tmp_path / "test.duckdb"
+    build_synthetic_duckdb(path)
+    original = AnnotationWriter._acquire_lock
+
+    def sentinel_appears_meanwhile(self):
+        self.rebuilding_path.write_text('ant-convert pid=1\n')
+        original(self)
+    monkeypatch.setattr(AnnotationWriter, '_acquire_lock', sentinel_appears_meanwhile)
+    with pytest.raises(AnnotationWriterError, match='being rebuilt'):
+        with AnnotationWriter(path, annotator='ant-annotate', run_id='r1') as w:
+            w.add_categorical('label', pd.Series({name: 'x' for name in CELL_NAMES}))
+            w.commit()
+    assert 'label' not in duckdb_obs_columns(path)['obscat']
+    assert not (tmp_path / 'test.duckdb.lock').exists()

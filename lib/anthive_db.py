@@ -2621,6 +2621,13 @@ class AnnotationWriter:
             )
         self._acquire_lock()
         try:
+            # again under the lock: ant-convert may have set the sentinel
+            # between the check above and the flock (GitLab #8)
+            if self.rebuilding_path.exists():
+                raise AnnotationWriterError(
+                    f"{self.duckdb_path.name} is being rebuilt by ant-convert "
+                    f"(sentinel: {self.rebuilding_path}). Refusing to open."
+                )
             self._conn = self._open_with_release_retry()
             self._ensure_pending_table()
             # One transaction for the whole with-block: ADD COLUMN, UPDATE,

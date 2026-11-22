@@ -59,6 +59,12 @@ parquet cells, and knows Google API keys, `sk-` keys and JSON web tokens, so mor
 control characters (`< > " ' ` & `) now fails the new check `de.names`. The DE browser page escapes every
 name it shows, so a hostile name in a link or in older data is shown as text.
 
+**Pending obs columns survive data updates (GitLab #8).** No REST change. A dataset deposit that would
+replace a `.duckdb` with pending obs columns (from `ant-annotate`, `ant-score` or an obs-columns deposit,
+not yet merged into the h5ad) now stops as `needs_decision` with the column names instead of dropping
+them; merge first with `ant ingest-watch merge-pending --now --db-id <db_id>`. `ant-convert` checks
+`__pending_cols` again under the writer lock right before it replaces the served file.
+
 BREAKING (kept in a minor release as a security fix, like the access changes of 2.45.0): **User SQL: one path, an allowlist (GitLab #2, #3, #4, #5, #47, #83).** Tightens what
 `POST /databases/{db_id}/query/sql` accepts; the request and response shapes are unchanged except
 for a new `truncated` field. Before, an anonymous caller could read any file under the data folder and

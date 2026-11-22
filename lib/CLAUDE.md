@@ -99,7 +99,9 @@ hand-concatenate a column/table name into SQL.
 ### `AnnotationWriter` (incremental obs writes)
 Context manager for adding obs columns without an h5ad rebuild. Invariants:
 - **flock** on `<duckdb>.lock` (through `duckdb_lock`, removed on release) serialises writers; refuses if a
-  `<duckdb>.rebuilding` sentinel exists (set by ant-convert).
+  `<duckdb>.rebuilding` sentinel exists (set by ant-convert), checked before and again after the flock.
+- Nothing may replace a served `.duckdb` while `__pending_cols` has rows: `ant-convert` re-checks under the
+  writer lock, the watcher's `_swap_update` makes such an update `needs_decision` (GitLab #8).
 - `add_numerical` → `DOUBLE` in `__obsnum`; `add_categorical` → `VARCHAR` in
   `__obscat`. No overwrite unless `on_conflict='overwrite'`. Categorical
   cardinality capped (rejects cell-id-like columns).

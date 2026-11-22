@@ -38,6 +38,7 @@ from config import expand_value, get_config, get_convert_staging_dir
 from h5ad_utils import load_h5ad, H5ADError
 from metadata import parse_md_file, get_api_config, MetadataError
 from anthive_db import pending_state_diagnosis, build_obs_view_sql
+import duckdb_lock
 from obs_derive_forms import api_source_columns, group_id_for_md
 
 
@@ -182,6 +183,27 @@ def check_pending_state(
     print("=" * 70)
 
 
+def _replace_served_duckdb(duckdb_path: Path, h5ad_obs_keys: set, force_discard: bool, replace) -> None:
+    """Run ``replace()`` (unlink for an in-place build, the install of a staged
+    one) under the duckdb writer lock, after checking ``__pending_cols`` again:
+    an AnnotationWriter that was already inside its with-block when the
+    ``.rebuilding`` sentinel appeared may have committed columns since the
+    first check (GitLab #8, #87)."""
+    lock_path = duckdb_lock.lock_path_for(duckdb_path)
+    try:
+        handle = duckdb_lock.acquire(lock_path, timeout=600)
+    except duckdb_lock.LockBusy as exc:
+        raise ConversionError(
+            f"ERROR: [ant-convert] the writer lock of {duckdb_path.name} stayed busy ({exc}); "
+            f"the served duckdb was not replaced"
+        ) from exc
+    try:
+        check_pending_state(duckdb_path, h5ad_obs_keys, force_discard)
+        replace()
+    finally:
+        duckdb_lock.release(handle, lock_path)
+
+
 def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
                            cli_include: List[str] = None,
                            cli_exclude: List[str] = None,
@@ -318,14 +340,21 @@ def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
     else:
         build_path = duckdb_path
 
+    # Remove existing database (in-place builds only; a staged build
+    # replaces it atomically at the end). Outside the try below: its failure
+    # cleanup deletes duckdb_path, which must never hit the served file when
+    # the pending re-check refuses.
+    if build_path == duckdb_path and duckdb_path.exists():
+        try:
+            _replace_served_duckdb(duckdb_path, h5ad_obs_keys, force_discard_pending, duckdb_path.unlink)
+        except BaseException:
+            if rebuilding_sentinel.exists():
+                rebuilding_sentinel.unlink()
+            raise
+
     # Create connection and start conversion
     conn = None
     try:
-        # Remove existing database (in-place builds only; a staged build
-        # replaces it atomically at the end)
-        if build_path == duckdb_path and duckdb_path.exists():
-            duckdb_path.unlink()
-
         # Connect to new database
         print(f"[3/7] Initializing database...")
         conn = duckdb.connect(str(build_path))
@@ -437,7 +466,8 @@ def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
                           f"dropped (gene not in rebuilt dataset)", file=sys.stderr)
 
         if build_path != duckdb_path:
-            _install_staged_duckdb(build_path, duckdb_path)
+            _replace_served_duckdb(duckdb_path, h5ad_obs_keys, force_discard_pending,
+                                   lambda: _install_staged_duckdb(build_path, duckdb_path))
             print(f"  ✓ Moved staged build into place: {duckdb_path}")
         # Measure after close: before the final checkpoint the file on disk
         # is only a fraction of its real size.
