@@ -2893,6 +2893,54 @@ def test_de_browser_hostile_names_render_as_text_in_a_real_browser(client, monke
             chromium.close()
 
 
+def test_plot_autocomplete_does_not_parse_names_as_markup():
+    """GitLab #69 static guard: the plot page's autocomplete and dataset datalist
+    build nodes with textContent / value, never innerHTML from a name."""
+    text = (Path(__file__).resolve().parent.parent / "web" / "templates"
+            / "plot.html").read_text()
+    assert "`<div>${it}</div>`" not in text
+    assert '`<option value="${i}"></option>`' not in text
+    assert "d.textContent = String(it)" in text
+
+
+def test_plot_autocomplete_hostile_gene_renders_as_text_in_a_real_browser(client):
+    """GitLab #69: a hostile var name from /genes?q= shows up as text in the
+    autocomplete list; no injected element appears, no handler runs."""
+    import json
+
+    sync_api = pytest.importorskip("playwright.sync_api")
+    page_path = "/browse/GroupA/ds1/plot/scatter"
+    html = client.get(page_path).text
+
+    def handle(route):
+        url = route.request.url
+        if url.startswith("http://anthive.test" + page_path):
+            route.fulfill(status=200, content_type="text/html", body=html)
+        elif "/genes?q=" in url:
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"genes": [_HOSTILE_GENE]}))
+        else:
+            route.fulfill(status=404, body="")
+
+    with sync_api.sync_playwright() as pw:
+        try:
+            chromium = pw.chromium.launch()
+        except Exception as exc:  # browser binary not installed
+            pytest.skip(f"chromium not available: {exc}")
+        try:
+            page = chromium.new_page()
+            page.route("**/*", handle)
+            page.goto("http://anthive.test" + page_path)
+            page.fill("#f-color", "x")
+            page.wait_for_selector("#ac-color div", timeout=10000)
+            page.wait_for_timeout(300)
+            assert page.evaluate("window.__xss") is None
+            assert page.locator("#ac-color img, #ac-color script").count() == 0
+            assert _HOSTILE_GENE in page.locator("#ac-color").text_content()
+        finally:
+            chromium.close()
+
+
 # ── responsive / mobile markup ─────────────────────────────────────────────────
 
 def test_table_wrap_present_on_table_pages(client):

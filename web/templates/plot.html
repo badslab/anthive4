@@ -1518,7 +1518,8 @@
     function render(items) {
       currentMatches = items; activeIdx = -1;
       if (!items.length) { sug.style.display = 'none'; return; }
-      sug.innerHTML = items.map(it => `<div>${it}</div>`).join('');
+      // names come from deposited data (var / obs names): text nodes only, never markup (GitLab #69)
+      sug.replaceChildren(...items.map(it => { const d = document.createElement('div'); d.textContent = String(it); return d; }));
       sug.style.display = 'block';
       sug.querySelectorAll('div').forEach((el, i) => {
         el.addEventListener('mousedown', ev => { ev.preventDefault(); input.value = currentMatches[i]; sug.style.display='none'; scheduleRefresh(); });
@@ -2187,8 +2188,8 @@
       const r = await fetch(`${API_URL.replace(/\/$/, '')}/databases`);
       if (r.ok) {
         const d = await r.json();
-        $('dl-datasets').innerHTML = (d.databases || d || [])
-          .map(x => x.id).filter(Boolean).map(i => `<option value="${i}"></option>`).join('');
+        $('dl-datasets').replaceChildren(...(d.databases || d || [])
+          .map(x => x.id).filter(Boolean).map(i => { const o = document.createElement('option'); o.value = String(i); return o; }));
       }
     } catch (e) {}
 
