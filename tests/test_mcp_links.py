@@ -21,7 +21,7 @@ import config
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 import pytest
@@ -253,6 +253,8 @@ _SERVE_WANTED = {
     '_require_mcp_enabled', 'McpLinkCreateRequest', 'create_my_mcp_link',
     'rotate_one_mcp_link', 'revoke_one_mcp_link', 'admin_revoke_one_mcp_link',
     '_chat_user_from_request', '_require_admin', '_UI_SETTINGS', '_ui_settings',
+    '_mcp_groups_max_age_hours', '_mcp_groups_seen', '_MCP_GROUPS_REFRESH_SECONDS', '_refresh_mcp_groups',
+    '_McpGroupsRefresh',
 }
 
 INTERNAL = 'internal-test-secret'
@@ -280,12 +282,14 @@ def _serve_app(tmp_path, monkeypatch, mcp_cfg: Optional[dict] = None, ui: Option
         'app': app, 'get_config': lambda: cfg, 'Request': Request, 'HTTPException': HTTPException,
         'JSONResponse': JSONResponse, 'BaseModel': BaseModel, 'Field': Field, 'Depends': Depends,
         'hmac': hmac, 'Lock': Lock, 'Optional': Optional, 'Dict': Dict, 'List': List, 'Any': Any,
+        'Tuple': Tuple, 'asyncio': asyncio, 'time': time,
         'log': logging.getLogger('test-mcp-links'),
         'get_auth_settings': lambda cfg_arg=None: config.get_auth_settings(cfg),
         'dataset_access': __import__('dataset_access'), 'get_ui_settings': config.get_ui_settings,
     }
     exec(compile(ast.Module(body=body, type_ignores=[]), str(SERVE_PATH), 'exec', dont_inherit=True), namespace)
     app.add_middleware(namespace['_InternalSecretGuard'])
+    app.add_middleware(namespace['_McpGroupsRefresh'])
 
     @app.post('/admin/rescan', dependencies=[Depends(namespace['_require_admin_or_local'])])
     def fake_rescan():
@@ -361,7 +365,7 @@ def test_internal_verify_needs_secret(tmp_path, monkeypatch):
     assert bad.status_code == 401
     good = client.post('/internal/mcp/verify', json={'token': token, 'client_ip': '9.9.9.9'},
                        headers={'X-Anthive-Internal': INTERNAL})
-    assert good.status_code == 200 and good.json() == {'user': 'alice', 'groups': ['users']}
+    assert good.status_code == 200 and good.json() == {'user': 'alice', 'groups': ['users'], 'groups_stale': False}
     nope = client.post('/internal/mcp/verify', json={'token': token[:-1] + 'x'},
                        headers={'X-Anthive-Internal': INTERNAL})
     assert nope.status_code == 401
@@ -387,6 +391,34 @@ def test_groups_snapshot_refreshed_on_get(tmp_path, monkeypatch):
     client.post('/me/mcp/rotate', headers=ALICE)
     client.get('/me/mcp', headers={**ALICE, 'Remote-Groups': 'users,admins'})
     assert namespace['_get_mcp_link_store']().get('alice').groups == ['admins', 'users']
+
+
+def test_a_stale_group_snapshot_gives_no_groups(tmp_path, monkeypatch):
+    """GitLab #14: a removed admin keeps no admin rights over MCP once the group copy is old."""
+    import sqlite3
+    app, namespace = _serve_app(tmp_path, monkeypatch, mcp_cfg={'groups_max_age_hours': 24})
+    client = _client(app)
+    token = client.post('/me/mcp/rotate', headers={**ALICE, 'Remote-Groups': 'users,admins'}).json()['url'].rsplit('/', 1)[1]
+    verify = lambda: client.post('/internal/mcp/verify', json={'token': token},
+                                 headers={'X-Anthive-Internal': INTERNAL}).json()
+    assert verify()['groups'] == ['admins', 'users'] and verify()['groups_stale'] is False
+    store = namespace['_get_mcp_link_store']()
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute("UPDATE mcp_links SET groups_at = '2020-01-01T00:00:00+00:00'")
+    assert verify() == {'user': 'alice', 'groups': [], 'groups_stale': True}
+
+
+def test_a_signed_in_request_refreshes_the_group_copy(tmp_path, monkeypatch):
+    """GitLab #14: any request through the proxy copies the caller's current groups onto their links."""
+    app, namespace = _serve_app(tmp_path, monkeypatch)
+    client = _client(app)
+    client.post('/me/mcp/rotate', headers={**ALICE, 'Remote-Groups': 'users,admins'})
+    store = namespace['_get_mcp_link_store']()
+    client.post('/internal/mcp/verify', json={'token': 'x'},
+                headers={**ALICE, 'Remote-Groups': 'users', 'X-Anthive-Internal': INTERNAL})
+    assert store.get('alice').groups == ['admins', 'users']      # ant-mcp's own calls never refresh
+    client.get('/admin/rescan', headers={**ALICE, 'Remote-Groups': 'users'})
+    assert store.get('alice').groups == ['users']
 
 
 def test_admin_endpoints(tmp_path, monkeypatch):

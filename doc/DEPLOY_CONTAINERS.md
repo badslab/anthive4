@@ -1497,6 +1497,7 @@ resolve inside the containers.
 | `services.mcp` | personal MCP links for AI clients (on by default; the supported way to use AI with anthive) |
 | `ui.facets`, `ui.caveats`, `ui.api`, `ui.mcp` | which parts of the web UI the site shows (all `true` by default; `ui.mcp: false` also stops the mcp service). Caveats carry data-quality warnings: switching them off hides those warnings from visitors. See "A public mirror: switch off facets, caveats, API pages and MCP" |
 | `mcp.token_ttl_days`, `mcp.max_links_per_user` | how long a link lives (0 = forever) and how many links one user may hold (default 5) |
+| `mcp.groups_max_age_hours` | a link acts with a copy of its owner's groups, refreshed whenever the owner uses the site signed in; an older copy than this gives public rights only (default 24, 0 = no limit) |
 | `services.paper_upload` | let `library.upload_groups` add papers through the API and MCP (mounts the library read-write) |
 | `services.dataset_deposit` | since 2.46.0: let `datasets.upload_groups` deposit datasets through presigned S3 uploads (needs `s3.enabled`; see "Let depositors add datasets") |
 | `datasets.*` | since 2.46.0: who may deposit (`upload_groups`, default admins and curators), `max_gb`, `url_ttl_hours`, `max_open_days` (an open deposit not completed within this many days expires, default 7), `max_open_per_user`, `max_pending_gb_per_user`, `update_policy`, `site_id` (default `site.name`) |

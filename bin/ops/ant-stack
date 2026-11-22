@@ -752,6 +752,7 @@ def render_anthive_yaml(site: dict, role: str = 'api') -> dict:
             'mcp_url': site['site']['public_url'].rstrip('/') + '/mcp',
             'token_ttl_days': int((site.get('mcp') or {}).get('token_ttl_days') or 0),
             'max_links_per_user': int((site.get('mcp') or {}).get('max_links_per_user') or 5),
+            'groups_max_age_hours': float((site.get('mcp') or {}).get('groups_max_age_hours', 24) or 0),
         },
         'issue_tracker_url': str(site['site'].get('issue_tracker_url') or ''),
     }

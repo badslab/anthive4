@@ -76,6 +76,14 @@ class LinkRecord:
     revoked: bool
     last_used: Optional[datetime]
     last_ip: Optional[str]
+    #: when ``groups`` was last copied from the owner's own login (GitLab #14)
+    groups_at: Optional[datetime] = None
+
+    def groups_fresh(self, max_age_hours: float) -> bool:
+        """True while the group snapshot is younger than ``max_age_hours`` (0 or less: no limit)."""
+        if max_age_hours <= 0:
+            return True
+        return self.groups_at is not None and _utcnow() - self.groups_at <= timedelta(hours=max_age_hours)
 
     @property
     def is_expired(self) -> bool:
@@ -99,7 +107,8 @@ _CREATE_TABLE = """
         expires_at  TEXT,
         revoked     INTEGER NOT NULL DEFAULT 0,
         last_used   TEXT,
-        last_ip     TEXT
+        last_ip     TEXT,
+        groups_at   TEXT
     )"""
 
 
@@ -146,6 +155,11 @@ class McpLinkStore:
                 except Exception:
                     self._conn.execute('ROLLBACK')
                     raise
+            columns = [row[1] for row in self._conn.execute("PRAGMA table_info(mcp_links)")]
+            if 'groups_at' not in columns:
+                # a snapshot is at least as old as the last rotation (GitLab #14)
+                self._conn.execute("ALTER TABLE mcp_links ADD COLUMN groups_at TEXT")
+                self._conn.execute("UPDATE mcp_links SET groups_at = COALESCE(rotated_at, created)")
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS mcp_links_user ON mcp_links (user)")
 
@@ -160,18 +174,18 @@ class McpLinkStore:
 
     # ── row helpers ────────────────────────────────────────────────────
     _COLUMNS = ('id, user, label, public_id, generation, groups, created, rotated_at, '
-                'expires_at, revoked, last_used, last_ip')
+                'expires_at, revoked, last_used, last_ip, groups_at')
 
     def _row_to_record(self, row) -> LinkRecord:
         (link_id, user, label, public_id, generation, groups, created, rotated_at,
-         expires_at, revoked, last_used, last_ip) = row
+         expires_at, revoked, last_used, last_ip, groups_at) = row
         return LinkRecord(
             id=int(link_id), user=user, label=label or '', public_id=public_id,
             generation=int(generation),
             groups=[g for g in (groups or '').split(',') if g],
             created=_parse(created), rotated_at=_parse(rotated_at),
             expires_at=_parse(expires_at), revoked=bool(revoked),
-            last_used=_parse(last_used), last_ip=last_ip,
+            last_used=_parse(last_used), last_ip=last_ip, groups_at=_parse(groups_at),
         )
 
     def _fetch(self, where: str, params: list) -> List[LinkRecord]:
@@ -223,9 +237,9 @@ class McpLinkStore:
             name = clean_label(label) or f"link {count + 1}"
             cursor = self._conn.execute(
                 "INSERT INTO mcp_links (user, label, public_id, generation, groups, created, "
-                "rotated_at, expires_at, revoked) VALUES (?, ?, ?, 1, ?, ?, NULL, ?, 0)",
+                "rotated_at, expires_at, revoked, groups_at) VALUES (?, ?, ?, 1, ?, ?, NULL, ?, 0, ?)",
                 [user, name, secrets.token_urlsafe(_PUBLIC_ID_BYTES), self._groups_text(groups),
-                 _iso(now), _iso(self._new_expiry(now))])
+                 _iso(now), _iso(self._new_expiry(now)), _iso(now) if groups is not None else None])
             link_id = cursor.lastrowid
         return self.get_link(user, link_id)
 
@@ -236,8 +250,8 @@ class McpLinkStore:
         params: list = [_iso(now), _iso(self._new_expiry(now))]
         groups_sql = ''
         if groups is not None:
-            groups_sql = ', groups = ?'
-            params.append(self._groups_text(groups))
+            groups_sql = ', groups = ?, groups_at = ?'
+            params += [self._groups_text(groups), _iso(now)]
         with self._lock:
             cursor = self._conn.execute(
                 "UPDATE mcp_links SET generation = generation + 1, rotated_at = ?, "
@@ -275,9 +289,10 @@ class McpLinkStore:
         return cursor.rowcount > 0
 
     def update_groups(self, user: str, groups: List[str]) -> None:
+        """Copy the owner's current groups (from their own login) onto all their links and date the copy."""
         with self._lock:
-            self._conn.execute("UPDATE mcp_links SET groups = ? WHERE user = ?",
-                               [self._groups_text(groups), user])
+            self._conn.execute("UPDATE mcp_links SET groups = ?, groups_at = ? WHERE user = ?",
+                               [self._groups_text(groups), _iso(_utcnow()), user])
 
     # ── verification ───────────────────────────────────────────────────
     def verify(self, token: str, client_ip: Optional[str] = None) -> Optional[LinkRecord]:

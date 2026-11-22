@@ -573,6 +573,10 @@ mcp:
   require_token: true
   # Days until a link expires; 0 = never. Rotating resets the clock.
   token_ttl_days: 90
+  # A link acts with a copy of its owner's groups, refreshed whenever the owner
+  # uses the site while signed in. A copy older than this many hours gives no
+  # groups (public rights) until the owner signs in again; 0 = no limit.
+  groups_max_age_hours: 24
   # Scheme + host users' MCP clients reach this site at, e.g.
   # https://anthive.example.org. null = derive from the request
   # (X-Forwarded-Proto / X-Forwarded-Host set by the reverse proxy).

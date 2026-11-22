@@ -3171,7 +3171,62 @@ def verify_mcp_link(body: McpVerifyRequest, request: Request):
     record = _get_mcp_link_store().verify(body.token, body.client_ip)
     if record is None:
         raise HTTPException(status_code=401, detail="unknown, rotated, revoked or expired MCP link")
-    return {"user": record.user, "groups": record.groups}
+    # The groups are a copy of the owner's last login. A copy older than mcp.groups_max_age_hours gives no
+    # groups at all (public rights) until the owner signs in again (GitLab #14).
+    fresh = record.groups_fresh(_mcp_groups_max_age_hours())
+    return {"user": record.user, "groups": record.groups if fresh else [], "groups_stale": not fresh}
+
+
+def _mcp_groups_max_age_hours() -> float:
+    try:
+        return float(_mcp_cfg().get('groups_max_age_hours', 24))
+    except (TypeError, ValueError):
+        return 24.0
+
+
+_mcp_groups_seen: Dict[str, Tuple[str, float]] = {}
+_MCP_GROUPS_REFRESH_SECONDS = 600
+
+
+def _refresh_mcp_groups(request: Request) -> None:
+    """Copy a signed-in user's current groups onto their MCP links (GitLab #14).
+
+    Only requests from the proxy count: a request with the internal secret comes from ant-mcp and carries
+    the snapshot itself. Written when the groups change, else at most every ten minutes."""
+    user = request.headers.get('Remote-User') or ''
+    if not user or request.headers.get('X-Anthive-Internal') or not _mcp_cfg().get('enabled', True):
+        return
+    if get_auth_settings()['mode'] == 'none':
+        return
+    groups = ','.join(sorted(_request_groups(request)))
+    seen = _mcp_groups_seen.get(user)
+    now = time.monotonic()
+    if seen and seen[0] == groups and now - seen[1] < _MCP_GROUPS_REFRESH_SECONDS:
+        return
+    if len(_mcp_groups_seen) > 10_000:
+        _mcp_groups_seen.clear()
+    _mcp_groups_seen[user] = (groups, now)
+    try:
+        store = _get_mcp_link_store()
+        if store.links_for(user):
+            store.update_groups(user, _request_groups(request))
+    except Exception as exc:  # noqa: BLE001 - never fail the request over the refresh
+        log.warning("mcp group refresh failed for %s: %s", user, exc)
+
+
+class _McpGroupsRefresh:
+    """Pure-ASGI: a signed-in request refreshes the group copy on the caller's MCP links."""
+
+    def __init__(self, app) -> None:
+        self._app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope['type'] == 'http' and any(key == b'remote-user' for key, _ in scope.get('headers', [])):
+            await asyncio.to_thread(_refresh_mcp_groups, Request(scope))
+        await self._app(scope, receive, send)
+
+
+app.add_middleware(_McpGroupsRefresh)
 
 
 def _resolve_collection_dir(group_id: str) -> Tuple[Optional[Path], Optional[str]]:

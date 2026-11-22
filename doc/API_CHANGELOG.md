@@ -42,6 +42,11 @@ counts. New tag `journal`. Errors are `{status, message}` with 400 (bad input), 
 `POST /databases/{db_id}/obs_click` answers 404 for an unknown dataset and 400 for a column that is not one
 of its public obs columns (GitLab #46). The click store keeps at most 50,000 rows.
 
+Personal MCP links (GitLab #14): `/internal/mcp/verify` gives no groups once the owner's group copy is
+older than `mcp.groups_max_age_hours` (default 24) and says so in a new field `groups_stale`. The copy is
+refreshed by any signed-in request of the owner, so someone removed from a group loses that group over MCP
+within a day. An MCP-only user who never opens the site keeps public rights only until they sign in again.
+
 **DE names (GitLab #6).** A deposited DE table whose term, contrast or gene names hold markup, quote or
 control characters (`< > " ' ` & `) now fails the new check `de.names`. The DE browser page escapes every
 name it shows, so a hostile name in a link or in older data is shown as text.
