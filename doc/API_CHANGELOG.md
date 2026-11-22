@@ -55,6 +55,11 @@ parquet cells, and knows Google API keys, `sk-` keys and JSON web tokens, so mor
 `possible_secret` (or `not_scanned` past 4 GB decompressed). `.pkl`, `.joblib` and `.pt` files get a warning
 (`content.pickle`). The donor scan keeps at most 64 kB of one line or xlsx cell in memory.
 
+**MCP tool annotations (GitLab #120, #121).** Every ant-mcp tool now declares MCP tool annotations:
+`readOnlyHint: true` and `openWorldHint: false` for all tools except `rescan_databases`, `journal_add`
+and `upload_paper` (`destructiveHint: true`, since `update` replaces a record). Clients may skip their
+approval prompt for read-only tools. ant-mcp needs mcp 1.28 or later (the image has 1.30).
+
 **DE names (GitLab #6).** A deposited DE table whose term, contrast or gene names hold markup, quote or
 control characters (`< > " ' ` & `) now fails the new check `de.names`. The DE browser page escapes every
 name it shows, so a hostile name in a link or in older data is shown as text.
