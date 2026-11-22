@@ -3619,8 +3619,23 @@ def put_dataset_source(
                     key, db_id,
                 )
 
+    # Minimal verified text edits of the changed keys plus a patch bump and
+    # changelog entry (lib/md_edit.py), written atomically; a YAML round trip
+    # dropped comments and re-quoted the whole front matter (GitLab #34).
+    import md_edit  # noqa: PLC0415
+    from metadata import atomic_write_text  # noqa: PLC0415
     try:
-        write_md_file(md_path, new_fm, payload.body or '')
+        new_text, changed_keys, body_changed = md_edit.overlay_edit(
+            md_path.read_text(encoding='utf-8'),
+            {key: new_fm[key] for key in overlay_fields},
+            payload.body if payload.body is not None else '',
+            datetime.now().date().isoformat())
+    except md_edit.MdEditError as exc:
+        raise HTTPException(status_code=422,
+                            detail=f"cannot apply the edit to {md_path.name} as a verified text edit: {exc}")
+    try:
+        if changed_keys or body_changed:
+            atomic_write_text(md_path, new_text)
     except Exception as exc:
         raise HTTPException(status_code=500,
                             detail=f"failed to write {md_path}: {exc}")
@@ -3642,6 +3657,8 @@ def put_dataset_source(
         'ok': True,
         'path': str(rel),
         'overlaid_fields': overlay_fields,
+        'changed_fields': changed_keys,
+        'body_changed': body_changed,
     }
 
 

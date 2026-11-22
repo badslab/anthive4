@@ -183,6 +183,10 @@ hidden_by, hidden_at, hidden_reason}`.
 - Gene names given in another case resolve to the gene with exactly that spelling when the dataset has one:
   `Apoe` is the mouse gene in a xenograft dataset that also holds human `APOE` (plots, `/gene_stats`, gene
   search, where an exact match now comes first) (GitLab #22).
+- `PUT /databases/{db_id}/source` (admin `.md` editor) saves the changed editable keys as verified text
+  edits (`lib/md_edit.py`), keeps comments and formatting, adds a patch version bump with a changelog
+  entry, and writes the file atomically. A save that cannot be applied as such an edit answers 422 and
+  writes nothing. The answer adds `changed_fields` and `body_changed` (GitLab #34).
 
 ## 2.48.0 (2026-10-27)
 

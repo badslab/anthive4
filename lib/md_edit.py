@@ -352,3 +352,48 @@ def apply_edits(text: str, operations: Sequence[Dict[str, Any]]) -> str:
         changed = sorted(key for key in set(after) | set(expected) if after.get(key) != expected.get(key))
         raise MdEditError(f're-parsed front matter differs from the intended change in {changed}')
     return _join(lines, rest)
+
+
+def overlay_edit(text: str, updates: Dict[str, Any], body: Optional[str], date: str,
+                 note: str = 'Edited in the metadata editor') -> Tuple[str, List[str], bool]:
+    """Apply an editor save as minimal verified edits plus a patch bump.
+
+    Used by ant-serve's ``PUT /databases/{id}/source`` (GitLab #34): the
+    editor used to write the whole front matter through a YAML round trip
+    (``metadata.write_md_file``), which dropped comments, re-quoted and
+    refolded strings and added no version bump or changelog entry.
+
+    Args:
+        text: The current ``.md`` file.
+        updates: Top-level keys the editor may change, with their new values.
+            A key whose parsed value is unchanged is left alone.
+        body: The new Markdown body, or None to keep it. Compared with the
+            current body after stripping, the way ``parse_md_file`` reads it.
+        date: ISO date of the changelog entry.
+        note: First words of the changelog line.
+
+    Returns:
+        ``(new text, changed keys, body changed)``. The text is ``text``
+        itself when nothing changed. A file with a ``version`` gets a patch
+        bump and a changelog entry naming the changed keys.
+
+    Raises:
+        MdEditError: the edit cannot be applied or verified; nothing should
+            be written.
+    """
+    lines, rest = _split(text)
+    current = yaml.safe_load('\n'.join(lines)) or {}
+    changed = [key for key, value in updates.items() if key not in current or current[key] != value]
+    body_changed = body is not None and body.strip() != rest.strip()
+    if not changed and not body_changed:
+        return text, [], False
+    operations: List[Dict[str, Any]] = [set_top(key, updates[key]) for key in changed]
+    if 'version' in current:
+        what = ', '.join(changed + (['description text'] if body_changed else []))
+        operations.append(bump_version([f'{note}: {what}'], date))
+    new_text = apply_edits(text, operations) if operations else text
+    if body_changed:
+        new_lines, _old_rest = _split(new_text)
+        clean_body = body.strip('\n')
+        new_text = _join(new_lines, '\n' + clean_body + ('\n' if clean_body else ''))
+    return new_text, changed, body_changed

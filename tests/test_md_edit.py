@@ -191,3 +191,30 @@ def test_set_path_keeps_a_comment_before_the_next_key():
     assert _front(new)['api']['obs_rename'] == {'Braak': 'ant_braak', 'b': 'ant_b'}
     deleted = md_edit.apply_edits(text, [md_edit.delete_path(['api'])])
     assert '# bumped by hand, see changelog' in deleted
+
+
+EDITOR_TEXT = ("---\n# curated by hand, keep\nid: ABC\ntitle: 'Old title'\nversion: 1.2.3\n"
+               "description: >-\n  A folded\n  description\ntop_genes:\n- APOE\n"
+               "changelog:\n- version: 1.2.3\n  date: '2026-01-01'\n  changes:\n  - first\n---\n\nBody text.\n")
+
+
+def test_overlay_edit_changes_only_edited_keys_and_bumps_the_version():
+    # GitLab #34: the admin editor's save used a YAML round trip.
+    new, changed, body_changed = md_edit.overlay_edit(
+        EDITOR_TEXT, {'title': 'New title', 'top_genes': ['APOE']}, 'Body text.', '2026-11-22')
+    assert changed == ['title'] and body_changed is False
+    front = _front(new)
+    assert front['title'] == 'New title' and front['version'] == '1.2.4'
+    assert front['changelog'][-1] == {'version': '1.2.4', 'date': '2026-11-22',
+                                      'changes': ['Edited in the metadata editor: title']}
+    assert '# curated by hand, keep' in new and 'description: >-\n  A folded' in new
+    assert new.endswith('\n\nBody text.\n')
+
+
+def test_overlay_edit_body_and_no_op():
+    same, changed, body_changed = md_edit.overlay_edit(EDITOR_TEXT, {'title': 'Old title'}, 'Body text.',
+                                                       '2026-11-22')
+    assert same == EDITOR_TEXT and changed == [] and not body_changed
+    new, changed, body_changed = md_edit.overlay_edit(EDITOR_TEXT, {}, 'New body.', '2026-11-22')
+    assert body_changed and new.endswith('---\n\nNew body.\n') and _front(new)['version'] == '1.2.4'
+    assert 'description text' in _front(new)['changelog'][-1]['changes'][0]
