@@ -4147,6 +4147,30 @@ def list_donor_groups(
     return {'n_groups': len(rows), 'groups': rows, 'n_ungrouped': n_ungrouped}
 
 
+_MD_PARSE_CACHE: Dict[Tuple[str, int, int], Tuple[Dict[str, Any], str]] = {}   # insertion order = LRU order
+_MD_PARSE_LOCK = Lock()
+_MD_PARSE_MAX = 4096
+
+
+def _parse_md_cached(path: Path) -> Tuple[Dict[str, Any], str]:
+    """parse_md_file, cached by (path, mtime_ns, size): /groups/{id} reads every dataset .md per request
+    (GitLab #50). The cached front matter is copied for the caller."""
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    with _MD_PARSE_LOCK:
+        hit = _MD_PARSE_CACHE.pop(key, None)
+        if hit is not None:
+            _MD_PARSE_CACHE[key] = hit
+    if hit is None:
+        hit = parse_md_file(path)
+        with _MD_PARSE_LOCK:
+            _MD_PARSE_CACHE[key] = hit
+            while len(_MD_PARSE_CACHE) > _MD_PARSE_MAX:
+                del _MD_PARSE_CACHE[next(iter(_MD_PARSE_CACHE))]
+    meta, body = hit
+    return dict(meta or {}), body
+
+
 @app.get("/groups/{group_id}", tags=["databases"])
 def get_group_info(request: Request, group_id: str):
     """
@@ -4186,7 +4210,7 @@ def get_group_info(request: Request, group_id: str):
     for db_id, md_path in registry._db_md_bases.items():
         if db_id in hidden:
             continue
-        file_meta, _body = parse_md_file(md_path)
+        file_meta, _body = _parse_md_cached(md_path)
         gid: Optional[str] = file_meta.get('group_id')
         # Resolve the collection-root index.md for this dataset.
         try:
@@ -4199,7 +4223,7 @@ def get_group_info(request: Request, group_id: str):
         )
         root_index = root_index if (root_index and root_index.exists()) else None
         if not gid and root_index is not None:
-            cand_meta, _ = parse_md_file(root_index)
+            cand_meta, _ = _parse_md_cached(root_index)
             gid = cand_meta.get('group_id')
         if gid != group_id:
             continue
@@ -4237,7 +4261,7 @@ def get_group_info(request: Request, group_id: str):
     collection_meta: Dict = {}
     collection_body: str = ''
     if index_path is not None:
-        collection_meta, collection_body = parse_md_file(index_path)
+        collection_meta, collection_body = _parse_md_cached(index_path)
 
     collection_fields: Dict[str, Any] = {
         'collection_kind': collection.kind if collection is not None else 'datasets',
