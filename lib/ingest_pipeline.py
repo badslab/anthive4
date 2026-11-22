@@ -388,12 +388,18 @@ def parse_sidecar_text(text: str) -> Dict[str, str]:
     return pairs
 
 
-def deposit_author(deposit: Optional[Dict[str, Any]]) -> Optional[str]:
-    """``Name <email>`` of an API deposit's depositor (validated like a sidecar depositor), else None."""
+def deposit_identity(deposit: Optional[Dict[str, Any]]) -> Optional[str]:
+    """``Name (login)`` of an API deposit's depositor, or the login alone, for the store ``.mus``, the ``.md``
+    and the commit message. Never the e-mail (GitLab #55): it stays in ``deposits.sqlite``. A login that is
+    an e-mail address keeps only its part before the ``@``."""
     if not deposit:
         return None
-    return md_fill.depositor_of({'depositor': deposit.get('name') or deposit.get('user') or '',
-                                 'depositor_email': deposit.get('email') or ''})
+    login = str(deposit.get('user') or '').split('@')[0]
+    login = re.sub(r'[^\w.-]', '', login)[:80]
+    name = md_fill.depositor_name({'depositor': deposit.get('name') or ''})
+    if name and '@' not in name:
+        return f'{name} ({login})' if login and login != name else name
+    return login or None
 
 
 def head_etag(s3: Any, bucket: str, key: str) -> Optional[str]:
@@ -1139,9 +1145,8 @@ class Pipeline:
         deposit = item.deposit or None
         if deposit:
             # identity from the API deposit (the login), never from the sidecar
-            depositor = deposit_author(deposit)
-            ingest = md_fill.ingest_block(cfg.route, item.h5ad.key, item.h5ad.etag,
-                                          depositor or str(deposit.get('user') or ''), today)
+            depositor = deposit_identity(deposit)
+            ingest = md_fill.ingest_block(cfg.route, item.h5ad.key, item.h5ad.etag, depositor, today)
             ingest['deposit'] = {'id': deposit.get('id'), 'user': deposit.get('user')}
             stated = ' '.join(str(sidecar.get(key) or '') for key in md_fill.DEPOSITOR_KEYS).strip()
             notes = [f'Deposited through the API by {deposit.get("user")} (deposit {deposit.get("id")}).']
@@ -1149,7 +1154,7 @@ class Pipeline:
                 cleaned = ''.join(char for char in stated if char.isprintable())[:120]
                 notes.append(f'The sidecar names the depositor {cleaned!r}; the API login was recorded instead.')
         else:
-            depositor = md_fill.depositor_of(sidecar)
+            depositor = md_fill.depositor_name(sidecar)          # the name only, never the e-mail (#55)
             ingest = md_fill.ingest_block(cfg.route, item.h5ad.key, item.h5ad.etag, depositor, today)
             notes = [note for note in [md_fill.depositor_note(sidecar)] if note]
         deposit_update_of = str((deposit or {}).get('update_of') or '').strip()
@@ -1205,11 +1210,9 @@ class Pipeline:
             kept = [line for line in sidecar_text.splitlines()
                     if line.partition('=')[0].strip() not in dropped]     # stamps of the incoming copy
             if deposit:                                                    # the login, not what the sidecar says
-                author = deposit_author(deposit)
-                login = re.sub(r'[^\w.@ -]', '', str(deposit.get('user') or ''))[:80]
-                kept.append(f'depositor={author.split(" <")[0] if author else login}')
-                if author:
-                    kept.append(f'depositor_email={deposit.get("email")}')
+                identity = deposit_identity(deposit)                       # no e-mail in the store (#55)
+                if identity:
+                    kept.append(f'depositor={identity}')
             staged_mus.write_text('\n'.join(kept) + '\n')
             sidecar_text = staged_mus.read_text()
             curation_notes: List[Tuple[str, str]] = []
@@ -2249,16 +2252,20 @@ class Pipeline:
         name, _, email = self.config.git_identity.partition('<')
         committer = ['-c', f'user.name={name.strip()}', '-c', f'user.email={email.rstrip(">").strip()}']
         sidecar_path = store_dir / f'{item.basename}{MUS_SUFFIX}'
+        # The watcher is the author; the depositor is named in the message without an e-mail address, which
+        # would travel to every remote of the store (GitLab #55).
         if item.deposit:
-            depositor = deposit_author(item.deposit)
+            depositor = deposit_identity(item.deposit)
         else:
-            depositor = md_fill.depositor_of(parse_sidecar_text(sidecar_path.read_text())) if sidecar_path.exists() else None
+            depositor = md_fill.depositor_name(parse_sidecar_text(sidecar_path.read_text())) \
+                if sidecar_path.exists() else None
         message = (f'ingest-watch: {item.display} {outcome.version} ({outcome.kind})\n\n'
-                   f'Deposit {item.h5ad.key} (ETag {item.h5ad.etag}), sha256 {outcome.sha256}.\n')
+                   f'Deposit {item.h5ad.key} (ETag {item.h5ad.etag}), sha256 {outcome.sha256}.\n'
+                   + (f'Depositor: {depositor}\n' if depositor else ''))
         code, tail = self.runner.run('git add', ['git', '-C', store, 'add', '--', *rel])
         if code == 0:
             cmd = ['git', '-C', store, *committer, 'commit', '--only', '-m', message,
-                   '--author', depositor or self.config.git_identity, '--', *rel]
+                   '--author', self.config.git_identity, '--', *rel]
             code, tail = self.runner.run('git commit', cmd)
         if code != 0:
             outcome.warnings.append(f'git commit failed: {tail}')

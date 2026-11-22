@@ -65,6 +65,12 @@ not yet merged into the h5ad) now stops as `needs_decision` with the column name
 them; merge first with `ant ingest-watch merge-pending --now --db-id <db_id>`. `ant-convert` checks
 `__pending_cols` again under the writer lock right before it replaces the served file.
 
+**No depositor e-mail in the store (GitLab #55).** A dataset published from a deposit records the depositor
+as `Name (login)` (API deposit) or the sidecar's name (mus route) in the `.md` `ingest.depositor` and the
+store `.mus`, without an e-mail address; the store commit is authored by the watcher and names the
+depositor in its message. The e-mail stays only in `deposits.sqlite`. Existing `.md` and `.mus` files keep
+what they hold.
+
 BREAKING (kept in a minor release as a security fix, like the access changes of 2.45.0): **User SQL: one path, an allowlist (GitLab #2, #3, #4, #5, #47, #83).** Tightens what
 `POST /databases/{db_id}/query/sql` accepts; the request and response shapes are unchanged except
 for a new `truncated` field. Before, an anonymous caller could read any file under the data folder and

@@ -393,13 +393,21 @@ def depositor_of(sidecar: Dict[str, Any]) -> Optional[str]:
     return f'{name} <{email}>'
 
 
+def depositor_name(sidecar: Dict[str, Any]) -> Optional[str]:
+    """The sidecar's ``depositor`` name for the ``.md`` and the commit message, never the e-mail (GitLab #55);
+    None when absent or not a plain name."""
+    name = str(sidecar.get('depositor') or '').strip()
+    return name if name and _NAME_RE.fullmatch(name) else None
+
+
 def depositor_note(sidecar: Dict[str, Any]) -> Optional[str]:
-    """Changelog line for a depositor that is stated but not usable as a git author."""
-    raw = ' '.join(str(sidecar.get(key) or '') for key in DEPOSITOR_KEYS).strip()
-    if not raw or depositor_of(sidecar):
+    """Changelog line for a depositor name that is stated but not a plain name (so not recorded). The e-mail is
+    never quoted (GitLab #55)."""
+    raw = str(sidecar.get('depositor') or '').strip()
+    if not raw or depositor_name(sidecar):
         return None
     cleaned = ''.join(char for char in raw if char.isprintable())[:120]
-    return f'Depositor as stated in the sidecar (not used as the git author): {cleaned!r}.'
+    return f'Depositor as stated in the sidecar (not a plain name, not recorded): {cleaned!r}.'
 
 
 # ── sidecar merge for updates ────────────────────────────────────────────────

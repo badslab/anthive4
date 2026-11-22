@@ -680,8 +680,12 @@ def test_nit_ids_compare_case_insensitively():
 ])
 def test_nit_depositor_validation(sidecar, author):
     assert md_fill.depositor_of(sidecar) == author
-    if sidecar.get('depositor') and author is None:
-        assert 'not used as the git author' in md_fill.depositor_note(sidecar)
+    name = md_fill.depositor_name(sidecar)
+    assert name is None or '@' not in name                     # never the e-mail (GitLab #55)
+    if sidecar.get('depositor') and name is None:
+        assert 'not a plain name' in md_fill.depositor_note(sidecar)
+    else:
+        assert md_fill.depositor_note(sidecar) is None
 
 
 # ── the real ant-ingest-check report schema ─────────────────────────────────

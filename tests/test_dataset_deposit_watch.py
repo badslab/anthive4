@@ -98,13 +98,16 @@ def test_a_completed_deposit_is_published_with_the_login_as_depositor(tmp_path, 
     assert status['watch']['incoming_deleted'] is True
     md = yaml.safe_load((env.store / GROUP / 'micro.md').read_text().split('---\n')[1])
     assert md['ingest']['deposit'] == {'id': deposit_id, 'user': 'alice'}
-    assert md['ingest']['depositor'] == 'Alice Smith <alice@example.org>'
+    assert md['ingest']['depositor'] == 'Alice Smith (alice)'           # no e-mail in the store (GitLab #55)
     assert any('the API login was recorded instead' in change for change in md['changelog'][-1]['changes'])
     sidecar = (env.store / GROUP / 'micro.h5ad.mus').read_text()
-    assert 'depositor=Alice Smith' in sidecar and 'depositor_email=alice@example.org' in sidecar
+    assert 'depositor=Alice Smith (alice)' in sidecar and 'depositor_email' not in sidecar
     assert 'Mallory' not in sidecar and 'evil' not in sidecar
+    assert 'alice@example.org' not in (env.store / GROUP / 'micro.md').read_text()
     commit = next(cmd for cmd in env.runner.commands if 'commit' in cmd and '--author' in cmd)
-    assert commit[commit.index('--author') + 1] == 'Alice Smith <alice@example.org>'
+    assert commit[commit.index('--author') + 1] == env.pipeline.config.git_identity
+    message = commit[commit.index('-m') + 1]
+    assert 'Depositor: Alice Smith (alice)' in message and '@example.org' not in message
     record = service.store.get(deposit_id)
     assert record['watch_state'] == 'live' and record['db_id'] == 'WT6/MIC'
     assert dd.report_copy_path(env.state, deposit_id).is_file()
@@ -213,7 +216,7 @@ def test_mus_route_deposits_are_unchanged(tmp_path):
     keys = env.deposit(sidecar_extra={'depositor': 'Ann Lab', 'depositor_email': 'ann@lab.example'})
     assert env.poll_twice() == {'live': 1}
     md = yaml.safe_load((env.store / GROUP / 'micro.md').read_text().split('---\n')[1])
-    assert md['ingest']['depositor'] == 'Ann Lab <ann@lab.example>' and 'deposit' not in md['ingest']
+    assert md['ingest']['depositor'] == 'Ann Lab' and 'deposit' not in md['ingest']     # no e-mail (#55)
     assert not service.store.deposits()
     assert keys
 
