@@ -1,4 +1,4 @@
-.PHONY: help test test-ci test-jupyter test-live-site vendor-pyvark build-reports build-webapp build-jupyter clean-webapp serve serve-nginx serve-api serve-browse serve-mcp serve-all serve-debug serve-prod serve-stop dev-jupyter refresh-viewer symlink sync-push sync-pull sync-plan sync-pull-evict sync-evict sync-pull-duckdb sync-pull-de sync-pull-all sync-status build-stale sync-update serve-status serve-restart h5adstore-push push-all ingest ingest-dry ingest-watch ingest-watch-once ingest-watch-status manifest cache-warm docker-build docker-run docker-smoketest docker-clean lock images sif push-images ship stack-check
+.PHONY: help lint test test-ci test-jupyter test-live-site vendor-pyvark build-reports build-webapp build-jupyter clean-webapp serve serve-nginx serve-api serve-browse serve-mcp serve-all serve-debug serve-prod serve-stop dev-jupyter refresh-viewer symlink sync-push sync-pull sync-plan sync-pull-evict sync-evict sync-pull-duckdb sync-pull-de sync-pull-all sync-status build-stale sync-update serve-status serve-restart h5adstore-push push-all ingest ingest-dry ingest-watch ingest-watch-once ingest-watch-status manifest cache-warm docker-build docker-run docker-smoketest docker-clean lock images sif push-images ship stack-check
 
 help:
 	@echo "Anthive4 Development Commands"
@@ -82,6 +82,12 @@ TEST_DEPS = --with pytest --with 'duckdb>=1.3,<1.6' --with pyyaml --with 'numpy>
 
 test:
 	uv run $(TEST_DEPS) env PYTHONPATH=lib python -m pytest tests/ -v
+
+## lint - Ruff with bug-catching rules only (pyproject.toml [tool.ruff], GitLab #109)
+# in:  lib/, bin/*/ant-*, web/, tests/   out: findings on stdout, exit 1 on any
+RUFF_VERSION ?= 0.17.6
+lint:
+	uvx ruff@$(RUFF_VERSION) check --no-cache .
 
 ## test-ci - The test suite on the image's software stack (what CI runs)
 # in:  tests/, docker/requirements-app.lock (the image's pins), Python

@@ -1252,7 +1252,7 @@ def replicated_modules(table: pd.DataFrame, out_root: Path, cohort_table: Path,
             bound = np.where(sign_of > 0, per_cohort['bound_low'], -per_cohort['bound_high'])
             bound = np.where(sign_of.notna(), bound, np.nan)       # no replicated direction: no gate
             signed = per_cohort.assign(_signed=bound).groupby('module_key')['_signed'].apply(
-                lambda values: int((values >= gate).sum()))
+                lambda values, gate=gate: int((values >= gate).sum()))
             frame['n_cohorts_ge_gate'] = signed.reindex(frame.index).fillna(0).astype(int)
             frame['effect_gate_passed'] = frame['n_cohorts_ge_gate'] >= replication.DEFAULT_U
             frame['replicated'] = frame['r_value'] < replication.R_THRESHOLD

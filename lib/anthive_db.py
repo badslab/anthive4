@@ -599,7 +599,7 @@ def portable_layer_views(conn: duckdb.DuckDBPyConnection, db_location: Any,
             if local is None:
                 missing = True
                 return match.group(0)
-            sidecars.append(local)
+            sidecars.append(local)   # noqa: B023 - called by re.sub within this iteration
             return "read_parquet('" + local.replace("'", "''") + "'"
 
         body = _VIEW_PARQUET_PATH_RE.sub(_rewrite, body)

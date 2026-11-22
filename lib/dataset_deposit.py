@@ -1401,7 +1401,7 @@ class DepositService:
                 fresh = self.store.get(record['id']) or record
                 ingest_watch.notify_depositor({'notify': self.settings.notify}, fresh,
                                               {'state': 'expired', 'error': message, 'held_reasons': '[]'}, None,
-                                              lambda line: self.store.event(record['id'], 'site', 'notify', line))
+                                              lambda line, record=record: self.store.event(record['id'], 'site', 'notify', line))
             except Exception:  # noqa: BLE001 - the e-mail is best effort
                 pass
             ended.append(record['id'])
@@ -2415,7 +2415,7 @@ class DepositService:
                 continue
             outcomes: Dict[str, str] = {}
             delete_consumed(self.s3, self.bucket, self.settings.prefix, {row['key']: head['etag']},
-                            record=lambda key, etag, result: outcomes.__setitem__(key, result))
+                            record=lambda key, etag, result, outcomes=outcomes: outcomes.__setitem__(key, result))
             if outcomes.get(row['key']) == 'deleted':
                 deleted.append(row['key'])
                 self.store.update_file(record['id'], row['name'], state='deleted')

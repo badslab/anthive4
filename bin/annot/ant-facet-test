@@ -535,7 +535,7 @@ def build_donor_table(cells: pd.DataFrame, design_columns: Optional[Dict[str, An
                 ('app_nlgf', 'ant_app_nlgf', normalize_app_nlgf),
                 ('disease', 'ant_disease', normalize_disease)):
             if column in frame:
-                raw = frame[column].map(lambda v: normaliser(v))
+                raw = frame[column].map(normaliser)
                 value, conflict = _single_value(raw)
                 record[facet_name] = value
                 if conflict:

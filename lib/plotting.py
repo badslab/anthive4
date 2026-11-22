@@ -12,7 +12,7 @@ Legacy functions (plot_umap, plot_gene, plot_cat, plot_num) remain unchanged.
 import functools
 import io
 import threading
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import matplotlib

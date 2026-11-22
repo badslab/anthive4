@@ -1655,7 +1655,6 @@ class DatabaseRegistry:
             'version': file_metadata.get('version'),
             'sha256': file_metadata.get('sha256'),
             'date': file_metadata.get('date'),
-            'year': file_metadata.get('year'),
             'default_layer': file_metadata.get('default_layer'),
             'has_lognorm':   file_metadata.get('has_lognorm', True),
             'is_secondary':  file_metadata.get('is_secondary', False) is True or qc_companion_lib.is_qc(file_metadata),

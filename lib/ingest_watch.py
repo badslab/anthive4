@@ -826,7 +826,7 @@ class Watcher:
                     outcome.detail, roots)))
                 if outcome.state == 'live' and outcome.consumed and self.settings.get('delete_incoming_after_ingest'):
                     delete_consumed(self.s3, self.bucket, self.settings['prefix'], outcome.consumed,
-                                    lambda key, etag, result: self.db.record_deletion(f'deposit:{record["id"]}', key,
+                                    lambda key, etag, result, record=record: self.db.record_deletion(f'deposit:{record["id"]}', key,
                                                                                        etag, result),
                                     if_match=self.check_if_match())
                 if outcome.state in dataset_deposit.NOTIFY_DEPOSITOR_ON:

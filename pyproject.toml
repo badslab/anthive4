@@ -6,3 +6,19 @@ markers = [
     "slow: runs a real tool through uv (first run builds its environment)",
     "live: talks to a deployed site (tests/live, make test-live-site)",
 ]
+
+# Ruff with bug-catching rules only (GitLab #109): undefined names, syntax errors, mutable defaults, loop
+# closures, bare excepts, repeated dict keys, pylint errors. No formatting or style rules.
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-include = ["bin/*/ant-*", "web/ant-browse"]
+extend-exclude = ["data", "frontend", "envs", ".claude", "report", "src", "bin/ops/ant-cron-run", "bin/ops/ant-listusers"]
+
+[tool.ruff.lint]
+select = ["F", "E9", "B006", "B023", "E722", "F601", "PLE"]
+# unused imports and variables and placeholder-less f-strings are style, not bugs
+ignore = ["F401", "F541", "F841"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["F811"]

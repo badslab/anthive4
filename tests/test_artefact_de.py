@@ -62,7 +62,7 @@ def _md(tmp_path):
 
 # ── the DE checks ─────────────────────────────────────────────────────────────
 
-def _check(tmp_path, table: bytes, name='t.tsv', genes=set(GENES), **meta):
+def _check(tmp_path, table: bytes, name='t.tsv', genes=frozenset(GENES), **meta):
     path = tmp_path / name
     path.write_bytes(table)
     sidecar = {'de_format': 'deseq2', 'de_term': 'treatment', 'de_contrast': 'Treated_vs_Control',

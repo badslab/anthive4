@@ -880,7 +880,7 @@ def test_genes_page_rank_text_not_raw_mean(client):  # pyright: ignore
 # id.split('/')[0] fallback.
 _DATABASES = [
     {
-        "id": "GroupA/ds1", "group_id": "GroupA", "file_id": "ds1", "version": "0.1.4", "updated": "2026-10-05",
+        "id": "GroupA/ds1", "group_id": "GroupA", "file_id": "ds1", "version": "0.1.4",
         "title": "Dataset One", "n_cells": 1500, "n_genes": 20000,
         "collection": {"group": "Group A Study", "experiment": "Pharmacogenomics",
                        "description": "# Group A Study\n\nA cohort of microglia datasets."},

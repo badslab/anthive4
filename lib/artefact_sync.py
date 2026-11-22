@@ -259,7 +259,7 @@ def apply(actions: Sequence[Action], store_root: Path, s3: Any, bucket: str, *, 
         try:
             body = s3.get_object(Bucket=bucket, Key=action.key)['Body']
             with open(partial, 'wb') as handle:
-                for chunk in iter(lambda: body.read(CHUNK), b''):
+                for chunk in iter(lambda body=body: body.read(CHUNK), b''):
                     digest.update(chunk)
                     handle.write(chunk)
         except Exception as exc:  # noqa: BLE001
