@@ -56,7 +56,7 @@ _LIB_DIR = _SCRIPT_DIR.parent.parent / 'lib'
 sys.path.insert(0, str(_LIB_DIR))
 
 from chat_config import load_chat_config        # noqa: E402
-from config import get_config                   # noqa: E402
+from config import get_config, get_tmp_dir      # noqa: E402
 from h5adstore import find_h5ad                  # noqa: E402
 from metadata import parse_md_file               # noqa: E402
 from mus import parse_mus_file, read_cascade     # noqa: E402
@@ -345,7 +345,7 @@ def main() -> int:
     # Persist to tmp/curation/<db_id>.yaml. The slash in db_id is fine on
     # POSIX, but we replace it with __ to keep a flat file structure under
     # tmp/curation/ — easy to scan / wipe.
-    out_dir = _SCRIPT_DIR.parent.parent / 'tmp' / 'curation'
+    out_dir = get_tmp_dir() / 'curation'      # configured tmp_dir, not the read-only repo tree (GitLab #40)
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_id = entry.db_id.replace('/', '__')
     out_path = out_dir / f"{safe_id}.yaml"
@@ -360,7 +360,7 @@ def main() -> int:
     with out_path.open('w', encoding='utf-8') as f:
         yaml.dump(record, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
-    print(f"  ✓ wrote {out_path.relative_to(_SCRIPT_DIR.parent.parent)} "
+    print(f"  ✓ wrote {out_path} "
           f"({len(proposals)} proposal(s))")
 
     if args.print_proposals or len(proposals) == 0:

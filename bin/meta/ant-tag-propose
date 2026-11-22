@@ -53,9 +53,11 @@ from h5adstore import find_h5ad, iter_h5adstore   # type: ignore
 from metadata import parse_md_file, write_md_file  # type: ignore
 from mus import resolve_annotation                 # type: ignore
 from obscol_tags import known_tags, validate_obs_tags   # type: ignore
+from config import get_tmp_dir                     # type: ignore
 
-
-PROPOSALS_DIR = script_dir.parent.parent / 'tmp' / 'tag-proposals'
+# Under the configured tmp_dir (env ANTHIVE_TMP_DIR > anthive.yaml > <repo>/tmp), never a path fixed under
+# the repo: the image tree is read-only (GitLab #40).
+PROPOSALS_DIR = get_tmp_dir(create=False) / 'tag-proposals'
 
 # ------------------------- heuristics --------------------------------
 
