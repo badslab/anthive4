@@ -46,6 +46,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+import value_match
 from facet_aliases import is_deprecated_facet_column
 from obs_derive_forms import (FORM_JOIN, FORM_TEMPLATE, RULE_CROSSWALK, RULE_FALLBACK, RULE_TEMPLATE,
                               RULE_NULL, RULE_UNMATCHED, Crosswalk, crosswalk_for, derive_form, translate_value)
@@ -91,17 +92,13 @@ def _value_key(value: Any) -> str:
 
 
 def _same_value(observed: Any, configured: Any) -> bool:
-    """Mirror the view SQL's ``col = '<key>'`` comparison.
-
-    VARCHAR columns compare as strings. A numerical source compares
-    numerically (DuckDB casts the string literal), so ``0.0`` matches ``0``.
+    """The view's comparison of a stored value with a configured key
+    (``value_match.value_matches``): exact text for a text column (a str
+    value), numbers for a numerical one. It used to fall back to a float
+    comparison for every column, so ``'3.0'`` in a text column looked
+    mapped by the key ``3`` while the view served it unchanged (GitLab #20).
     """
-    if _value_key(observed) == _value_key(configured):
-        return True
-    try:
-        return float(observed) == float(configured)
-    except (TypeError, ValueError):
-        return False
+    return value_match.value_matches(observed, configured)
 
 
 def _json_value(value: Any) -> Any:
@@ -208,9 +205,9 @@ def project_dataset(
         rows: List[Dict[str, Any]] = []
         for value in value_hidden.get(author_col) or []:
             rows.append({'from': _json_value(value), 'to': None, 'rule': RULE_HIDDEN})
-        hidden_keys = {_value_key(r['from']) for r in rows}
+        hidden_keys = {value_match.text_key(r['from']) for r in rows}
         for old_value, new_value in (value_rename.get(author_col) or {}).items():
-            if _value_key(old_value) in hidden_keys:
+            if value_match.text_key(old_value) in hidden_keys:
                 continue  # hide wins over rename in the view's CASE
             rows.append({
                 'from': _json_value(old_value),
@@ -325,12 +322,16 @@ def translate(entry: Mapping[str, Any], value: Any,
             return entry.get('default'), RULE_DEFAULT
         return None, RULE_PASSTHROUGH
     if kind == RENAMED:
+        # Rows are the obs_value_hidden keys first, then the renames in .md
+        # order: the view's CASE, where the first match wins. A numerical
+        # column skips a rename to text, as the view does.
+        numeric = not value_match.is_text_value(value)
         for row in rows:
-            if row['rule'] == RULE_HIDDEN and row['to'] is None and _same_value(value, row['from']):
+            if not value_match.usable_rename(row['to'], numeric) or not _same_value(value, row['from']):
+                continue
+            if row['to'] is None:
                 return None, RULE_HIDDEN
-        for row in rows:
-            if row['rule'] == RULE_MAPPED and _same_value(value, row['from']):
-                return row['to'], RULE_MAPPED
+            return row['to'], RULE_MAPPED
         return _json_value(value), RULE_PASSTHROUGH
     if kind == DERIVED:
         for row in rows:

@@ -41,6 +41,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from obs_derive_forms import (FORM_JOIN, FORM_TEMPLATE, DeriveFormError, crosswalk_for, derive_form,
                               needs_group_id, normalize_value, validate_spec)
 from obscol_tags import facet_registry
+import value_match
 import disease_rule
 from replicates import ReplicateError, declared_replicate
 
@@ -74,6 +75,7 @@ RULES: Dict[str, str] = {
     'template_group_id': 'template uses {group_id} but the dataset has no group id',
     'join_unmatched': 'source value not in the crosswalk and no fallback_template',
     'numeric_from_text': 'numerical facet published from a text column',
+    'numeric_value_key': 'value rename, hide or derive map key on a numerical column is not a number (the view ignores it)',
     'reanalysis_target_missing': 'reanalysis_of names a dataset that does not exist',
     'reanalysis_not_secondary': 'reanalysis_of is set but is_secondary is not true',
     'donor_group_format': 'donor_group is not a lower-case slug',
@@ -363,6 +365,8 @@ def lint_api_data(api: Mapping[str, Any], columns: Mapping[str, str],
     hidden_values = api.get('obs_value_hidden') or {}
     value_rename = api.get('obs_value_rename') or {}
 
+    findings.extend(_lint_numeric_value_keys(api, columns))
+
     for source, target in (api.get('obs_rename') or {}).items():
         if _facet_of(target) is None:
             continue
@@ -375,14 +379,14 @@ def lint_api_data(api: Mapping[str, Any], columns: Mapping[str, str],
         if entry is None or entry['kind'] != 'numerical':
             continue
         values = distinct_values(source) or []
-        renamed = {str(k): v for k, v in (value_rename.get(source) or {}).items()}
-        hidden = {str(v) for v in (hidden_values.get(source) or [])}
         published = []
         for value, n_cells in values:
-            key = _value_key(value)
-            if key in hidden:
+            # the view's own rule (value_match): text exactly, numbers numerically
+            new_value, rule = value_match.apply_value_ops(value, hidden_values.get(source) or [],
+                                                          value_rename.get(source) or {})
+            if rule == 'hidden':
                 continue
-            published.append((renamed.get(key, value), n_cells))
+            published.append((new_value, n_cells))
         _check_numeric_values(findings, target, entry, published, f'source {source}', max_listed)
         if _facet_of(target) == 'age':
             _check_age(findings, target, f'source {source}', columns[source] == 'categorical', published,
@@ -415,18 +419,13 @@ def lint_api_data(api: Mapping[str, Any], columns: Mapping[str, str],
             continue
         if spec.get('default') is not None:
             continue
-        # Mirror the view SQL: ``col = '<key>'`` compares text for a text
-        # column and numbers for a numerical one (DuckDB casts the literal).
-        text_keys = {str(k) for k in (spec.get('map') or {})}
-        numeric_keys = {n for n in (_as_number(k) for k in (spec.get('map') or {})) if n is not None}
+        # The view's own rule (value_match): text exactly, numbers numerically.
+        map_keys = list(spec.get('map') or {})
         missing = []
         for value, n_cells in distinct_values(source) or []:
             if value is None:
                 continue
-            if columns[source] == 'numerical':
-                if _as_number(value) in numeric_keys:
-                    continue
-            elif str(value) in text_keys:
+            if any(value_match.value_matches(value, key) for key in map_keys):
                 continue
             missing.append((value, n_cells))
         if missing:
@@ -436,6 +435,41 @@ def lint_api_data(api: Mapping[str, Any], columns: Mapping[str, str],
                                     f'obs_derive[{target}] maps {len(missing)} non-NULL value(s) of {source} '
                                     f'to NULL without a map entry or default: {listed}{more}. Add the '
                                     f'values to the map (null for an intended NULL)'))
+    return findings
+
+
+def _lint_numeric_value_keys(api: Mapping[str, Any], columns: Mapping[str, str]) -> List[Finding]:
+    """Value keys and rename targets a numerical column can never use (GitLab #19).
+
+    The view leaves them out (``value_match``); before, ``obs_value_hidden:
+    {age: ['NA']}`` made every query of ``obsnum`` fail. A key or target
+    that is not a number on an ``__obsnum`` column is a mistake in the .md.
+    """
+    findings: List[Finding] = []
+    for key_name in ('obs_value_hidden', 'obs_value_rename'):
+        for column, values in (api.get(key_name) or {}).items():
+            if columns.get(column) != 'numerical':
+                continue
+            keys = list(values or []) if key_name == 'obs_value_hidden' else list((values or {}).keys())
+            bad = [repr(key) for key in value_match.ignored_keys(keys)]
+            if key_name == 'obs_value_rename':
+                bad += [f'-> {target!r}' for target in (values or {}).values()
+                        if not value_match.usable_rename(target, True)]
+            if bad:
+                findings.append(Finding(WARNING, 'numeric_value_key',
+                                        f'{key_name}[{column}] on numerical column {column} uses values that '
+                                        f'are not numbers, which the view ignores: {", ".join(bad)}'))
+    for target, spec in (api.get('obs_derive') or {}).items():
+        if not isinstance(spec, Mapping) or derive_form(spec) in (FORM_TEMPLATE, FORM_JOIN):
+            continue
+        source = spec.get('source')
+        if columns.get(source) != 'numerical':
+            continue
+        bad = value_match.ignored_keys(list((spec.get('map') or {}).keys()))
+        if bad:
+            findings.append(Finding(WARNING, 'numeric_value_key',
+                                    f'obs_derive[{target}] map keys on numerical source {source} are not numbers, '
+                                    f'which the view ignores: {", ".join(repr(b) for b in bad)}'))
     return findings
 
 
@@ -463,12 +497,6 @@ def _lint_join_values(target: str, spec: Mapping[str, Any], source: str, distinc
                     f'obs_derive[{target}]: {len(missing)} value(s) of {source} ({n_cells} cells) are not '
                     f'aliases of cohort {clean["cohort"]} in {clean["join"]} and there is no '
                     f'fallback_template, so they get NULL: {listed}{more}')]
-
-
-def _value_key(value: Any) -> str:
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    return str(value)
 
 
 def _check_numeric_values(findings: List[Finding], target: str, entry: Mapping[str, Any],

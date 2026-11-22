@@ -390,9 +390,10 @@ def get_api_config(yaml_dict: Dict[str, Any]) -> Dict[str, Any]:
         value_rename, so a hidden value never enters the rename branch.
 
     The key of ``obs_value_*`` is always the INTERNAL col name (matches
-    ``obs_rename``'s key namespace). Value-level ops apply to categorical
-    cols only (obscat) — silently no-op on obsnum since numeric values
-    don't have vocabularies.
+    ``obs_rename``'s key namespace). Keys match by the column's type
+    (``lib/value_match.py``): exact text on obscat columns, numbers on
+    obsnum columns, where a key or a rename target that is not a number is
+    ignored by the view and reported by ``ant md-check --with-data``.
 
     Returns:
         Dict with keys 'obs_rename' (dict), 'obs_hidden' (list),

@@ -171,6 +171,11 @@ hidden_by, hidden_at, hidden_reason}`.
 - Embedding plots (`/plot/scatter`, `/plot/hexbin` with `subset=`) filter categorical columns with the
   same rules as `/cells`: `3` matches a stored `"3"`, and `a,b` on a categorical column is the list {a, b}
   instead of an error (GitLab #62).
+- Served obs views and `/facets` value maps use one value-match rule (`lib/value_match.py`): text columns
+  match a configured value exactly (`'3.0'` is not `3`), numerical columns match numbers. On a numerical
+  column a value hide or rename that is not a number is ignored; it used to make every query of `obsnum`
+  fail. `/facets` and `/databases/{db_id}/facets` no longer describe a mapping the view does not apply
+  (GitLab #19, #20, #91). Views change only when they are rebuilt.
 
 ## 2.48.0 (2026-10-27)
 

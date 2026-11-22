@@ -28,6 +28,10 @@ try:
 except ImportError:  # imported as lib.anthive_db
     from lib.obs_derive_forms import (FORM_JOIN, FORM_TEMPLATE, derive_form,  # type: ignore[no-redef]
                                       derive_sql as derive_form_sql)
+try:
+    import value_match
+except ImportError:  # imported as lib.anthive_db
+    from lib import value_match  # type: ignore[no-redef]
 
 
 # DuckDB identifiers we interpolate via f-strings have to be validated and
@@ -165,12 +169,14 @@ def build_obs_view_sql(
     sibling_cols = set(sibling_columns or [])
     has_sibling = bool(sibling_underscore_table)
 
+    def _is_numeric_alias(table_alias: str) -> bool:
+        """A column under this alias sits in __obsnum (own table of the
+        obsnum view, sibling of the obscat view)."""
+        return (table_alias == 'o') == (view_dtype == 'numerical')
+
     def _form_expr(spec: Dict[str, Any], table_alias: str) -> Tuple[Optional[str], Optional[str]]:
-        """Template / join derive SQL over ``<alias>.<source>``. The source
-        is numerical when it sits in __obsnum (own table of the obsnum
-        view, sibling of the obscat view)."""
-        numeric = (table_alias == 'o') == (view_dtype == 'numerical')
-        return derive_form_sql(spec, f"{table_alias}.{_q(spec['source'])}", numeric,
+        """Template / join derive SQL over ``<alias>.<source>``."""
+        return derive_form_sql(spec, f"{table_alias}.{_q(spec['source'])}", _is_numeric_alias(table_alias),
                                group_id, store_root)
 
     active_derive = {}
@@ -219,21 +225,35 @@ def build_obs_view_sql(
         ``obs_value_rename`` / ``obs_value_hidden``. Ordering inside the
         CASE: hidden values → NULL FIRST, then rename branches, else
         passthrough. That way a value that's both hidden and renamed stays
-        NULL (hide wins)."""
+        NULL (hide wins).
+
+        Keys match by the column's type (``value_match``): text exactly in
+        __obscat, numbers in __obsnum, where a key or a rename target that
+        is not a number is left out instead of failing every query of the
+        view (GitLab #19)."""
         col_sql = f'{table_alias}.{_q(col)}'
         vhide = list(value_hidden.get(col, []) or [])
         vren = dict(value_rename.get(col, {}) or {})
         if not vhide and not vren:
             return col_sql
+        numeric = _is_numeric_alias(table_alias)
         branches = []
-        if vhide:
-            in_list = ', '.join(_sql_str(v) for v in vhide)
-            branches.append(f'WHEN {col_sql} IN ({in_list}) THEN NULL')
+        hide_condition = value_match.sql_in_condition(col_sql, vhide, numeric)
+        if hide_condition is not None:
+            branches.append(f'WHEN {hide_condition} THEN NULL')
         for old_val, new_val in vren.items():
-            branches.append(
-                f'WHEN {col_sql} = {_sql_str(old_val)} '
-                f'THEN {"NULL" if new_val is None else _sql_str(new_val)}'
-            )
+            key_sql = value_match.sql_key(old_val, numeric)
+            if key_sql is None or not value_match.usable_rename(new_val, numeric):
+                continue
+            if new_val is None:
+                new_sql = 'NULL'
+            elif numeric:
+                new_sql = value_match.sql_number(value_match.numeric_key(new_val))
+            else:
+                new_sql = _sql_str(new_val)
+            branches.append(f'WHEN {col_sql} = {key_sql} THEN {new_sql}')
+        if not branches:
+            return col_sql
         return f'CASE {" ".join(branches)} ELSE {col_sql} END'
 
     def _projection_for(col: str) -> str:
@@ -262,8 +282,16 @@ def build_obs_view_sql(
                 return f'{float(val)}'
             return "'" + str(val).replace("'", "''") + "'"
 
-        branches = [f"WHEN {col_sql} = {_sql_str(old_val)} THEN {_lit(new_val)}"
-                    for old_val, new_val in mapping.items()]
+        # Keys match by the source column's type (value_match); a key a
+        # numerical source can never hold is left out (GitLab #19).
+        source_numeric = _is_numeric_alias(table_alias)
+        branches = []
+        for old_val, new_val in mapping.items():
+            key_sql = value_match.sql_key(old_val, source_numeric)
+            if key_sql is not None:
+                branches.append(f"WHEN {col_sql} = {key_sql} THEN {_lit(new_val)}")
+        if not branches:
+            return _lit(spec.get('default'))
         return f"CASE {' '.join(branches)} ELSE {_lit(spec.get('default'))} END"
 
     def _published_expr(target: str) -> Optional[Tuple[str, bool]]:
