@@ -690,13 +690,10 @@ class TestCodeReviewFindings:
         for pid in set(os.listdir('/proc')) - before:
             try:
                 cmdline = Path(f'/proc/{pid}/cmdline').read_bytes()
-            except OSError:
-                continue
-            try:
                 stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
             except OSError:
                 continue
-            # only this process's own workers: parallel test runs or a running server have theirs
+            # Only this process's workers: under pytest-xdist other test processes start workers too.
             if b'analytics_worker.py' in cmdline and stat[0] != 'Z' and int(stat[1]) == os.getpid():
                 leftovers.append(pid)
         # At most the one new spare worker, which is idle (sleeping on stdin), may remain.
@@ -765,8 +762,12 @@ class TestServerSurvives:
     def test_memory_outside_duckdbs_limit_is_capped(self, dataset, monkeypatch, sql):
         monkeypatch.setattr(analytics, 'WORKER_MEMORY_BUDGET', 1024 * 1024 * 1024)
         monkeypatch.setattr(analytics, 'QUERY_TIMEOUT', 60)
-        with pytest.raises((RuntimeError, TimeoutError)):
+        # Where the allocation fails depends on the load: in execution it is a RuntimeError, while DuckDB still
+        # parses the statement it is reported as a ValueError naming the memory error. Both mean the cap held.
+        with pytest.raises((RuntimeError, TimeoutError, ValueError)) as caught:
             _run(dataset, sql)
+        if caught.type is ValueError:
+            assert 'Out of Memory' in str(caught.value)
 
     @pytest.mark.security
     def test_uninterruptible_function_is_killed_on_time(self, dataset, monkeypatch):

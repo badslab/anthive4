@@ -40,7 +40,8 @@ is launched via `web/ant-browse` (NOT `ant browse`), supervised by
 
 ## Tests
 
-`make test` (= `PYTHONPATH=lib python -m pytest tests/`). The annotation-update
+`make test` (= `PYTHONPATH=lib python -m pytest tests/`, newest versions inside the caps) or
+`make test-ci` (the image's lock on Python 3.11, what GitLab CI runs; `doc/RELEASING.md`). The annotation-update
 suite needs duckdb/pandas/h5py:
 ```
 uv run --with pytest --with "duckdb>=1.3,<1.6" --with pandas --with numpy --with h5py \

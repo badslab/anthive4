@@ -1,4 +1,4 @@
-.PHONY: help test test-jupyter test-live-site vendor-pyvark build-reports build-webapp build-jupyter clean-webapp serve serve-nginx serve-api serve-browse serve-mcp serve-all serve-debug serve-prod serve-stop dev-jupyter refresh-viewer symlink sync-push sync-pull sync-plan sync-pull-evict sync-evict sync-pull-duckdb sync-pull-de sync-pull-all sync-status build-stale sync-update serve-status serve-restart h5adstore-push push-all ingest ingest-dry ingest-watch ingest-watch-once ingest-watch-status manifest cache-warm docker-build docker-run docker-smoketest docker-clean lock images sif push-images ship stack-check
+.PHONY: help test test-ci test-jupyter test-live-site vendor-pyvark build-reports build-webapp build-jupyter clean-webapp serve serve-nginx serve-api serve-browse serve-mcp serve-all serve-debug serve-prod serve-stop dev-jupyter refresh-viewer symlink sync-push sync-pull sync-plan sync-pull-evict sync-evict sync-pull-duckdb sync-pull-de sync-pull-all sync-status build-stale sync-update serve-status serve-restart h5adstore-push push-all ingest ingest-dry ingest-watch ingest-watch-once ingest-watch-status manifest cache-warm docker-build docker-run docker-smoketest docker-clean lock images sif push-images ship stack-check
 
 help:
 	@echo "Anthive4 Development Commands"
@@ -82,6 +82,22 @@ TEST_DEPS = --with pytest --with 'duckdb>=1.3,<1.6' --with pyyaml --with 'numpy>
 
 test:
 	uv run $(TEST_DEPS) env PYTHONPATH=lib python -m pytest tests/ -v
+
+## test-ci - The test suite on the image's software stack (what CI runs)
+# in:  tests/, docker/requirements-app.lock (the image's pins), Python
+#      $(TEST_CI_PYTHON) (the image's version; uv downloads it if missing)
+# out: nothing kept; pytest result on stdout. Installs exactly the lock plus
+#      the test-only tools below, so a test passes or fails against the same
+#      versions the containers run. Runs the files in parallel (pytest-xdist,
+#      TEST_CI_WORKERS, default auto). `make test` stays the quick dev run with
+#      the newest versions inside the caps.
+TEST_CI_PYTHON ?= 3.11
+TEST_CI_WORKERS ?= auto
+TEST_CI_TOOLS = --with 'pytest==9.2.0' --with 'pytest-xdist==3.8.0' --with 'nbformat==5.11.1'
+test-ci:
+	uv run --no-project --python $(TEST_CI_PYTHON) --with-requirements docker/requirements-app.lock \
+		$(TEST_CI_TOOLS) env PYTHONPATH=lib:tests python -m pytest -q -p no:cacheprovider \
+		-n $(TEST_CI_WORKERS) $(or $(TEST_CI_ARGS),tests/)
 
 ## test-jupyter - JupyterLite end to end in headless Chromium (slow)
 # in:  frontend/jupyter/ sources; a running ant-serve (JUPYTER_API, default

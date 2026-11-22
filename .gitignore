@@ -114,3 +114,4 @@ config/authelia/assets/logo.original.png
 .vark/
 tmp/curation/
 envs/facet-test-r/
+.uv-cache/

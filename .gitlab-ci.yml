@@ -1,0 +1,48 @@
+# CI for the KU Leuven GitLab (gitlab.kuleuven.be/bdslab/anthive/anthive4).
+#
+# One job: the test suite on the image's software stack (`make test-ci`:
+# Python 3.11 and exactly docker/requirements-app.lock, as in
+# docker/Dockerfile). No secrets, no images, no deploy; releases stay manual
+# (doc/RELEASING.md). Tests that need a running server, a browser, Docker or
+# Caddy skip themselves here.
+
+workflow:
+  rules:
+    # one pipeline per change: merge request pipelines when an MR is open,
+    # branch pipelines otherwise, and tags
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+stages:
+  - test
+
+test:
+  stage: test
+  # the base image of docker/Dockerfile (PYTHON_IMAGE)
+  image: python:3.11-slim-bookworm
+  variables:
+    # the uv of docker/Dockerfile (UV_IMAGE)
+    UV_VERSION: "0.9.7"
+    UV_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache"
+    # use the image's Python 3.11, never a downloaded one
+    UV_PYTHON_PREFERENCE: only-system
+    UV_PYTHON_DOWNLOADS: never
+    UV_LINK_MODE: copy
+    # CI runners are small; more workers than cores only adds contention
+    TEST_CI_WORKERS: "4"
+  cache:
+    key:
+      files:
+        - docker/requirements-app.lock
+    paths:
+      - .uv-cache/
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends make git >/dev/null
+    - pip install --quiet "uv==${UV_VERSION}"
+    - git config --global user.email ci@example.invalid && git config --global user.name CI
+  script:
+    - make test-ci TEST_CI_WORKERS="$TEST_CI_WORKERS"
+  timeout: 30 minutes

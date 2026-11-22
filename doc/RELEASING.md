@@ -75,6 +75,25 @@ Tick every box before step 1 of "Cutting a release".
 - [ ] When they changed: the gene stats and the module variability indices
       are rebuilt and pushed, and the literature index (below).
 
+## Tests: two stacks
+
+`make test-ci` is the suite the release relies on. It installs exactly
+`docker/requirements-app.lock` on Python 3.11 (the image's base) with
+`uv run --no-project --with-requirements`, adds only pytest, pytest-xdist and
+nbformat at pinned versions, and runs the files in parallel (`-n auto`,
+about 4 minutes on 36 cores; `TEST_CI_WORKERS=4` on a small machine). A test
+that passes there passes against the versions the containers run. GitLab CI
+(`.gitlab-ci.yml`) runs the same target on every branch push, merge request
+and tag, in `python:3.11-slim-bookworm` with the uv version of
+`docker/Dockerfile`; it holds no secrets and builds nothing.
+
+`make test` is the quick development run: it resolves the newest versions
+inside the caps (`TEST_DEPS` in the `Makefile`) on whatever Python uv picks,
+so it can pass where the image would fail and the other way round. After
+`make lock` changes the lock, run `make test-ci`. When `docker/Dockerfile`
+moves to another Python or uv, change `TEST_CI_PYTHON` in the `Makefile` and
+`image` / `UV_VERSION` in `.gitlab-ci.yml` with it.
+
 ## Cutting a release
 
 From a clean checkout of `main` on a machine with Docker:
@@ -85,7 +104,7 @@ From a clean checkout of `main` on a machine with Docker:
 #    set images.tag in site.example.yaml and the release numbers in
 #    doc/DEPLOY_CONTAINERS.md to X.Y.Z
 $EDITOR bin/api/ant-serve lib/__init__.py doc/API_CHANGELOG.md site.example.yaml doc/DEPLOY_CONTAINERS.md
-make test                                   # no new failures
+make test-ci                                # the image's stack; no new failures
 git commit -am "X.Y.Z: <summary>"
 git tag -a vX.Y.Z -m "anthive X.Y.Z: <summary>"
 
