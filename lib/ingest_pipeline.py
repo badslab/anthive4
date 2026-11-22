@@ -282,8 +282,10 @@ def _transfer_config() -> Any:
                           max_concurrency=4)
 
 
-def download(s3: Any, bucket: str, key: str, dest: Path, size: Optional[int] = None) -> None:
-    """Download ``key`` to ``dest``. Files of 1 GB or more use resumable range GETs."""
+def download(s3: Any, bucket: str, key: str, dest: Path, size: Optional[int] = None,
+             etag: Optional[str] = None) -> None:
+    """Download ``key`` to ``dest``. Files of 1 GB or more use resumable range GETs, pinned to ``etag`` when
+    given (GitLab #51)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     if size is None:
         try:
@@ -291,7 +293,7 @@ def download(s3: Any, bucket: str, key: str, dest: Path, size: Optional[int] = N
         except Exception:  # noqa: BLE001
             size = None
     if size is not None and size >= RESUMABLE_THRESHOLD and hasattr(s3, 'get_object'):
-        _download_resumable(s3, bucket, key, dest, size)
+        _download_resumable(s3, bucket, key, dest, size, etag)
         return
     config = _transfer_config()
     if config is None:
@@ -300,8 +302,20 @@ def download(s3: Any, bucket: str, key: str, dest: Path, size: Optional[int] = N
         s3.download_file(bucket, key, str(dest), Config=config)
 
 
-def _download_resumable(s3: Any, bucket: str, key: str, dest: Path, size: int) -> None:
-    """Concurrent range GETs written at their offset, with a ``.progress`` sidecar to resume."""
+class _ObjectChanged(Exception):
+    """A range GET answered with another ETag than the pull is pinned to."""
+
+
+def _plain_etag(value: Any) -> str:
+    return str(value or '').strip().strip('"')
+
+
+def _download_resumable(s3: Any, bucket: str, key: str, dest: Path, size: int, etag: Optional[str] = None) -> None:
+    """Concurrent range GETs written at their offset, with a ``.progress`` sidecar to resume.
+
+    With ``etag`` the chunks of a resumed pull are reused only when the sidecar records the same ETag, and
+    every range answer must carry it: an object replaced between two runs (or during one) with a file of the
+    same size never mixes into one download (GitLab #51). A changed object discards the partial file."""
     from concurrent.futures import ThreadPoolExecutor, as_completed  # noqa: PLC0415
 
     n_chunks = (size + RESUMABLE_CHUNK - 1) // RESUMABLE_CHUNK
@@ -315,7 +329,8 @@ def _download_resumable(s3: Any, bucket: str, key: str, dest: Path, size: int) -
     if progress_path.exists() and dest.exists():
         try:
             state = json.loads(progress_path.read_text())
-            if state.get('key') == key and state.get('size') == size:
+            if state.get('key') == key and state.get('size') == size and \
+                    _plain_etag(state.get('etag')) == _plain_etag(etag):
                 done = set(state.get('done', []))
         except (OSError, ValueError):
             done = set()
@@ -330,7 +345,11 @@ def _download_resumable(s3: Any, bucket: str, key: str, dest: Path, size: int) -
         last_error: Optional[BaseException] = None
         for attempt in range(RESUMABLE_RETRIES):
             try:
-                body = s3.get_object(Bucket=bucket, Key=key, Range=f'bytes={start}-{end}')['Body'].read()
+                response = s3.get_object(Bucket=bucket, Key=key, Range=f'bytes={start}-{end}')
+                answered = _plain_etag(response.get('ETag')) if isinstance(response, dict) else ''
+                if etag and answered and answered != _plain_etag(etag):
+                    raise _ObjectChanged(f'{key} changed during the pull (ETag {answered}, pinned {etag})')
+                body = response['Body'].read()
                 if len(body) != end - start + 1:
                     raise IOError(f'chunk {index}: got {len(body)} bytes')
                 descriptor = os.open(dest, os.O_WRONLY)
@@ -339,10 +358,16 @@ def _download_resumable(s3: Any, bucket: str, key: str, dest: Path, size: int) -
                 finally:
                     os.close(descriptor)
                 return index
+            except _ObjectChanged:
+                raise
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 time.sleep(min(60, 2 ** attempt))
         raise TransientError(f'chunk {index} of {key} failed: {last_error}')
+
+    def record() -> None:
+        progress_path.write_text(json.dumps({'key': key, 'size': size, 'etag': _plain_etag(etag),
+                                             'done': sorted(done)}))
 
     missing = [index for index in range(n_chunks) if index not in done]
     with ThreadPoolExecutor(max_workers=RESUMABLE_WORKERS) as pool:
@@ -350,11 +375,18 @@ def _download_resumable(s3: Any, bucket: str, key: str, dest: Path, size: int) -
         try:
             for future in as_completed(futures):
                 done.add(future.result())
-                progress_path.write_text(json.dumps({'key': key, 'size': size, 'done': sorted(done)}))
+                record()
+        except _ObjectChanged as exc:
+            for future in futures:
+                future.cancel()
+            pool.shutdown(wait=True)
+            dest.unlink(missing_ok=True)
+            progress_path.unlink(missing_ok=True)
+            raise TransientError(str(exc)) from None
         except BaseException:
             for future in futures:
                 future.cancel()
-            progress_path.write_text(json.dumps({'key': key, 'size': size, 'done': sorted(done)}))
+            record()
             raise
     progress_path.unlink(missing_ok=True)
 
@@ -954,7 +986,7 @@ class Pipeline:
         if before != obj.etag:
             raise TransientError(f'{obj.key} changed since it was listed (ETag {before} != {obj.etag})')
         try:
-            download(self.s3, self.config.incoming, obj.key, dest, obj.size)
+            download(self.s3, self.config.incoming, obj.key, dest, obj.size, etag=obj.etag)
         except TransientError:
             raise
         except Exception as exc:  # noqa: BLE001 - S3 / network

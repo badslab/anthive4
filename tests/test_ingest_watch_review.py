@@ -800,3 +800,38 @@ def test_a_data_update_never_drops_pending_obs_columns(tmp_path):
     row = env.row(keys['h5ad'])
     assert 'pending obs columns' in row['error'] and 'my_label' in row['error']
     assert served.read_bytes() == before
+
+
+class _PinnedRangeS3(_RangeS3):
+    """Range GETs that answer with the object's ETag; ``swap_after`` chunks later the object is replaced."""
+
+    def __init__(self, body: bytes, etag: str, swap_after=None, new_body=b'', new_etag=''):
+        super().__init__(body)
+        self.etag, self.calls = etag, 0
+        self.swap_after, self.new_body, self.new_etag = swap_after, new_body, new_etag
+
+    def get_object(self, Bucket, Key, Range):  # noqa: N803
+        self.calls += 1
+        if self.swap_after is not None and self.calls > self.swap_after:
+            self.body, self.etag = self.new_body, self.new_etag
+        return {**super().get_object(Bucket, Key, Range), 'ETag': f'"{self.etag}"'}
+
+
+def test_a_resumable_pull_never_mixes_two_objects(tmp_path, monkeypatch):
+    """GitLab #51: chunks of a resumed pull are reused only for the same ETag, and a change during a pull
+    discards the partial file."""
+    monkeypatch.setattr(ingest_pipeline, 'RESUMABLE_CHUNK', 4)
+    monkeypatch.setattr(ingest_pipeline, 'RESUMABLE_WORKERS', 1)
+    pulled = tmp_path / 'x.h5ad'
+    progress = pulled.with_suffix('.h5ad.progress')
+    # a first run fetched chunk 0 of the old object, then stopped
+    pulled.write_bytes(b'old-' + b'\0' * 10)
+    progress.write_text('{"key": "k", "size": 14, "etag": "aaa", "done": [0]}')
+    ingest_pipeline._download_resumable(_PinnedRangeS3(b'NEW-BYTES-9876', 'bbb'), 'b', 'k', pulled, 14, etag='bbb')
+    assert pulled.read_bytes() == b'NEW-BYTES-9876' and not progress.exists()
+    # the object is replaced while it is pulled
+    pulled.unlink()
+    s3 = _PinnedRangeS3(b'old-bytes-1234', 'aaa', swap_after=2, new_body=b'NEW-BYTES-9876', new_etag='bbb')
+    with pytest.raises(ingest_pipeline.TransientError, match='changed during the pull'):
+        ingest_pipeline._download_resumable(s3, 'b', 'k', pulled, 14, etag='aaa')
+    assert not pulled.exists() and not progress.exists()
