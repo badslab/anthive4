@@ -55,6 +55,9 @@ HEAD_BYTES = 64 * 1024
 PREVIEW_PIXELS = 512
 ZIP_MAX_RATIO = 20
 ZIP_MAX_TOTAL = 1024 ** 4
+# Image previews: file ending -> the one Pillow decoder allowed for it (GitLab #104).
+PREVIEW_IMAGE_FORMATS = {'.png': 'PNG', '.jpg': 'JPEG', '.jpeg': 'JPEG', '.webp': 'WEBP',
+                         '.tif': 'TIFF', '.tiff': 'TIFF'}
 
 
 @dataclass
@@ -1339,13 +1342,16 @@ class ArtefactPublisher:
     @staticmethod
     def _make_preview(name: str, source: Path) -> Optional[Tuple[str, bytes]]:
         ending = rules.file_extension(name)
-        if ending in ('.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff'):
+        if ending in PREVIEW_IMAGE_FORMATS:
             try:
                 from PIL import Image  # noqa: PLC0415
             except ImportError:
                 return None
             Image.MAX_IMAGE_PIXELS = 100_000_000          # a decompression bomb raises instead of filling memory
-            with Image.open(source) as image:
+            # Only the decoder the name promises (GitLab #104): Image.open picks the plugin from the content, so
+            # without formats= a depositor's "figure.png" could reach any of Pillow's decoders (FlashPix, BMP-RLE,
+            # ...). A file whose content is another format raises, and the caller turns that into a warning.
+            with Image.open(source, formats=[PREVIEW_IMAGE_FORMATS[ending]]) as image:
                 image.thumbnail((PREVIEW_PIXELS, PREVIEW_PIXELS))
                 buffer = io.BytesIO()
                 image.convert('RGB').save(buffer, format='WEBP', quality=80)

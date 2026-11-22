@@ -35,3 +35,18 @@ mcp>=1.10,<2
 # duckdb: ant-serve's sandbox needs allowed_paths (>= 1.3); 1.5.x is the
 # tested range. Headers ask for >=0.10 which would allow anything.
 duckdb>=1.3,<1.6
+
+# Security floors (GitLab #104): no script asks for these directly, they come
+# in through matplotlib, huggingface-hub and requests. pillow decodes
+# depositor-uploaded images on the watcher (artefact previews); every
+# advisory on 12.3.0 (TIFF/FlashPix/JPEG/BMP decoder memory bugs,
+# decompression-bomb bypasses) is fixed in 13.0.0. filelock < 4.2.1 and
+# certifi < 2026.10.18 have open advisories too.
+pillow>=13.0.0
+filelock>=4.2.1
+certifi>=2026.10.18
+# fastembed < 0.9 caps pillow < 13, so the floor above needs fastembed 0.9.
+# Checked 2026-11-22: 0.8.1 and 0.9.1 give bit-identical BAAI/bge-small-en-v1.5
+# embeddings (passages and query_embed), so the literature index stays valid.
+# ant-serve and ant-lib-index headers still say <0.9 (host uv envs).
+fastembed>=0.9.1,<0.10
