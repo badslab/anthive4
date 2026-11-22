@@ -59,26 +59,31 @@ _script_dir = Path(__file__).parent.parent.parent.resolve()
 
 # Read host/port from anthive.yaml so the supervisor doesn't override the
 # user's config.  Default is `localhost` (secure) — see anthive.default.yaml.
+#
+# The supervisor loads the config like the servers it starts: an unknown
+# top-level key (a config written for a newer release) is a warning, not an
+# error. Any other config error stops it with the message. It used to fall
+# back to built-in defaults instead, which started ant-serve on
+# ./data/h5adstore with default ports and MCP on even with ui.mcp false
+# (GitLab #42).
 sys.path.insert(0, str(_script_dir / 'lib'))
-try:
-    from config import load_config as _load_anthive_config
-    from config import get_data_folder as _get_data_folder, get_tmp_dir as _get_tmp_dir
-    _CFG = _load_anthive_config()
-    _DATA_FOLDER = str(_get_data_folder(_CFG))
-    _TMP_DIR = _get_tmp_dir(_CFG)
-except Exception:
-    _CFG = {}
-    _DATA_FOLDER = './data/h5adstore'
-    _TMP_DIR = _script_dir / 'tmp'
+import config as _anthive_config_module  # noqa: E402
+from config import ConfigError as _ConfigError  # noqa: E402
 
-# ui.mcp false (a public mirror without MCP): ant-mcp is not started and
-# Caddy answers /mcp with a JSON 404 (config/caddy-mcp.off).
+_anthive_config_module.set_unknown_keys_lenient()
 try:
-    from config import get_ui_settings as _get_ui_settings
-    _MCP_UI = _get_ui_settings(_CFG)['mcp'] if _CFG else True
-    _JUPYTER_UI = _get_ui_settings(_CFG)['jupyter'] if _CFG else True
-except Exception:
-    _MCP_UI = True
+    _CFG = _anthive_config_module.load_config()
+    _DATA_FOLDER = str(_anthive_config_module.get_data_folder(_CFG))
+    _TMP_DIR = _anthive_config_module.get_tmp_dir(_CFG)
+    # ui.mcp false (a public mirror without MCP): ant-mcp is not started and
+    # Caddy answers /mcp with a JSON 404 (config/caddy-mcp.off).
+    _UI = _anthive_config_module.get_ui_settings(_CFG)
+    _MCP_UI = _UI['mcp']
+    _JUPYTER_UI = _UI['jupyter']
+except (_ConfigError, OSError, ValueError, TypeError, KeyError) as _config_exc:
+    print(f"ant-supervisor: cannot load the anthive config, nothing started:\n{_config_exc}",
+          file=sys.stderr)
+    sys.exit(2)
 
 _API_HOST    = _CFG.get('rest_api_host', 'localhost')
 _API_PORT    = str(_CFG.get('rest_api_port', 8080))

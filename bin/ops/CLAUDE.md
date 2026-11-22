@@ -20,6 +20,10 @@ plot UI now lives in `web/templates/plot.html` (`./web/ant-browse`).
 
 ## ant-supervisor — the bits that bite
 
+- **Config errors stop it** (exit 2, message on stderr). Unknown top-level
+  keys are only warnings (`config.set_unknown_keys_lenient()`, like the
+  servers). It never falls back to built-in defaults. Test:
+  `tests/test_supervisor_config.py`.
 - **Hosts/ports come from `anthive.yaml`** (`rest_api_host`, `rest_api_port`,
   `browse_host`, `browse_port`). Default is `localhost`; flip to `0.0.0.0`
   if you need direct LAN access without Caddy.
