@@ -28,13 +28,20 @@ The control subtraction corrects for cells that are generally high-expressing. B
 detected from the database. The table has one row per gene (same count as `__genes`),
 including genes with zero expression across all cells (they get `mean_expr = 0`, bin 1).
 
+The mean of a gene is over ALL cells (sum / number of cells), as scanpy's `score_genes`.
+The sparse layer omits zeros, so `AVG(value)` would be the mean over the expressing cells
+only and would put rarely detected genes in high bins. The Parquet branch of
+`ant-duckdb-check` uses the sum / n form below; its legacy in-DuckDB branch still uses
+`AVG` and has no gene_id tie-break (GitLab #11, #67). Cell-type-scoped modules build
+their bins from the scored cells with the same formula (`lib/module_scoring.py`).
+
 ```sql
--- Structure created by ant-duckdb-check:
+-- Structure created by ant-duckdb-check (Parquet-backed layer):
 CREATE TABLE __gene_bins AS
 WITH gene_means AS (
-    SELECT g.gene_id, COALESCE(AVG(l.value), 0.0) AS mean_expr
+    SELECT g.gene_id, COALESCE(SUM(l.value), 0.0) / (SELECT COUNT(*) FROM __cells)::DOUBLE AS mean_expr
     FROM __genes g
-    LEFT JOIN __layer__X l USING (gene_id)
+    LEFT JOIN read_parquet('<stem>.layer.X.by_gene.parquet') l USING (gene_id)
     GROUP BY g.gene_id
 )
 SELECT
@@ -191,13 +198,15 @@ expression bins, the control set contains up to `3 × n_control` genes in total.
 practice, bins near the edges of the expression range may have fewer than `n_control`
 eligible genes, so the actual count may be somewhat less.
 
-This matches Scanpy's behavior (`sc.tl.score_genes` default: 50 control genes per bin).
+This matches Scanpy's behavior (`sc.tl.score_genes` samples `ctrl_size` genes per bin, default 50).
+The anthive tools use 100 per bin: `AnthiveDB.score_module` and `ant-score-ext --n-control`
+default to 100, so the stored `geneset` scores are not scanpy's default control size.
 Seurat's `AddModuleScore` samples control genes per individual module gene, which can
 produce duplicates across bins; for most use cases the results are near-identical.
 
-Recommended values:
+Values:
+- `n_control=100` — the anthive default (`ant-score-ext`, `AnthiveDB.score_module`); Seurat's `ctrl` default is also 100
 - `n_control=50` — Scanpy default, faster
-- `n_control=100` — Seurat default, slightly smoother background estimate
 
 ### Scanpy vs Seurat behavior
 This implements the Scanpy-style approach (control genes sampled per expression bin

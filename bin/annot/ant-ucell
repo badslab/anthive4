@@ -15,16 +15,17 @@
 UCell (Andreatta & Carmona 2021, Comput Struct Biotechnol J) is a rank-based
 enrichment scorer. For each cell, all genes are ranked by expression
 (descending, rank 1 = most expressed). The score for a gene set S of size k
-in a gene universe of size n is the normalized Mann-Whitney U statistic:
+is the normalized Mann-Whitney U statistic with R UCell's ``maxRank`` cap
+(``_MAX_RANK`` = 1500; ranks beyond it count as maxRank + 1):
 
-    U        = sum(rank(g) for g in S) - k*(k+1)/2
-    score    = 1 - U / (k * (n - k))
+    U        = sum(min(rank(g), maxRank + 1) for g in S) - k*(k+1)/2
+    score    = 1 - U / (k * maxRank)
 
-This equals the AUROC of the set-gene ranks vs background-gene ranks:
-score = 1 means every set gene outranks every background gene; score ≈ 0.5
-is random. No top-N threshold is applied — the full rank distribution is
-used, which makes UCell more robust than AUCell on sparse single-cell data
-where the threshold choice strongly affects the recovery curve.
+This is R UCell's score, not the uncapped AUROC ``1 - U / (k * (n - k))``:
+score = 1 means every set gene is among the top-ranked genes; a set whose
+genes all rank beyond maxRank scores about 0 (when k is small against
+maxRank). The cap limits the influence of the long tail of zero (tied)
+ranks on sparse single-cell data.
 
 Differences from ant-aucell:
   - Algorithm: Mann-Whitney U on full ranks (UCell) vs AUC with top-5% threshold (AUCell).

@@ -47,8 +47,10 @@ Facet engine v3 (2026-10-06, `doc/DESIGN_facet_testing.md`): datasets run in the
 and result rows carry `facet_scope`; a facet is only tested where its registry `facet_scopes` allow it), eligibility is the
 statistical minimum (`lib/facet_rules.py`: small cohorts are tested, counted and flagged `small_sample`), `app_nlgf` and `age`
 are tested facets, replication uses the ordinary one-sided p values plus an effect gate, and `summarize` writes per scope
-(`replicated_<scope>_<facet>_<group>.tsv`). `ant-facet-test-modules summarize` adds `module_replicated.tsv` (partial conjunction on
-permutation p, gate |std_effect| >= 0.2). The modules tool has no donor-pooled units.
+(`replicated_<scope>_<facet>_<group>.tsv`). `ant-facet-test-modules summarize` adds `module_replicated.tsv` (partial conjunction; since 2026-10-09 on the parametric p
+of units with >= 30 residual df, else the permutation p; the effect gate is the separate `effect_gate_passed` on the lower 95
+percent bound of the standardised effect, `facet_rules.module_gate`, see "Module statistics fixes" above). The modules tool
+has no donor-pooled units.
 
 Facet engine v2 (2026-10-05, `doc/DESIGN_facet_testing.md`): `ant-facet-test` writes limma treat
 columns (`p_treat`, `q_treat`, tau log2(1.1), Braak per stage log2(1.1)/3), pools a donor's cells over
@@ -56,7 +58,7 @@ the member files of a cohort (`run --pool ID`, cohort table column `pool_members
 `_facet_tests/_pooled/`), adds a derived `group_pool` stratum per cell type group, uses the dataset's
 `replicate_column` as the pseudobulk unit and records `replicate_unit` / `analysis_level` per unit;
 `ant-facet-test summarize --out-dir DIR --genes ...` writes the replication tables.
-`ant-facet-test-modules` records the same replicate fields and gates hits on `|std_effect| >= 0.2`.
+`ant-facet-test-modules` records the same replicate fields and (v2 only, replaced 2026-10-09) gated hits on `|std_effect| >= 0.2`.
 
 ## Module scores are per cell type (2026-10-08)
 
