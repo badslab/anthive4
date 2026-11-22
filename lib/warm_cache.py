@@ -10,7 +10,8 @@ Correctness rules:
     * Every entry is stored with the full key it was built for (a sha256 over everything the value depends
       on) and the cache format; a load whose stored key differs from the asked key is a miss. The file name
       carries a prefix of the key only to find it quickly.
-    * The key always contains ``code_version()``: a hash of every ``.py`` and ``.yaml`` file of ``lib/`` plus
+    * The key always contains ``code_version()``: a hash of the ``lib/`` files the facet modules import (their
+      static import closure and the yaml files they name, ``cache_closure``) plus
       the Python, numpy, pandas and pyarrow versions, so a new release or a library upgrade never reuses a
       value computed by other code.
     * A write is atomic: the value is written to a unique temporary file in the same folder and renamed over
@@ -49,7 +50,7 @@ import time
 from collections import deque
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 log = logging.getLogger(__name__)
 
@@ -69,12 +70,53 @@ LIB_DIR = Path(__file__).resolve().parent
 MISSING = object()
 
 
+#: the modules whose results the warm-up caches; the key covers their import closure in ``lib/``
+CACHE_ROOTS = ('facet_results', 'facet_module_results', 'warm_cache')
+
+
+def _imported_lib_modules(path: Path, lib_names: set) -> set:
+    """``lib/`` module names a file imports anywhere (also inside functions), from its AST."""
+    import ast  # noqa: PLC0415
+    found: set = set()
+    for node in ast.walk(ast.parse(path.read_text(), str(path))):
+        if isinstance(node, ast.Import):
+            names = [alias.name.split('.')[0] for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names = [node.module.split('.')[0]]
+        else:
+            continue
+        found.update(name for name in names if name in lib_names)
+    return found
+
+
+def cache_closure(roots: Sequence[str] = CACHE_ROOTS) -> List[Path]:
+    """The ``lib/`` files the cached values depend on (GitLab #114): the static import closure of ``roots``
+    plus every ``lib/*.yaml`` whose file name a closure module mentions. A root that is missing gives the
+    whole of ``lib/`` (never a too-narrow key)."""
+    modules = {path.stem: path for path in LIB_DIR.glob('*.py')}
+    yamls = {path.name: path for path in LIB_DIR.glob('*.yaml')}
+    if any(root not in modules for root in roots):
+        return sorted(list(modules.values()) + list(yamls.values()))
+    seen: set = set()
+    todo = list(roots)
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        todo.extend(_imported_lib_modules(modules[name], set(modules)) - seen)
+    files = [modules[name] for name in seen]
+    sources = ''.join(path.read_text() for path in files)
+    files += [path for yaml_name, path in yamls.items() if yaml_name in sources]
+    return sorted(files)
+
+
 @lru_cache(maxsize=1)
 def code_version() -> str:
-    """sha256 over the source of ``lib/`` (every ``*.py`` and ``*.yaml``) and the versions of the libraries
-    that write and read the stored values. Computed once per process."""
+    """sha256 over the ``lib/`` files the cached values depend on (``cache_closure``) and the versions of the
+    libraries that write and read the stored values. Computed once per process."""
     hasher = hashlib.sha256()
-    for path in sorted(list(LIB_DIR.glob('*.py')) + list(LIB_DIR.glob('*.yaml'))):
+    for path in cache_closure():
         hasher.update(path.name.encode())
         hasher.update(b'\0')
         hasher.update(path.read_bytes())

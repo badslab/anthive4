@@ -277,8 +277,9 @@ and `lib/config.py` (anthive.yaml loader).
   have; one changed human dataset rebuilds the tables and every human family it is in, the xenograft ones load). The warm-up logs `facet cache <dir>: N loaded,
   N built, N written (built: ...)`. Hooks are `_disk_backed`
   inside the existing `_cached_build` builds. Keys are sha256 digests (`warm_cache.digest`, never
-  `hash()`, which changes per process): the tables key on `code_version()` (every `lib/*.py` and
-  `*.yaml` plus Python, numpy, pandas, pyarrow versions), the cohort table stat and every attribute of
+  `hash()`, which changes per process): the tables key on `code_version()` (the `lib/` import closure of
+  `facet_results`, `facet_module_results` and `warm_cache` plus the yaml files they name, `warm_cache.cache_closure`,
+  GitLab #114; plus Python, numpy, pandas, pyarrow versions), the cohort table stat and every attribute of
   every dataset dict with the stat (path relative to the results folder, mtime_ns, size) of its five
   result files; a family keys on its whole unit table (`_disk_units_key`) plus the stat of the files
   of the datasets in it, so a changed dataset recomputes only the families it is in (module families
