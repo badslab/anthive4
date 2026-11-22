@@ -295,8 +295,45 @@ def _as_text_list(value: Any) -> List[str]:
     return [str(value).strip().lower()]
 
 
+#: Stored values of a counts sidecar read to confirm that it holds integer counts (the first row groups).
+COUNTS_CHECK_ROWS = 200_000
+
+
+def sidecar_holds_counts(sidecar: Path, n_rows: int = COUNTS_CHECK_ROWS) -> Tuple[bool, str]:
+    """Positive evidence that a by-gene layer sidecar holds raw counts.
+
+    Reads the first ``n_rows`` stored values: they must exist, all be integers, none negative, and the smallest
+    positive value must be 1 (a log-normalised or scaled layer has fractional values or a smallest value other
+    than 1). Returns (holds counts, reason when not).
+    """
+    path = str(sidecar).replace("'", "''")
+    conn = duckdb.connect()
+    try:
+        n_values, smallest_positive, all_integral, smallest = conn.execute(
+            f"SELECT count(*), min(value) FILTER (WHERE value > 0), bool_and(value = round(value)), min(value) "
+            f"FROM (SELECT value FROM read_parquet('{path}') LIMIT {int(n_rows)})").fetchone()
+    finally:
+        conn.close()
+    if not n_values:
+        return False, 'no stored values'
+    if smallest is not None and smallest < 0:
+        return False, f'negative values (min {smallest:g})'
+    if not all_integral:
+        return False, 'non-integer values'
+    if smallest_positive is None or abs(float(smallest_positive) - 1.0) > 1e-9:
+        return False, f'smallest positive value {smallest_positive} is not 1'
+    return True, ''
+
+
 def counts_layer_for(entry: H5adEntry, md_yaml: Dict[str, Any]) -> Optional[Tuple[str, Path]]:
-    """Return (layer name, by_gene parquet path) of the first served raw-counts layer."""
+    """Return (layer name, by_gene parquet path) of the first served raw-counts layer.
+
+    A layer counts as raw only on positive evidence (GitLab #68): its ``layer_stats`` ``min_nonzero``, when recorded,
+    is 1, AND the stored values of its sidecar are integers whose smallest positive value is 1
+    (``sidecar_holds_counts``). A layer without ``layer_stats`` used to be accepted unchecked, so a log-normalised
+    ``raw`` layer could be summed as counts. (A sparse layer with stored zeros gets ``min_nonzero`` 0 from
+    ``lib/layer_stats.py`` and is still refused, as before.)
+    """
     stats = md_yaml.get('layer_stats') or {}
     for layer in COUNTS_LAYER_NAMES:
         sidecar = entry.duckdb_path.parent / f'{entry.stem}.layer.{layer}.by_gene.parquet'
@@ -306,6 +343,8 @@ def counts_layer_for(entry: H5adEntry, md_yaml: Dict[str, Any]) -> Optional[Tupl
         min_nonzero = layer_stat.get('min_nonzero')
         # Raw UMI layers have min nonzero value of exactly 1.
         if min_nonzero is not None and abs(float(min_nonzero) - 1.0) > 1e-9:
+            continue
+        if not sidecar_holds_counts(sidecar)[0]:
             continue
         return layer, sidecar
     return None

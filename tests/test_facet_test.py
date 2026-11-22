@@ -508,6 +508,25 @@ def test_multi_sample_donors_collapse_to_one_pseudobulk_sample(tmp_path):
     conn.close()
 
 
+def test_counts_layer_needs_positive_evidence_of_integer_counts(tmp_path):
+    """GitLab #68: a layer without ``layer_stats`` used to count as raw unchecked."""
+    store, entry = make_dataset(tmp_path)
+    md_yaml, _ = aft.parse_md_file(entry.md_path)
+    assert aft.counts_layer_for(entry, md_yaml)[0] == 'counts'
+    no_stats = {key: value for key, value in md_yaml.items() if key != 'layer_stats'}
+    assert aft.counts_layer_for(entry, no_stats)[0] == 'counts'       # integer sidecar: still accepted
+    sidecar = entry.duckdb_path.parent / f'{entry.stem}.layer.counts.by_gene.parquet'
+    triples = pd.read_parquet(sidecar)
+    triples['value'] = np.log1p(triples['value'] / 3.0).astype('float32')   # log-normalised values
+    triples.to_parquet(sidecar, index=False)
+    assert aft.sidecar_holds_counts(sidecar) == (False, 'non-integer values')
+    assert aft.counts_layer_for(entry, no_stats) is None
+    assert aft.counts_layer_for(entry, md_yaml) is None                # stats say 1, values disagree: refused
+    triples['value'] = (np.round(triples['value'] * 4) + 2).astype('float32')  # integers from 2 up: scaled
+    triples.to_parquet(sidecar, index=False)
+    assert not aft.sidecar_holds_counts(sidecar)[0]
+
+
 # ---------------------------------------------------------------------------
 # End to end (needs R)
 # ---------------------------------------------------------------------------

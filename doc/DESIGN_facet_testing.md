@@ -301,8 +301,10 @@ and the served files, before any expression data is read):
   in_vitro_2d, organoid or bulk_tissue. Xenografts and chimeras are tested in their own scope; the facets tested
   are the ones the registry allows in that scope (`facet_scopes`),
 * a served raw-counts layer exists (`counts`, `UMIs`, `raw`, `raw_counts`
-  by_gene sidecar) whose recorded `min_nonzero` is 1 (a normalised layer
-  that happens to be named `counts`, e.g. Aldinger2021, is rejected),
+  by_gene sidecar) whose recorded `min_nonzero`, when recorded, is 1 (a normalised layer
+  that happens to be named `counts`, e.g. Aldinger2021, is rejected) and whose stored values
+  (the first 200,000 of the sidecar) are integers with smallest positive value 1. Before
+  2026-11-22 a layer without `layer_stats` was accepted unchecked (GitLab #68),
 * at least 4 replicates in the dataset's `replicate_column` (v3; v2 asked 6, v1 asked 6 donors with a
   non-NULL `ant_donor`; see "Replicate unit and analysis level" and the v3 threshold table),
 * a `replicate_unit` other than `none`.
