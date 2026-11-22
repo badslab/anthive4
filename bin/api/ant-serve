@@ -9102,6 +9102,12 @@ def _load_plot_session_columns(session_ids: List[str]) -> Dict[str, 'pd.DataFram
     import pandas as _pd  # local import to keep startup light
     tmp_dir = analytics._get_tmp_dir()
     for idx, session_id in enumerate(session_ids):
+        # Only uuid4 hex ids name files: an absolute or dotted value would leave tmp_dir (GitLab #13).
+        try:
+            analytics.validate_session_id(session_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail='attach_sessions: invalid session id '
+                                                        '(expected 32 lowercase hex characters).')
         pq_path = tmp_dir / f'{session_id}.parquet'
         if not pq_path.exists():
             raise HTTPException(
