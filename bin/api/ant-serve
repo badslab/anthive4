@@ -833,9 +833,12 @@ class DatabaseRegistry:
         print(f"Scanning data folder: {self.data_folder}")
         self._scan_databases()
         self._cache_all_metadata()
-        # Load the precomputed gene-stats index (may be absent — see the
-        # attribute doc above; a missing file just makes every /gene_stats_all
-        # lookup a miss).
+        # The gene indexes load after the server binds (load_gene_indexes, from the lifespan): a lookup
+        # before then is a miss, as with a missing file (GitLab #112).
+
+    def load_gene_indexes(self) -> None:
+        """Load the precomputed gene-stats and gene-variance indexes (either may be absent: every lookup
+        is then a miss). Run in a thread after startup, and again by a rescan."""
         try:
             self.gene_stats_index.load()
             if self.gene_stats_index.is_loaded():
@@ -2000,6 +2003,9 @@ async def lifespan(app: FastAPI):
             log.info("Chat assistant ACTIVE — model=%s", _chat_cfg.model)
     except Exception as exc:
         log.warning("chat-config load failed: %s", exc)
+    # The gene-stats and gene-variance indexes take seconds and about a gigabyte: load them after the
+    # server binds, so restarts and healthchecks do not wait (GitLab #112).
+    asyncio.create_task(asyncio.to_thread(registry.load_gene_indexes))
     if geneset_registry is not None:
         # Both indexes open every database; with S3-remote datasets that is
         # minutes of network reads, so build them off the startup path.
