@@ -13,7 +13,8 @@ Checks all metadata .md files in a folder tree for:
     ``reanalysis_of`` / ``is_secondary`` / ``donor_group``); with
     ``with_data=True`` also the rules that read the dataset's ``.duckdb``.
 
-Auto-generates missing IDs when fix=True (default).
+Reports missing IDs; writes generated ones only when fix=True (opt-in, an
+edit of that one line through ``md_edit``, written atomically).
 """
 
 import re
@@ -29,7 +30,10 @@ class MdCheckReport:
     def __init__(self):
         self.errors: List[str] = []
         self.warnings: List[str] = []
+        # missing ids with the value generated for them; written to disk
+        # only when check_md_folder ran with fix=True (fix_applied)
         self.fixed: List[str] = []
+        self.fix_applied: bool = False
         self.checked: int = 0
         self.index_count: int = 0
         self.data_count: int = 0
@@ -86,9 +90,12 @@ class MdCheckReport:
             for w in self.warnings:
                 print(f"  ⚠ {w}")
         if self.fixed:
-            print(f"\nIDs auto-generated ({len(self.fixed)}):")
+            if self.fix_applied:
+                print(f"\nIDs auto-generated ({len(self.fixed)}):")
+            else:
+                print(f"\nIDs missing, not written (ant md-check --fix writes them) ({len(self.fixed)}):")
             for f in self.fixed:
-                print(f"  ✓ {f}")
+                print(f"  {'✓' if self.fix_applied else '-'} {f}")
 
 
 def generate_group_id(name: str) -> str:
@@ -166,10 +173,22 @@ def _top_level_name(md_path: Path, folder: Path) -> str:
     return parts[0] if parts else md_path.parent.name
 
 
+def _write_generated_key(md_path: Path, key: str, value: Any) -> None:
+    """Set one top-level key with a verified minimal edit, then replace the file atomically.
+
+    A YAML round trip (``metadata.write_md_file``) would re-quote and refold
+    the whole front matter and drop its comments.
+    """
+    import md_edit  # noqa: PLC0415
+    from metadata import atomic_write_text  # noqa: PLC0415
+    text = md_path.read_text(encoding='utf-8')
+    atomic_write_text(md_path, md_edit.apply_edits(text, [md_edit.set_top(key, value)]))
+
+
 def check_md_folder(
     folder: Path,
     report: MdCheckReport,
-    fix: bool = True,
+    fix: bool = False,
     verbose: bool = False,
     namespace_mode: Optional[str] = None,
     with_data: bool = False,
@@ -193,7 +212,9 @@ def check_md_folder(
     Args:
         folder:  Root directory to scan
         report:  Accumulator for results (modified in-place)
-        fix:     Write missing IDs back to the .md files (default True)
+        fix:     Write generated IDs into the .md files (default False). The
+                 edit touches only the id line (``md_edit``) and the file is
+                 replaced atomically
         verbose: Print a status line for every file processed
         namespace_mode: ``warn`` or ``error`` for ``ant_*`` targets that are
             not registered facets (default ``facet_lint.NAMESPACE_DEFAULT_MODE``)
@@ -208,9 +229,10 @@ def check_md_folder(
     lib_dir = Path(__file__).parent
     if str(lib_dir) not in sys.path:
         sys.path.insert(0, str(lib_dir))
-    from metadata import parse_md_file, write_md_file
+    from metadata import parse_md_file
     import facet_lint  # noqa: PLC0415
     namespace_mode = namespace_mode or facet_lint.NAMESPACE_DEFAULT_MODE
+    report.fix_applied = bool(fix)
 
     index_files: List[Path] = []
     data_files: List[Path] = []
@@ -303,7 +325,7 @@ def check_md_folder(
 
         if changed and fix and not is_analysis:
             try:
-                write_md_file(md_path, metadata, body)
+                _write_generated_key(md_path, 'group_id', metadata['group_id'])
             except Exception as e:
                 report.errors.append(
                     f"{md_path.relative_to(folder)}: failed to write: {e}"
@@ -363,7 +385,7 @@ def check_md_folder(
 
         if changed and fix:
             try:
-                write_md_file(md_path, metadata, body)
+                _write_generated_key(md_path, 'id', metadata['id'])
             except Exception as e:
                 report.errors.append(
                     f"{md_path.relative_to(folder)}: failed to write: {e}"
@@ -505,15 +527,37 @@ def collect_db_ids(store_root: Path) -> Set[str]:
     return ids
 
 
-def write_log_entry(folder: Path, tool_name: str, messages: List[str]) -> None:
-    """Append warnings/errors to today's log file in the current working directory."""
+def log_path_for_today() -> Path:
+    """Today's ``ant-YYYYMMDD.log`` in the configured log dir (``config.get_log_dir``)."""
+    lib_dir = Path(__file__).parent
+    if str(lib_dir) not in sys.path:
+        sys.path.insert(0, str(lib_dir))
+    from config import get_log_dir  # noqa: PLC0415
+    return get_log_dir() / f"ant-{datetime.now().strftime('%Y%m%d')}.log"
+
+
+def write_log_entry(folder: Path, tool_name: str, messages: List[str]) -> Optional[Path]:
+    """Append warnings/errors to today's log file in the configured log dir.
+
+    The log dir comes from ``config.get_log_dir`` (``log_dir`` / ``ANTHIVE_LOG_DIR``,
+    default the tmp dir), never the working directory, which is read-only in
+    the images. Returns the log path, or None when nothing was written (no
+    messages, or the log dir is not writable: the log is a convenience and
+    never fails the check).
+    """
     if not messages:
-        return
+        return None
     now = datetime.now()
-    log_dir = Path.cwd() / 'tmp' if (Path.cwd() / 'tmp').is_dir() else Path.cwd()
-    log_path = log_dir / f"ant-{now.strftime('%Y%m%d')}.log"
+    try:
+        log_path = log_path_for_today()
+    except Exception:
+        return None
     timestamp = now.strftime('%H:%M:%S')
-    with open(log_path, 'a') as lf:
-        lf.write(f"\n{timestamp}  {tool_name}  {folder}\n")
-        for msg in messages:
-            lf.write(f"  {msg}\n")
+    try:
+        with open(log_path, 'a') as lf:
+            lf.write(f"\n{timestamp}  {tool_name}  {folder}\n")
+            for msg in messages:
+                lf.write(f"  {msg}\n")
+    except OSError:
+        return None
+    return log_path

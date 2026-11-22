@@ -138,6 +138,34 @@ def parse_md_file(md_path: Path) -> Tuple[Dict[str, Any], str]:
         )
 
 
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write ``text`` through a temp file in the same folder and a rename.
+
+    A reader (ant-serve's catalog scan, git) sees the old or the new file,
+    never a truncated one; the file's permission bits are kept.
+    """
+    import os
+    import tempfile
+    path = Path(path)
+    handle, temp_name = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=str(path.parent))
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        try:
+            os.chmod(temp_name, path.stat().st_mode & 0o7777)
+        except FileNotFoundError:
+            os.chmod(temp_name, 0o644)
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
 def write_md_file(md_path: Path, yaml_dict: Dict[str, Any], markdown_body: str) -> None:
     """
     Write markdown file with YAML preamble — IDEMPOTENT.
@@ -178,8 +206,7 @@ def write_md_file(md_path: Path, yaml_dict: Dict[str, Any], markdown_body: str) 
             except OSError:
                 pass  # fall through to write
 
-        with open(md_path, 'w') as file:
-            file.write(new_content)
+        atomic_write_text(md_path, new_content)
     except Exception as error:
         raise MetadataError(
             f"ERROR: [Metadata] Failed to write metadata file\n"

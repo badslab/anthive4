@@ -158,3 +158,44 @@ class TestCheckMdFolder:
         check_md_folder(tmp_path, report, fix=True)
         # Both resolve to S25, so we should get a duplicate error
         assert report.has_errors() or len(report.fixed) >= 2
+
+
+# ── GitLab #59: report-only by default, minimal atomic fixes, log dir ─────────
+
+class TestMdCheckWrites:
+
+    TEXT = ("---\n# curated by hand\ntitle: 'My Data'\nversion: 1.0.0\n"
+            "api:\n  obs_rename:\n    Braak: ant_braak\n---\n\nBody.\n")
+
+    def _dataset(self, tmp_path):
+        group_dir = tmp_path / "TestGroup"
+        group_dir.mkdir()
+        data_md = group_dir / "my_data.md"
+        data_md.write_text(self.TEXT)
+        (group_dir / "my_data.h5ad").write_bytes(b"")
+        return data_md
+
+    def test_default_is_report_only(self, tmp_path):
+        data_md = self._dataset(tmp_path)
+        report = MdCheckReport()
+        check_md_folder(tmp_path, report)
+        assert report.fixed and data_md.read_text() == self.TEXT
+
+    def test_fix_is_a_one_line_edit_that_keeps_comments_and_quoting(self, tmp_path):
+        data_md = self._dataset(tmp_path)
+        check_md_folder(tmp_path, MdCheckReport(), fix=True)
+        new_text = data_md.read_text()
+        added = [line for line in new_text.splitlines() if line not in self.TEXT.splitlines()]
+        assert added == ["id: MYD"] or (len(added) == 1 and added[0].startswith("id: "))
+        assert "# curated by hand" in new_text and "title: 'My Data'" in new_text
+        assert new_text.index("id: ") < new_text.index("api:")
+        assert not list(data_md.parent.glob(".*.tmp"))
+
+    def test_log_goes_to_the_configured_log_dir(self, tmp_path, monkeypatch):
+        import md_check
+        log_dir = tmp_path / "logs"
+        monkeypatch.setenv("ANTHIVE_LOG_DIR", str(log_dir))
+        monkeypatch.chdir(tmp_path)
+        written = md_check.write_log_entry(tmp_path, "ant-md-check", ["ERROR: x"])
+        assert written is not None and written.parent == log_dir and "ERROR: x" in written.read_text()
+        assert not list(tmp_path.glob("ant-*.log"))

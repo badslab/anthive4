@@ -9,8 +9,12 @@
 ant-md-check - Check .md metadata files for sanity
 
 Scans all anthive .md files under a folder:
-  - index.md:  must have a valid 3-char group_id (generated if missing)
-  - data .md:  must have a valid 3-char id (generated if missing)
+  - index.md:  must have a valid 3-char group_id
+  - data .md:  must have a valid 3-char id
+
+Report-only by default. With --fix a missing group_id / id is generated and
+written into the .md as a one-line edit (lib/md_edit.py), replaced atomically.
+--no-fix is still accepted and is the default.
 
 Duplicate group_ids across groups and duplicate ids within a group
 are reported as errors.
@@ -35,14 +39,13 @@ Data .md files are also linted (lib/facet_lint.py):
 
 Usage:
   ant md-check [FOLDER]
-  ant md-check [FOLDER] --no-fix
+  ant md-check [FOLDER] --fix
   ant md-check [FOLDER] --verbose
   ant md-check [FOLDER] --no-fix --strict-namespace --with-data
 """
 
 import argparse
 import sys
-from datetime import datetime
 from pathlib import Path
 
 script_dir = Path(__file__).parent.resolve()
@@ -62,9 +65,14 @@ def main():
         'folder', nargs='?', default='.',
         help='Folder to scan recursively (default: current directory)'
     )
-    parser.add_argument(
+    fix_group = parser.add_mutually_exclusive_group()
+    fix_group.add_argument(
+        '--fix', action='store_true',
+        help='Write generated group_id / id values into the .md files (one-line edit, atomic)'
+    )
+    fix_group.add_argument(
         '--no-fix', action='store_true',
-        help='Report only — do not write missing IDs back to .md files'
+        help='Report only (the default; kept for scripts that pass it)'
     )
     parser.add_argument(
         '--verbose', action='store_true',
@@ -91,7 +99,7 @@ def main():
         print(f"ERROR: Folder not found: {folder}", file=sys.stderr)
         sys.exit(1)
 
-    fix = not args.no_fix
+    fix = bool(args.fix)
 
     print(f"{'='*70}")
     print(f"MD CHECK: {folder}")
@@ -122,11 +130,6 @@ def main():
         f"{report.data_count} data .md"
     )
 
-    if report.fixed:
-        print(f"\nIDs auto-generated ({len(report.fixed)}):")
-        for msg in report.fixed:
-            print(f"  ✓ {msg}")
-
     report.print_summary()
 
     rule_lines = report.rule_summary()
@@ -143,10 +146,9 @@ def main():
 
     log_messages = report.collect_log_messages()
     if log_messages:
-        log_dir = Path.cwd() / 'tmp' if (Path.cwd() / 'tmp').is_dir() else Path.cwd()
-        log_path = log_dir / f"ant-{datetime.now().strftime('%Y%m%d')}.log"
-        write_log_entry(folder, 'ant-md-check', log_messages)
-        print(f"\n  (Warnings/errors logged to {log_path})")
+        log_path = write_log_entry(folder, 'ant-md-check', log_messages)
+        if log_path is not None:
+            print(f"\n  (Warnings/errors logged to {log_path})")
 
     print(f"\n{'='*70}")
     if report.has_errors():

@@ -23,7 +23,7 @@ The conversion + maintenance tools that turn `.h5ad` files into the
 - `ant-duckdb-check` is **not** read-only: it builds a missing `__gene_bins` table inside the database,
   may write `default_layer` into the `.md`, and appends to `./ant-<date>.log` in the working directory.
   Run it on a copy. (It modified a served database once during the P1 work.)
-- `bin/meta/ant-md-check` writes ids unless `--no-fix`; `lib/md_check.py` skips `_` folders below the scan
+- `bin/meta/ant-md-check` reports only; it writes generated ids only with `--fix` (one-line `md_edit` edit, atomic); `lib/md_check.py` skips `_` folders below the scan
   root, so pass the group folder itself as the root.
 - `ant-convert` resolves symlinks: a scratch copy must be a hard link or a copy, or the `.duckdb` lands
   next to the original.
