@@ -55,7 +55,12 @@ def _block_end(lines: List[str], start: int) -> int:
                                  not line.lstrip() == '-'):
                 break
         index += 1
-    while index > start + 1 and not lines[index - 1].strip():
+    # Blank lines and comments at or left of the key's indent just before
+    # the next key belong to what follows, not to this block (a comment
+    # introducing the next key survives a set_path on this one).
+    while index > start + 1 and (not lines[index - 1].strip() or
+                                 (lines[index - 1].lstrip().startswith('#') and
+                                  _indent(lines[index - 1]) <= base)):
         index -= 1
     return index
 
@@ -157,6 +162,7 @@ def _insertion_point(lines: List[str], start: int, end: int, indent: int, key: s
 
 def _delete_lines(lines: List[str], path: Sequence[str]) -> bool:
     start, end, indent = 0, len(lines), 0
+    parent: Optional[int] = None
     for depth, key in enumerate(path):
         found = _key_line(lines, key, start, end, indent)
         if found is None:
@@ -164,10 +170,26 @@ def _delete_lines(lines: List[str], path: Sequence[str]) -> bool:
         block_end = _block_end(lines, found)
         if depth == len(path) - 1:
             del lines[found:block_end]
+            if parent is not None:
+                _empty_mapping_if_childless(lines, parent)
             return True
         child_indent = next((_indent(line) for line in lines[found + 1:block_end] if _is_content(line)), indent + 2)
+        parent = found
         start, end, indent = found + 1, block_end, child_indent
     return False
+
+
+def _empty_mapping_if_childless(lines: List[str], index: int) -> None:
+    """Write ``key: {}`` when the mapping on ``lines[index]`` lost its last key.
+
+    A bare ``key:`` re-parses as null, while the deletion leaves an empty
+    mapping in the parsed model; ``{}`` keeps the two the same.
+    """
+    block_end = _block_end(lines, index)
+    if any(_is_content(line) for line in lines[index + 1:block_end]):
+        return
+    key_text = lines[index].split(':', 1)[0]
+    lines[index] = key_text + ': {}'
 
 
 # ── the same operations on the parsed dictionary (the verification model) ────

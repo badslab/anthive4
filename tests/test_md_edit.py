@@ -170,3 +170,24 @@ def test_bump_with_an_empty_changelog(line):
     new_text = md_edit.apply_edits(text, [md_edit.bump_version(['c'], '2026-10-15')])
     data = yaml.safe_load(new_text.split('---\n')[1])
     assert data['changelog'] == [{'version': '1.0.1', 'date': '2026-10-15', 'changes': ['c']}]
+
+
+def test_delete_last_key_of_a_mapping_leaves_an_empty_mapping():
+    # GitLab #60: the bare 'obs_rename:' re-parsed as None and the
+    # verification always refused this delete.
+    text = "---\nid: x\napi:\n  obs_rename:\n    Braak: ant_braak\n  obs_hidden:\n  - a\n---\nbody\n"
+    new = md_edit.apply_edits(text, [md_edit.delete_path(['api', 'obs_rename', 'Braak'])])
+    assert _front(new)['api'] == {'obs_rename': {}, 'obs_hidden': ['a']}
+    assert new.endswith('---\nbody\n')
+
+
+def test_set_path_keeps_a_comment_before_the_next_key():
+    # GitLab #60: the comment introducing 'version' was counted as part of
+    # the 'api' block and replaced with it.
+    text = ("---\nid: x\napi:\n  obs_rename:\n    Braak: ant_braak\n"
+            "# bumped by hand, see changelog\nversion: 1.0.0\n---\n")
+    new = md_edit.apply_edits(text, [md_edit.set_path(['api', 'obs_rename'], {'Braak': 'ant_braak', 'b': 'ant_b'})])
+    assert '# bumped by hand, see changelog\nversion: 1.0.0' in new
+    assert _front(new)['api']['obs_rename'] == {'Braak': 'ant_braak', 'b': 'ant_b'}
+    deleted = md_edit.apply_edits(text, [md_edit.delete_path(['api'])])
+    assert '# bumped by hand, see changelog' in deleted
