@@ -4021,7 +4021,8 @@ def test_is_download_hidden():
 def test_group_static_files_missing_dir_empty(tmp_path, monkeypatch):
     # No h5adstore/<group>/static directory → empty list, never raises.
     monkeypatch.setattr(browser, "_H5ADSTORE_ROOT", tmp_path)
-    assert browser._group_static_files("Nope") == []
+    monkeypatch.setattr(browser, "_api_get", _fake_api_get)
+    assert browser._group_static_files("Nope", "http://x") == []
 
 
 def test_group_static_files_lists_only_visible(tmp_path, monkeypatch):
@@ -4033,7 +4034,7 @@ def test_group_static_files_lists_only_visible(tmp_path, monkeypatch):
     (static / "_draft.txt").write_bytes(b"x")         # hidden by prefix
     (static / ".DS_Store").write_bytes(b"x")          # hidden by prefix
     monkeypatch.setattr(browser, "_H5ADSTORE_ROOT", tmp_path)
-    names = [f["name"] for f in browser._group_static_files("GroupA")]
+    names = [f["name"] for f in browser._group_static_files("GroupA", "http://x")]
     assert names == ["results.csv", "supplement.pdf"]
 
 
@@ -4056,6 +4057,26 @@ def test_folder_view_shows_static_downloads(client, tmp_path, monkeypatch):
     assert resp.status_code == 200
     assert '<h2 class="section-head">Downloads' in resp.text
     assert "/browse/GroupA/static/supplement.pdf" in resp.text
+
+
+def test_folder_static_lookup_uses_the_app_api_url(client, tmp_path, monkeypatch):
+    # GitLab #70: a short collection id (GroupA) resolves to its folder name ("Group A Study") through the
+    # catalog of the app's own api_url, not http://{rest_api_host}:8080 (0.0.0.0 in the compose stack).
+    static = tmp_path / "Group A Study" / "static"
+    static.mkdir(parents=True)
+    (static / "supplement.pdf").write_bytes(b"pdf-bytes")
+    monkeypatch.setattr(browser, "_H5ADSTORE_ROOT", tmp_path)
+    api_urls = set()
+
+    def fake(api_url, path, **kwargs):
+        api_urls.add(api_url)
+        return _fake_api_get(api_url, path, **kwargs)
+    monkeypatch.setattr(browser, "_api_get", fake)
+    resp = client.get("/browse/GroupA")
+    assert resp.status_code == 200
+    assert "/browse/GroupA/static/supplement.pdf" in resp.text
+    assert client.get("/browse/GroupA/static/supplement.pdf").content == b"pdf-bytes"
+    assert api_urls == {"http://testapi"}
 
 
 def test_group_static_download_serves_file(client, tmp_path, monkeypatch):
