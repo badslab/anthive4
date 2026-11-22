@@ -9,7 +9,9 @@ New unified API: plot_scatter, plot_distribution, plot_grouped, plot_heatmap.
 Legacy functions (plot_umap, plot_gene, plot_cat, plot_num) remain unchanged.
 """
 
+import functools
 import io
+import threading
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -334,6 +336,22 @@ def _legend_outside(ax, title: Optional[str] = None, fontsize: float = 8) -> Non
         ax.legend(extracted_handles, extracted_labels, **kwargs)
     else:
         ax.legend(**kwargs)
+
+
+
+#: matplotlib's rcParams and pyplot's current figure are process-global, and ant-serve renders plots in
+#: worker threads; one render at a time, inside its own rc_context, keeps styles and colorbars from leaking
+#: between renders (GitLab #106). Renders are CPU bound under the GIL, so little parallelism is lost.
+_RENDER_LOCK = threading.RLock()
+
+
+def _one_render_at_a_time(function):
+    """Decorator for the public plot functions: serialise the render and restore rcParams after it."""
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        with _RENDER_LOCK, plt.rc_context():
+            return function(*args, **kwargs)
+    return wrapper
 
 
 def _setup_style(
@@ -1164,6 +1182,7 @@ def _fast_scatter(ax, xs, ys, *, point_size: float, alpha: float,
     )
 
 
+@_one_render_at_a_time
 def plot_scatter(
     embedding_df: pd.DataFrame,
     color_df: Optional[pd.DataFrame],
@@ -1327,7 +1346,7 @@ def plot_scatter(
                 **sc_kwargs,
             )
             label_suffix = ' (z-scored / divergent)' if used_kind == 'divergent' else ''
-            plt.colorbar(sc, ax=ax, label=f'{color_field}{label_suffix}', shrink=0.8)
+            ax.figure.colorbar(sc, ax=ax, label=f'{color_field}{label_suffix}', shrink=0.8)
             title_bits = [color_field, f'n={_fmt_n(n_cells)}']
     else:
         if use_fastpath:
@@ -1487,6 +1506,7 @@ def _draw_hex_silhouette(ax, offsets, hex_polygon, *,
     # GeometryCollection / Point / LineString → nothing useful to draw.
 
 
+@_one_render_at_a_time
 def plot_hexbin(
     embedding_df: pd.DataFrame,
     color_df: Optional[pd.DataFrame],
@@ -1600,7 +1620,7 @@ def plot_hexbin(
         # percentile (or vmin/vmax outside the data range) caps nothing, so no
         # triangle there.
         cbar_extend = _cbar_extend(hb, vmin, vmax)
-        cbar = plt.colorbar(hb, ax=ax, label='cell count', shrink=0.8,
+        cbar = ax.figure.colorbar(hb, ax=ax, label='cell count', shrink=0.8,
                             extend=cbar_extend)
         title_bits = ['density', f'n={_fmt_n(n_cells)}', f'gridsize={gridsize}']
         if clip_used and cbar_extend != 'neither':   # don't advertise a no-op clip
@@ -1688,7 +1708,7 @@ def plot_hexbin(
         label_kind = 'expression' if color_kind == 'gene' else 'value'
         label_suffix = ' (divergent)' if used_kind == 'divergent' else ''
         cbar_extend = _cbar_extend(hb, vmin, vmax)
-        plt.colorbar(hb, ax=ax,
+        ax.figure.colorbar(hb, ax=ax,
                      label=f'mean {color_field} ({label_kind}){label_suffix}',
                      shrink=0.8,
                      extend=cbar_extend)
@@ -1870,6 +1890,7 @@ def plot_hexbin(
     return _render_figure(fig, dpi, output_format, caption, source_url)
 
 
+@_one_render_at_a_time
 def plot_distribution(
     data_df: pd.DataFrame,
     x_field: str,
@@ -2149,6 +2170,7 @@ def _annotate_pct_expressing(
             )
 
 
+@_one_render_at_a_time
 def plot_grouped(
     data_df: pd.DataFrame,
     x_field: str,
@@ -2416,6 +2438,7 @@ def plot_grouped(
     return _render_figure(fig, dpi, output_format, caption, source_url)
 
 
+@_one_render_at_a_time
 def plot_heatmap(
     mean_expr_df: pd.DataFrame,
     width: float = 10,
@@ -2494,6 +2517,7 @@ def plot_heatmap(
     return _render_figure(fig, dpi, output_format, caption, source_url)
 
 
+@_one_render_at_a_time
 def plot_rolling(
     data_df: pd.DataFrame,
     x_field: str,
@@ -2703,6 +2727,7 @@ def plot_rolling(
 # (effsize, pvalue, padj) per (study, term, contrast, gene).
 
 
+@_one_render_at_a_time
 def plot_de_heatmap(
     matrix_df: pd.DataFrame,
     *,
@@ -2832,6 +2857,7 @@ def plot_de_heatmap(
     return _render_figure(fig, dpi, output_format, caption, source_url)
 
 
+@_one_render_at_a_time
 def plot_volcano(
     de_df: pd.DataFrame,
     *,
@@ -3026,6 +3052,7 @@ def plot_volcano(
     return _render_figure(fig, dpi, output_format, caption, source_url)
 
 
+@_one_render_at_a_time
 def plot_ma(
     de_df: pd.DataFrame,
     *,
@@ -3135,6 +3162,7 @@ def plot_ma(
     return _render_figure(fig, dpi, output_format, caption, source_url)
 
 
+@_one_render_at_a_time
 def plot_forest(
     de_df: pd.DataFrame,
     *,
@@ -3273,6 +3301,7 @@ _DONOR_PLOT_COLORS = ('#4c78a8', '#e45756')
 MAX_DONOR_PANELS = 16
 
 
+@_one_render_at_a_time
 def plot_donor_values(
     panels: List[Dict],
     *,
@@ -3528,6 +3557,7 @@ def attach_regression(ax, xs, ys,
                           boxstyle='round,pad=0.3'))
 
 
+@_one_render_at_a_time
 def plot_kde2d(
     data_df: pd.DataFrame,
     x_field: str,
@@ -3718,7 +3748,7 @@ def plot_kde2d(
         if iso_overlay:
             ax.contour(grid_xx, grid_yy, z, levels=n_levels,
                        colors='white', linewidths=0.4, alpha=0.6)
-        cbar = plt.colorbar(cs, ax=ax, shrink=0.7)
+        cbar = ax.figure.colorbar(cs, ax=ax, shrink=0.7)
         cbar.set_label('density', fontsize=9)
         title_bits = [
             '2-D KDE',
@@ -3754,6 +3784,7 @@ _QUADRANT_AXIS_LABELS = {
 }
 
 
+@_one_render_at_a_time
 def plot_de_quadrant(
     df: pd.DataFrame,
     *,
@@ -3935,7 +3966,7 @@ def plot_de_quadrant(
             gridsize=50, cmap='inferno_r', mincnt=1,
             rasterized=True,
         )
-        cbar = plt.colorbar(hb, ax=ax, shrink=0.7)
+        cbar = ax.figure.colorbar(hb, ax=ax, shrink=0.7)
         cbar.set_label('genes per hex', fontsize=9)
         # Synthesise the legend handles for the colour categories so
         # the user can still read the 4-way breakdown.
