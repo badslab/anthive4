@@ -135,3 +135,40 @@ def test_a_plain_local_only_purge_checks_s3_first(tmp_path):
     iv.verify_local_plan(plan, s3, 'b', '')
     assert plan.remove_versions == ['1.1.0'] and plan.s3_keys == [] and 'expected' in plan.blocked['1.0.0'][0]
     assert [folder.name for folder in plan.local_dirs] == ['1.1.0']
+
+
+class _DeniedHead(FakeS3):
+    """S3 that refuses HEAD on the archived h5ad with a 403 (or a 5xx), not a 404."""
+
+    def __init__(self, code: str):
+        super().__init__()
+        self.code = code
+
+    def head_object(self, Bucket, Key):  # noqa: N803
+        if Key.endswith('.h5ad') and '/_versions/' in Key:
+            from tests.ingest_watch_helpers import S3Error
+            raise S3Error(self.code)
+        return super().head_object(Bucket, Key)
+
+
+def test_only_a_confirmed_404_makes_a_metadata_only_version(tmp_path):
+    """GitLab #52: a 403 / 5xx on the archived h5ad is not "metadata-only", so the only copy stays."""
+    for code in ('AccessDenied', '503'):
+        s3 = _DeniedHead(code)
+        entry = _store(tmp_path / code, s3)
+        removed, why = iv.drop_local_if_verified(entry['dataset_dir'], 'ds', '1.0.0', s3, 'b', '', 'G')
+        assert not removed and 'could not be checked' in why
+        assert (entry['dataset_dir'] / '_versions/ds/1.0.0/ds.h5ad').exists()
+
+
+def test_a_404_with_a_local_h5ad_is_not_verified(tmp_path):
+    """GitLab #52: the S3 archive lacks the h5ad while the local version folder holds one: keep it."""
+    s3 = FakeS3()
+    entry = _store(tmp_path, s3)
+    del s3.objects['G/_versions/ds/1.0.0/ds.h5ad']
+    removed, why = iv.drop_local_if_verified(entry['dataset_dir'], 'ds', '1.0.0', s3, 'b', '', 'G')
+    assert not removed and 'local version folder holds an h5ad' in why
+    assert (entry['dataset_dir'] / '_versions/ds/1.0.0/ds.h5ad').exists()
+    (entry['dataset_dir'] / '_versions/ds/1.0.0/ds.h5ad').unlink()     # a real metadata-only version
+    removed, why = iv.drop_local_if_verified(entry['dataset_dir'], 'ds', '1.0.0', s3, 'b', '', 'G')
+    assert removed and 'metadata-only' in why

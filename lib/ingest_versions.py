@@ -315,11 +315,28 @@ def _sha_of(head: Dict[str, Any]) -> str:
     return str((head.get('Metadata') or {}).get('sha256') or '')
 
 
+def _is_not_found(exc: Exception) -> bool:
+    """A confirmed "no such key" from S3 (404 / NoSuchKey / NotFound), not a 403, a 5xx or a timeout.
+    ``KeyError`` is what the in-memory test fakes raise for a missing key."""
+    if isinstance(exc, KeyError):
+        return True
+    response = getattr(exc, 'response', None)
+    if not isinstance(response, dict):
+        return False
+    code = str((response.get('Error') or {}).get('Code') or '')
+    status = (response.get('ResponseMetadata') or {}).get('HTTPStatusCode')
+    return code in ('404', 'NoSuchKey', 'NotFound') or status == 404
+
+
 def verify_s3_version(s3: Any, bucket: str, catalog_prefix: str, rel_dir: str, basename: str, version: str,
-                      expected_sha256: str) -> Tuple[bool, str]:
+                      expected_sha256: str, dataset_dir: Optional[Path] = None) -> Tuple[bool, str]:
     """Is the S3 copy of an archived version there and right? The ``.md`` must be there; the ``.h5ad``
     (when this version archived one) must carry ``x-amz-meta-sha256`` equal to the version's sha256. A
-    patch version archived without its h5ad (the data were the next version's) needs only the ``.md``."""
+    patch version archived without its h5ad (the data were the next version's) needs only the ``.md``.
+
+    "Metadata-only" needs a confirmed 404 on the h5ad key, and, when ``dataset_dir`` is given, no h5ad in
+    the local version folder: any other HEAD error (403, 5xx, timeout) or a local h5ad without an S3 copy
+    is not verified, so a caller that drops the local folder never removes the only copy (GitLab #52)."""
     if s3 is None:
         return False, 'no S3 client'
     prefix = version_s3_prefix(catalog_prefix, rel_dir, basename, version)
@@ -329,7 +346,11 @@ def verify_s3_version(s3: Any, bucket: str, catalog_prefix: str, rel_dir: str, b
         return False, f'{prefix}{basename}.md is not on S3'
     try:
         head = s3.head_object(Bucket=bucket, Key=prefix + f'{basename}.h5ad')
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if not _is_not_found(exc):
+            return False, f'{prefix}{basename}.h5ad could not be checked on S3: {type(exc).__name__}: {exc}'
+        if dataset_dir is not None and (version_dir(dataset_dir, basename, version) / f'{basename}.h5ad').exists():
+            return False, f'{prefix}{basename}.h5ad is not on S3, but the local version folder holds an h5ad'
         return True, 'metadata-only version (no h5ad archived)'
     if not expected_sha256:
         return False, 'the version has no recorded sha256 to verify against'
@@ -442,7 +463,8 @@ def plan_superseded(entry: Dict[str, Any], current_meta: Dict[str, Any], s3: Any
         else:
             successor_sha = str(archived_meta(dataset_dir, basename, successor, s3, bucket, catalog_prefix,
                                               rel_dir).get('sha256') or '')
-            ok, why = verify_s3_version(s3, bucket, catalog_prefix, rel_dir, basename, successor, successor_sha)
+            ok, why = verify_s3_version(s3, bucket, catalog_prefix, rel_dir, basename, successor, successor_sha,
+                                         dataset_dir)
         if not ok:
             plan.blocked[version] = [f'its successor {successor} is not verified on S3: {why}']
             continue
@@ -499,7 +521,7 @@ def plan_local_verified(entry: Dict[str, Any], s3: Any, bucket: str, catalog_pre
         if version == plan.current_version:
             continue
         sha = str(archived_meta(dataset_dir, basename, version).get('sha256') or '')
-        ok, why = verify_s3_version(s3, bucket, catalog_prefix, rel_dir, basename, version, sha)
+        ok, why = verify_s3_version(s3, bucket, catalog_prefix, rel_dir, basename, version, sha, dataset_dir)
         if not ok:
             plan.blocked[version] = [why]
             continue
@@ -514,7 +536,8 @@ def verify_local_plan(plan: PurgePlan, s3: Any, bucket: str, catalog_prefix: str
     kept = []
     for version in list(plan.remove_versions):
         sha = str(archived_meta(plan.dataset_dir, plan.basename, version).get('sha256') or '')
-        ok, why = verify_s3_version(s3, bucket, catalog_prefix, plan.rel_dir, plan.basename, version, sha)
+        ok, why = verify_s3_version(s3, bucket, catalog_prefix, plan.rel_dir, plan.basename, version, sha,
+                                    plan.dataset_dir)
         if not ok:
             plan.blocked.setdefault(version, []).append(why)
             kept.append(version)
@@ -529,7 +552,7 @@ def drop_local_if_verified(dataset_dir: Path, basename: str, version: str, s3: A
     """``ingest_watch.keep_local_versions: false``: remove one archived version's local folder once its S3
     copy is verified. Returns ``(removed, why)``."""
     sha = str(archived_meta(dataset_dir, basename, version).get('sha256') or '')
-    ok, why = verify_s3_version(s3, bucket, catalog_prefix, rel_dir, basename, version, sha)
+    ok, why = verify_s3_version(s3, bucket, catalog_prefix, rel_dir, basename, version, sha, dataset_dir)
     if not ok:
         return False, why
     folder = version_dir(dataset_dir, basename, version)
