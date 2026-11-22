@@ -48,7 +48,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
 
 # sys.path shim — see bin/CLAUDE.md
 script_dir = Path(__file__).parent.resolve()
@@ -81,6 +80,41 @@ def _parse_subset(subset_args: List[str]) -> Dict[str, List[str]]:
 
 
 # ── pseudobulk math ───────────────────────────────────────────────────────────
+
+
+def sample_metadata(obs: pd.DataFrame, sample_keys, columns: List[str]) -> pd.DataFrame:
+    """One row per pseudobulk sample with the value of each column; dies when a column varies within a sample.
+
+    Args:
+        obs: Cell metadata.
+        sample_keys: Pseudobulk sample key of each cell (same order as ``obs``).
+        columns: Columns to carry (the group and the covariates).
+
+    Returns:
+        Frame indexed by sample key, one column per entry of ``columns``, dtypes as in ``obs``.
+    """
+    frame = obs[columns].copy()
+    frame['_sample'] = np.asarray(sample_keys)
+    grouped = frame.groupby('_sample', observed=True)
+    distinct = grouped[columns].nunique(dropna=False)
+    mixed = {column: distinct.index[distinct[column] > 1].tolist() for column in columns
+             if (distinct[column] > 1).any()}
+    if mixed:
+        detail = '; '.join(f"{column!r} in {len(samples)} sample(s), e.g. {samples[:3]}"
+                           for column, samples in mixed.items())
+        _die(f"these columns vary within a pseudobulk sample: {detail}. Add the column to "
+             f"--pseudobulk-by or choose a sample key that nests in it.")
+    return grouped[columns].first()
+
+
+def numeric_covariates(sample_meta: pd.DataFrame, covariates: List[str]) -> List[str]:
+    """Covariates kept as continuous terms: numeric (not boolean, not categorical) columns.
+
+    ``--covariates age`` used to become a factor with one level per age (a near-saturated design, GitLab #28).
+    """
+    return [column for column in covariates
+            if pd.api.types.is_numeric_dtype(sample_meta[column])
+            and not pd.api.types.is_bool_dtype(sample_meta[column])]
 
 
 def build_pseudobulk(
@@ -143,18 +177,21 @@ def build_pseudobulk(
     n_genes = adata.n_vars
     print(f"  unique pseudobulk samples: {n_samples}")
 
-    # Sum counts per sample.
-    bulk = np.zeros((n_samples, n_genes), dtype=np.int64)
+    # Sum counts per sample in float64 (exact for integers up to 2**53; float32 sums lost counts above
+    # 2**24) and refuse non-integer input instead of truncating it (GitLab #28).
+    sums = np.zeros((n_samples, n_genes), dtype=np.float64)
     n_cells_per_sample = np.zeros(n_samples, dtype=np.int64)
-    is_sparse = sp.issparse(counts)
     for i, sample in enumerate(samples):
         cell_idx = idx_map.loc[sample]
         n_cells_per_sample[i] = len(cell_idx)
-        sub = counts[cell_idx, :]
-        if is_sparse:
-            bulk[i, :] = np.asarray(sub.sum(axis=0)).ravel().astype(np.int64)
-        else:
-            bulk[i, :] = np.asarray(sub.sum(axis=0)).ravel().astype(np.int64)
+        sums[i, :] = np.asarray(counts[cell_idx, :].sum(axis=0, dtype=np.float64)).ravel()
+    if not np.isfinite(sums).all() or (sums < 0).any():
+        _die(f"layer {counts_layer!r} holds negative or non-finite values; pseudobulk needs raw counts")
+    off_integer = np.abs(sums - np.round(sums))
+    if off_integer.max(initial=0.0) > 1e-6:
+        _die(f"layer {counts_layer!r} does not hold integer counts (a summed value is "
+             f"{off_integer.max():.3g} away from an integer); pass the raw counts layer with --counts-layer")
+    bulk = np.round(sums).astype(np.int64)
 
     # Drop samples with too few cells.
     keep_sample = n_cells_per_sample >= min_cells_per_sample
@@ -164,11 +201,10 @@ def build_pseudobulk(
     print(f"  dropped {n_dropped_samples} samples with < {min_cells_per_sample} cells "
           f"({len(kept_samples)} remain)")
 
-    # Per-sample metadata (take first cell's value for each metadata column).
-    obs_with_key = adata.obs.copy()
-    obs_with_key['_sample'] = sample_key.values
+    # Per-sample metadata: every column must be constant within a sample (GitLab #28: taking the first
+    # cell's value mislabelled samples silently).
     meta_cols = list(dict.fromkeys([group_by] + covariates))   # de-dupe preserving order
-    sample_meta = obs_with_key.groupby('_sample').first()[meta_cols]
+    sample_meta = sample_metadata(adata.obs, sample_key.values, meta_cols)
     sample_meta = sample_meta.loc[kept_samples]
     sample_meta.index.name = None
 
@@ -220,10 +256,19 @@ def run_deseq2(
     from pydeseq2.ds import DeseqStats                                  # noqa: WPS433
     from pydeseq2.default_inference import DefaultInference             # noqa: WPS433
 
-    # Ensure the metadata is clean — pydeseq2 wants string / category columns.
+    # Factors as strings; numeric covariates stay numeric (continuous terms of the design).
     metadata = sample_meta.copy()
+    continuous = [c for c in numeric_covariates(metadata, covariates) if c != group_by]
     for col in [group_by] + covariates:
-        metadata[col] = metadata[col].astype(str)
+        if col in continuous:
+            metadata[col] = metadata[col].astype(float)
+            if metadata[col].isna().any():
+                _die(f"numeric covariate {col!r} is missing for "
+                     f"{int(metadata[col].isna().sum())} sample(s)")
+        else:
+            metadata[col] = metadata[col].astype(str)
+    if continuous:
+        print(f"  continuous covariates: {continuous}")
 
     levels = sorted(metadata[group_by].unique())
     if len(levels) < 2:
@@ -245,6 +290,7 @@ def run_deseq2(
         counts=counts_df,
         metadata=metadata,
         design_factors=covariates + [group_by],
+        continuous_factors=continuous or None,
         ref_level=[group_by, reference],
         refit_cooks=True,
         inference=inference,

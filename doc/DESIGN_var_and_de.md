@@ -356,7 +356,14 @@ Steps:
 1. Load the h5ad backed. Read the raw counts layer (`layers['counts']`,
    per the ingestion contract).
 2. Aggregate cells by `--pseudobulk-by` (typically donor-level) → a
-   `(n_donors × n_genes)` count matrix.
+   `(n_donors × n_genes)` count matrix. Sums are float64 and must be
+   integers (non-integer input is refused, not truncated). `--group-by`
+   and every covariate must be constant within a pseudobulk sample, or
+   the tool stops. Numeric covariates (e.g. `age`) enter the design as
+   continuous terms; text, categorical and boolean ones as factors.
+   Before 2026-11-22 every covariate was a factor, sums were float32
+   (counts above 2^24 lost precision) and a sample took its first cell's
+   group (GitLab #28).
 3. Run DESeq2 via [`pydeseq2`](https://pydeseq2.readthedocs.io/) — pure
    Python, default. `--engine deseq2-r` (R shell-out) is reserved as a
    future opt-in for projects that need bit-for-bit R-DESeq2
