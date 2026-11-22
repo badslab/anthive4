@@ -692,7 +692,12 @@ class TestCodeReviewFindings:
                 cmdline = Path(f'/proc/{pid}/cmdline').read_bytes()
             except OSError:
                 continue
-            if b'analytics_worker.py' in cmdline and Path(f'/proc/{pid}/stat').read_text().split()[2] != 'Z':
+            try:
+                stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+            except OSError:
+                continue
+            # only this process's own workers: parallel test runs or a running server have theirs
+            if b'analytics_worker.py' in cmdline and stat[0] != 'Z' and int(stat[1]) == os.getpid():
                 leftovers.append(pid)
         # At most the one new spare worker, which is idle (sleeping on stdin), may remain.
         assert len(leftovers) <= analytics.SPARE_WORKERS
