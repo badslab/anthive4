@@ -84,7 +84,8 @@ def client(monkeypatch):
 
     monkeypatch.setattr(browser, "_api_get", _fake)
     monkeypatch.setattr(browser, "_facets_visible_cfg", [[]])
-    monkeypatch.setattr(browser, "_author_de_state", {"at": 0.0, "studies": {}})
+    monkeypatch.setattr(browser, "_author_de_state", {})
+    monkeypatch.setattr(browser, "_author_de_gene_cache", {})
     app = FastAPI()
     app.state.api_url = "http://testapi"
     app.state.reports = []
@@ -193,6 +194,64 @@ def test_author_de_route_reports_an_unavailable_api(client, monkeypatch):
         raise requests.ConnectionError("down")
     monkeypatch.setattr(browser, "_api_get", boom)
     assert client.get("/genes/PTPRG/author-de").json()["rows"] == []
+
+
+# GitLab #74: the author DE fan-out is cached per gene, bounded site-wide, and skipped for junk names.
+
+def _counting_api(monkeypatch, delay=0.0):
+    import threading
+    import time as time_module
+    state = {"calls": [], "active": 0, "peak": 0}
+    lock = threading.Lock()
+
+    def counting(api_url, path, **kwargs):
+        with lock:
+            state["calls"].append(path)
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+        try:
+            if delay and path.startswith("/databases/") and "/de" in path:
+                time_module.sleep(delay)
+            if path == "/databases":                       # 12 datasets, all with a DE study
+                return {"databases": [dict(_DATABASES[0], id=f"A/n{i}") for i in range(12)]}
+            if path.startswith("/databases/A/n1/"):
+                return _fake(api_url, path, **kwargs)
+            if path.endswith("/de"):
+                return {"studies": [{"study_id": "s1"}]}
+            if "/de/by-gene/" in path:
+                return {"rows": []}
+            return _fake(api_url, path, **kwargs)
+        finally:
+            with lock:
+                state["active"] -= 1
+    monkeypatch.setattr(browser, "_api_get", counting)
+    return state
+
+
+def test_author_de_gene_answer_is_cached(client, monkeypatch):
+    state = _counting_api(monkeypatch)
+    first = client.get("/genes/PTPRG/author-de").json()
+    by_gene = [path for path in state["calls"] if "/de/by-gene/" in path]
+    assert by_gene
+    second = client.get("/genes/ptprg/author-de").json()       # case ignored, same gene
+    assert [path for path in state["calls"] if "/de/by-gene/" in path] == by_gene
+    assert first["rows"] == second["rows"]
+
+
+def test_author_de_junk_gene_makes_no_api_call(client, monkeypatch):
+    state = _counting_api(monkeypatch)
+    for junk in ("a" * 65, "x%20y", "<script>", "-x"):
+        assert client.get(f"/genes/{junk}/author-de").json()["rows"] == []
+    assert state["calls"] == []
+
+
+def test_author_de_calls_are_bounded_site_wide(client, monkeypatch):
+    import threading
+    monkeypatch.setattr(browser, "_author_de_slots", threading.BoundedSemaphore(2))
+    state = _counting_api(monkeypatch, delay=0.05)
+    assert client.get("/genes/PTPRG/author-de").status_code == 200
+    assert len([path for path in state["calls"] if "/de/by-gene/" in path]) == 12
+    assert state["peak"] <= 2                # the dataset list is fetched before the fan-out starts
 
 
 def test_geneset_page_has_the_view_tab(client):

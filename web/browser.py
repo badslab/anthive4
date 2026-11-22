@@ -5231,8 +5231,24 @@ def _view_db_map(api_url: str) -> Dict[str, Dict[str, Any]]:
 
 
 _AUTHOR_DE_TTL = 3600.0
-_author_de_state: Dict[str, Any] = {'at': 0.0, 'studies': {}}
-_author_de_lock = threading.Lock()
+# visibility ('user' / 'anonymous') -> {'at': time, 'studies': {db_id: [study, ...]}}
+_author_de_state: Dict[str, Dict[str, Any]] = {}
+_author_de_locks: Dict[str, threading.Lock] = {'user': threading.Lock(), 'anonymous': threading.Lock()}
+# GitLab #74: the author DE tab asks every dataset with DE separately (the API has no cross-dataset
+# DE route), so the calls are bounded site-wide, and per-gene answers are cached for a while.
+_AUTHOR_DE_MAX_PARALLEL = 6
+_author_de_slots = threading.BoundedSemaphore(_AUTHOR_DE_MAX_PARALLEL)
+_AUTHOR_DE_GENE_TTL = 600.0
+_AUTHOR_DE_GENE_CACHE_MAX = 512
+_author_de_gene_cache: Dict[Tuple[str, str], Tuple[float, List[Dict[str, Any]]]] = {}
+_author_de_gene_lock = threading.Lock()
+_AUTHOR_DE_GENE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}$')
+
+
+def _author_de_api_get(api_url: str, path: str, timeout: float) -> Any:
+    """``_api_get`` for the author DE fan-out, holding one of the site-wide slots."""
+    with _author_de_slots:
+        return _api_get(api_url, path, timeout=timeout)
 
 
 def _author_de_studies(api_url: str) -> Dict[str, List[Dict[str, Any]]]:
@@ -5245,10 +5261,10 @@ def _author_de_studies(api_url: str) -> Dict[str, List[Dict[str, Any]]]:
     # The answer depends on what the visitor may see (internal datasets need a
     # signed-in user), so a cached answer is reused only for the same kind.
     visibility = 'user' if _forwarded_identity().get('Remote-User') else 'anonymous'
-    with _author_de_lock:
-        if (_author_de_state['studies'] and _author_de_state.get('visibility', visibility) == visibility
-                and time.time() - _author_de_state['at'] < _AUTHOR_DE_TTL):
-            return _author_de_state['studies']
+    with _author_de_locks[visibility]:
+        cached = _author_de_state.get(visibility)
+        if cached and time.time() - cached['at'] < _AUTHOR_DE_TTL:
+            return cached['studies']
         try:
             db_ids = [db['id'] for db in _all_databases(api_url) if db.get('id')]
         except Exception as error:
@@ -5258,15 +5274,13 @@ def _author_de_studies(api_url: str) -> Dict[str, List[Dict[str, Any]]]:
         def studies_of(db_id: str) -> Tuple[str, List[Dict[str, Any]]]:
             try:
                 path = '/databases/' + '/'.join(url_quote(part, safe='') for part in db_id.split('/')) + '/de'
-                return db_id, _api_get(api_url, path, timeout=20).get('studies') or []
+                return db_id, _author_de_api_get(api_url, path, timeout=20).get('studies') or []
             except Exception:
                 return db_id, []
         with ThreadPoolExecutor(max_workers=8) as pool:
             found = {db_id: studies for db_id, studies in pool.map(_with_request_identity(studies_of), db_ids)
                      if studies}
-        _author_de_state['studies'] = found
-        _author_de_state['at'] = time.time()
-        _author_de_state['visibility'] = visibility
+        _author_de_state[visibility] = {'at': time.time(), 'studies': found}
         return found
 
 
@@ -5399,7 +5413,30 @@ def _plain_de_label(row: Dict[str, Any], study: Dict[str, Any]) -> str:
 
 
 def _gene_author_de_rows(api_url: str, gene: str) -> List[Dict[str, Any]]:
-    """Author DE rows of one gene across every dataset that has DE, best adjusted p first."""
+    """Author DE rows of one gene across every dataset that has DE, best adjusted p first.
+
+    A name that is not a plausible gene symbol gets no rows and makes no API call. Answers are
+    cached per visibility and gene for ``_AUTHOR_DE_GENE_TTL`` seconds (at most
+    ``_AUTHOR_DE_GENE_CACHE_MAX`` genes), and the per-dataset calls share the site-wide slots.
+    """
+    if not _AUTHOR_DE_GENE_RE.match(gene or ''):
+        return []
+    visibility = 'user' if _forwarded_identity().get('Remote-User') else 'anonymous'
+    key = (visibility, gene.upper())
+    with _author_de_gene_lock:
+        hit = _author_de_gene_cache.get(key)
+        if hit and time.time() - hit[0] < _AUTHOR_DE_GENE_TTL:
+            return [dict(row) for row in hit[1]]
+    rows = _gene_author_de_rows_uncached(api_url, gene)
+    with _author_de_gene_lock:
+        if len(_author_de_gene_cache) >= _AUTHOR_DE_GENE_CACHE_MAX:
+            oldest = min(_author_de_gene_cache, key=lambda cache_key: _author_de_gene_cache[cache_key][0])
+            _author_de_gene_cache.pop(oldest, None)
+        _author_de_gene_cache[key] = (time.time(), rows)
+    return [dict(row) for row in rows]
+
+
+def _gene_author_de_rows_uncached(api_url: str, gene: str) -> List[Dict[str, Any]]:
     from concurrent.futures import ThreadPoolExecutor
     studies_by_db = _author_de_studies(api_url)
     titles = {}
@@ -5412,7 +5449,7 @@ def _gene_author_de_rows(api_url: str, gene: str) -> List[Dict[str, Any]]:
     def rows_of(db_id: str) -> List[Dict[str, Any]]:
         try:
             path = '/databases/' + '/'.join(url_quote(part, safe='') for part in db_id.split('/')) + '/de/by-gene/' + url_quote(gene, safe='')
-            payload = _api_get(api_url, path, timeout=30)
+            payload = _author_de_api_get(api_url, path, timeout=30)
         except Exception:
             return []
         by_id = {study.get('study_id'): study for study in studies_by_db.get(db_id, [])}
