@@ -30,7 +30,6 @@ from pathlib import Path
 import requests
 import uvicorn
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 
 # Layout: web/ant-browse lives next to web/browser.py and web/templates/,
 # with the shared core in ../lib/.  No more cross-folder gymnastics.
@@ -64,14 +63,8 @@ def create_app(api_url: str) -> FastAPI:
         redoc_url=None,
     )
 
-    # Enable CORS
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # No CORS middleware (GitLab #30): every page and fetch is same-origin behind the proxy, and
+    # reflecting any origin with credentials let another origin read signed-in pages.
 
     # No-cache for HTML responses — these are dynamic and embed JS that
     # ships with each new commit (e.g. the plot.html form's syncURL).

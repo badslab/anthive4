@@ -8797,6 +8797,33 @@ def test_folder_view_marks_a_qc_companion(client, monkeypatch):
     assert 'class="badge-qc"' in text and '>QC companion of GroupA/ds1</span>' in text
 
 
+# ── ant-browse sends no CORS headers (GitLab #30) ─────────────────────────────
+
+def test_ant_browse_does_not_grant_cross_origin_reads():
+    """The app built by web/ant-browse must not answer another origin with
+    Access-Control-Allow-Origin (it used to reflect any origin with
+    credentials, so a sibling site could read signed-in pages)."""
+    from importlib.machinery import SourceFileLoader
+    from fastapi.testclient import TestClient
+
+    pytest.importorskip("uvicorn")               # ant-browse imports it at module level
+    loader = SourceFileLoader("anthive_ant_browse_cors_test", str(_WEB_DIR / "ant-browse"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    ant_browse = importlib.util.module_from_spec(spec)
+    loader.exec_module(ant_browse)
+    app = ant_browse.create_app("http://127.0.0.1:9")
+    app.state.genesets_available = True
+    app.state._genesets_probe_ts = 1e18          # no probe of the (absent) API
+    test_client = TestClient(app)
+    evil = {"Origin": "https://evil.example.org"}
+    resp = test_client.get("/home", headers=evil)
+    assert resp.status_code == 200
+    assert "access-control-allow-origin" not in resp.headers
+    assert "access-control-allow-credentials" not in resp.headers
+    preflight = test_client.options("/home", headers={**evil, "Access-Control-Request-Method": "GET"})
+    assert "access-control-allow-origin" not in preflight.headers
+
+
 # ── _is_admin follows ant-serve's _require_admin (GitLab #71) ─────────────────
 
 @pytest.mark.parametrize("mode, admins, headers, expected", [
