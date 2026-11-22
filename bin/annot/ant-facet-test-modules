@@ -1172,8 +1172,11 @@ def replicated_modules(table: pd.DataFrame, out_root: Path, cohort_table: Path,
     left out. The effect gate is a separate served condition: at least 2 cohorts whose lower 95 percent confidence
     bound of the standardised effect, in the replicated direction, reaches ``min_std_effect`` (default the facet's
     ``facet_rules.module_gate``: 0.2 per contrast, 0.2/3 per Braak stage, 0.2 per decade, 0.1 per e4 allele)
-    (``effect_gate_passed``, ``n_cohorts_ge_gate``); the median ``std_effect`` is descriptive. Units that are not
-    descriptive only and whose dataset is in the cohort table with a counted role take part.
+    (``effect_gate_passed``, ``n_cohorts_ge_gate``; a module without a replicated direction carries no gate); the
+    median ``std_effect`` is descriptive. Units that are not descriptive only and whose dataset is in the cohort table
+    with a counted role take part. A cohort whose table row requires a donor exclusion counts only when the run manifest
+    says the rule was applied (``donor_exclusion.counted``), as in the served views (``ModuleResults``); before
+    2026-11-22 this path counted it anyway (GitLab #27).
 
     Returns:
         One row per (family, module): ``facet_scope, facet, method, source, celltype_group, catalog, module, r_value,
@@ -1183,9 +1186,11 @@ def replicated_modules(table: pd.DataFrame, out_root: Path, cohort_table: Path,
     reader = facet_results.FacetResults(cohort_table.parent)
     cohorts = reader.cohorts()
     basis_of: Dict[str, Any] = {}
+    exclusion_applied: Dict[str, bool] = {}
     for manifest_path in out_root.glob('*/*.facet_module_run_manifest.json'):
         manifest = json.loads(manifest_path.read_text())
         basis_of[manifest.get('db_id')] = manifest.get('disease_basis')
+        exclusion_applied[manifest.get('db_id')] = (manifest.get('donor_exclusion') or {}).get('counted') is True
     output: List[pd.DataFrame] = []
     usable = table[~table['descriptive_only'].astype(bool)]
     for (scope, facet, method, source), family in usable.groupby(['facet_scope', 'facet', 'method', 'source']):
@@ -1196,7 +1201,9 @@ def replicated_modules(table: pd.DataFrame, out_root: Path, cohort_table: Path,
         units['cohort'] = [i.get('cohort') or None for i in info]
         units['cohort_label'] = [i.get('cohort_label') or None for i in info]
         units['role'] = [i.get('role') for i in info]
-        units['counted'] = [bool(i.get('counted')) for i in info]
+        units['counted'] = [bool(i.get('counted')) and (not i.get('donor_exclusion_required')
+                                                        or exclusion_applied.get(db_id, False))
+                            for db_id, i in zip(units['db_id'], info)]
         units['descriptive_only'] = False
         units['is_secondary'] = False
         units['pooled'] = False
@@ -1243,6 +1250,7 @@ def replicated_modules(table: pd.DataFrame, out_root: Path, cohort_table: Path,
             direction_sign = frame['direction'].map({'up': 1.0, 'down': -1.0})
             sign_of = per_cohort['module_key'].map(direction_sign)
             bound = np.where(sign_of > 0, per_cohort['bound_low'], -per_cohort['bound_high'])
+            bound = np.where(sign_of.notna(), bound, np.nan)       # no replicated direction: no gate
             signed = per_cohort.assign(_signed=bound).groupby('module_key')['_signed'].apply(
                 lambda values: int((values >= gate).sum()))
             frame['n_cohorts_ge_gate'] = signed.reindex(frame.index).fillna(0).astype(int)

@@ -354,6 +354,28 @@ def test_replicated_modules_partial_conjunction_with_the_effect_gate(tmp_path):
     assert set(replicated['facet_scope']) == {'human_postmortem'}
 
 
+def test_replicated_modules_drop_a_cohort_whose_donor_exclusion_was_not_applied(tmp_path):
+    """GitLab #27: the summarize path counted a cohort that needs a donor exclusion even when the run skipped it."""
+    import json
+    ids = ['A/a', 'B/b', 'C/c']
+    root, cohort_table = _cohort_table(tmp_path, ids)
+    lines = cohort_table.read_text().splitlines()
+    lines = [lines[0] + '\tdonor_exclusion'] + [line + ('\toverlap_rule' if line.endswith('C/c') else '\t')
+                                                 for line in lines[1:]]
+    cohort_table.write_text('\n'.join(lines) + '\n')
+    table = _module_table({db_id: {'UP': (0.5, 0.8, 0.0002)} for db_id in ids})
+    table = pd.concat([table] + [_module_table({db_id: {f'N{i}': (0.0, 0.0, 0.6)} for db_id in ids})
+                                 for i in range(5)])
+    (root / 'C').mkdir()
+    manifest = root / 'C' / 'c.facet_module_run_manifest.json'
+    manifest.write_text(json.dumps({'db_id': 'C/c', 'status': 'done'}))
+    up = mod.replicated_modules(table, root, cohort_table, min_std_effect=0.2).set_index('module').loc['UP']
+    assert up['m'] == 2                                       # C/c left out: its exclusion rule was not applied
+    manifest.write_text(json.dumps({'db_id': 'C/c', 'status': 'done', 'donor_exclusion': {'counted': True}}))
+    up = mod.replicated_modules(table, root, cohort_table, min_std_effect=0.2).set_index('module').loc['UP']
+    assert up['m'] == 3
+
+
 def test_replicated_modules_never_mix_scopes(tmp_path):
     ids = ['A/a', 'B/b']
     root, cohort_table = _cohort_table(tmp_path, ids)
