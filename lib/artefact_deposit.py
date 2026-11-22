@@ -472,7 +472,7 @@ class ArtefactDepositService(DepositService):
             return                                   # the base class refuses it with its own message
         folder = self.store_root / data_project
         index = folder / 'index.md'
-        if not index.is_file():
+        if not (self._group_exists(data_project) and index.is_file()):   # exact name (GitLab #44)
             if self._pending_collection(data_project):
                 raise DepositError(409, 'collection_pending', f'a collection named {data_project} is being created; '
                                                               f'deposit the dataset once it is live (or choose '

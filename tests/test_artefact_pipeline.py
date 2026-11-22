@@ -403,7 +403,8 @@ def test_a_collection_folder_that_appeared_meanwhile_is_needs_decision(tmp_path,
     (tmp_path / 'store' / 'fiers2026').mkdir()
     poll_until_final(publisher, s3, clock)
     assert watch_row(db, answer['deposit_id'])['state'] == 'needs_decision'
-    assert not (tmp_path / 'store' / 'Fiers2026').exists()
+    # exact names: on a case-insensitive filesystem (APFS) Path('Fiers2026').exists() is true for fiers2026
+    assert 'Fiers2026' not in {entry.name for entry in (tmp_path / 'store').iterdir()}
 
 
 # ── purge ─────────────────────────────────────────────────────────────────────

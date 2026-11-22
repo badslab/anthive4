@@ -1247,18 +1247,30 @@ class DepositService:
             return []
         return [entry for entry in self.store_root.iterdir() if entry.is_dir() and (entry / 'index.md').exists()]
 
+    def _store_names(self) -> set:
+        """Exact names of the store's top-level entries. A group exists only when its name is one of them:
+        on a case-insensitive filesystem (APFS, a store bind-mounted from a Mac) ``(store / 'old2020').is_dir()``
+        is also true for ``Old2020`` (GitLab #44)."""
+        try:
+            return {entry.name for entry in self.store_root.iterdir()}
+        except OSError:
+            return set()
+
+    def _group_exists(self, data_project: str) -> bool:
+        folder = self.store_root / data_project
+        return data_project in self._store_names() and folder.is_dir() and (folder / 'index.md').exists()
+
     def _check_group(self, data_project: str, identity: Identity) -> bool:
         """True when the group exists in the store; raises for a name that cannot be a group."""
         if not isinstance(data_project, str) or not valid_segment(data_project) or len(data_project) > 64:
             raise DepositError(422, 'invalid_data_project', 'data_project: letters, digits, ._- only, at most 64 '
                                                             'characters, not starting with . or _')
-        folder = self.store_root / data_project
-        if folder.is_dir() and (folder / 'index.md').exists():
+        names = self._store_names()
+        if self._group_exists(data_project):
             return True
-        if folder.exists():
+        if data_project in names:
             raise DepositError(422, 'invalid_data_project', f'{data_project!r} is not available as a group name')
-        clash = [entry.name for entry in (self.store_root.iterdir() if self.store_root.is_dir() else [])
-                 if entry.name.lower() == data_project.lower()]
+        clash = [name for name in names if name.lower() == data_project.lower()]
         if clash:
             shown = f' ({clash[0]!r})' if identity.is_admin else ''
             raise DepositError(422, 'invalid_data_project', f'a group with this name in other letter case exists'
@@ -1428,7 +1440,7 @@ class DepositService:
             raise DepositError(422, 'invalid_data_project', 'data_project: letters, digits, ._- only')
         self.lookup_limiter.check(identity.user)
         folder = self.store_root / data_project
-        exists = folder.is_dir() and (folder / 'index.md').exists()
+        exists = self._group_exists(data_project)
         answer: Dict[str, Any] = {'data_project': data_project, 'exists': exists}
         if exists:
             from metadata import parse_md_file  # noqa: PLC0415
