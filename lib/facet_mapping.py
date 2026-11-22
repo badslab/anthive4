@@ -118,6 +118,7 @@ def project_dataset(
     live_numerical: Iterable[str] = (),
     group_id: Optional[str] = None,
     store_root: Optional[Path] = None,
+    stored_columns: Optional[Iterable[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Describe how this dataset publishes each of its facets.
 
@@ -128,6 +129,11 @@ def project_dataset(
         live_numerical: Public column names of the ``obsnum`` view.
         group_id: The dataset's group id (fills ``{group_id}`` in templates).
         store_root: Where join tables live (default: the configured store).
+        stored_columns: Names of the stored obs columns (``__obscat`` and
+            ``__obsnum``), when the caller knows them. The view computes
+            ``ant_braak_group`` / ``ant_apoe4_carrier`` only when no stored
+            column has that name; without this list a live, undeclared
+            target is taken as computed (GitLab #21).
 
     Returns:
         One entry per facet, sorted by name, with keys ``facet``,
@@ -248,8 +254,27 @@ def project_dataset(
 
     # Centrally computed facets: the dataset publishes the source facet but
     # declares nothing for the target (anthive_db.build_obs_view_sql).
+    # Same rule as the view: the target is neither declared nor a stored
+    # column, and the source facet is published, declared or as a stored
+    # column of that name that is not hidden (GitLab #21).
+    stored = set(stored_columns) if stored_columns is not None else None
     for target, (source_facet, rule) in COMPUTED_FACETS.items():
-        if target in entries or source_facet not in entries:
+        if target in entries or (stored is not None and target in stored):
+            continue
+        if stored is not None:
+            source_native = source_facet in stored and source_facet not in hidden
+        else:
+            source_native = source_facet in (live_cat | live_num)
+        source_entry = entries.get(source_facet)
+        if source_entry is not None:
+            if source_entry['mapping_kind'] == CONSTANT:
+                declared_published = source_entry.get('constant_value') is not None
+            else:
+                declared_published = not source_entry.get('source_hidden') and (
+                    stored is None or all(column in stored for column in source_entry['source_columns']))
+        else:
+            declared_published = False
+        if not declared_published and not (source_entry is None and source_native):
             continue
         entry = _base(target, COMPUTED, 'categorical')
         entry['source_columns'] = [source_facet]
