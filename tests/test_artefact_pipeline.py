@@ -672,6 +672,8 @@ def test_manifests_are_committed_although_the_gitignore_allow_list_ignores_them(
     assert base + 'artefact.md' in tracked and base + 'v1/manifest.json' in tracked
     assert base + 'v1/files/volcano.png' not in tracked                    # files stay out of git
     assert not any('WARNING' in line for line in logged)
+    authors = subprocess.run(['git', '-C', str(store), 'log', '--format=%ae'], capture_output=True, text=True).stdout
+    assert authors.split()[0].endswith('@anthive') and '@' + 'example' not in authors   # GitLab #55: no e-mail
     # a later admin delete commits the removal without a pathspec error
     deposit(service, s3, ANALYST, {'volcano.png': PNG + b'2'}, new_version_of=1, change_note='v2', **INTERNAL)
     poll_until_final(publisher, s3, clock)

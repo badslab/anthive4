@@ -1451,8 +1451,9 @@ class ArtefactPublisher:
         name, _, email = self.git_identity.partition('<')
         author = []
         if record and record.get('user'):
-            mail = record.get('email') or f'{record["user"]}@anthive'
-            author = ['--author', f'{record.get("name") or record["user"]} <{mail}>']
+            # never the depositor's e-mail: the store and its remotes are widely shared (GitLab #55); the
+            # login is the author, with the anthive placeholder domain
+            author = ['--author', f'{record.get("name") or record["user"]} <{record["user"]}@anthive>']
         add = self.run(['git', '-C', self.store_root, 'add', '-A', '-f', '--', *rel])
         if add.returncode == 0:
             result = self.run(['git', '-C', self.store_root, '-c', f'user.name={name.strip()}', '-c',
