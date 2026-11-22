@@ -107,3 +107,7 @@ var
 vark
 doc/BACKFILL_survey.md
 site.yaml
+# Private checkouts nested in the tree (the server-config repo, GitLab #77)
+config/server
+config/*/.git
+**/.git

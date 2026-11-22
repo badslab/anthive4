@@ -694,8 +694,15 @@ DOCKER_TAG   ?= $(TAG)
 DOCKER_PORT  ?= 8501
 
 ## docker-build - Build only the app image (use `make images` for both)
+# in:  `git archive $(BUILD_REF)` (tracked files only, like `make images`; a
+#      plain `docker build .` would send the working tree, including private
+#      checkouts such as config/server/, under the release tag)
+# out: $(DOCKER_IMAGE):$(DOCKER_TAG), checked by docker/check-image
 docker-build:
-	docker build --pull -f docker/Dockerfile -t $(DOCKER_IMAGE):$(DOCKER_TAG) .
+	docker/gen-lock --check
+	@git diff --quiet HEAD -- || echo "note: uncommitted changes are NOT in the image (built from $(BUILD_REF))"
+	git archive --format=tar $(BUILD_REF) -- $(IMAGE_PATHSPEC) | docker build --pull -f docker/Dockerfile -t $(DOCKER_IMAGE):$(DOCKER_TAG) -
+	docker/check-image $(DOCKER_IMAGE):$(DOCKER_TAG) $(BUILD_REF)
 
 ## docker-run - Run the image against ./data/h5adstore + ./data/genesetstore on $(DOCKER_PORT)
 docker-run:
