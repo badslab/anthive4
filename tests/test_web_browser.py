@@ -8940,3 +8940,64 @@ def test_basic_mode_admin_reaches_the_admin_pages(client, monkeypatch):
     monkeypatch.setattr(browser, "_auth_settings_cfg", [{"mode": "basic", "admins": {"boss"}}])
     assert client.get("/admin/feedback", headers={"Remote-User": "boss"}).status_code == 200
     assert client.get("/admin/feedback", headers={"Remote-User": "someone"}).status_code == 403
+
+
+# ── page routes do not block the event loop (GitLab #29) ──────────────────────
+
+def test_no_async_route_handler_without_await():
+    """Static guard: a route handler that only does sync I/O (_api_get is requests.get) must be a
+    plain def, so FastAPI runs it in the threadpool instead of on the event loop."""
+    import ast
+    tree = ast.parse((_WEB_DIR / "browser.py").read_text())
+    offenders = []
+    for node in tree.body:
+        if isinstance(node, ast.AsyncFunctionDef) and node.name != "_bind_request_identity":
+            if not any(isinstance(sub, (ast.Await, ast.AsyncFor, ast.AsyncWith)) for sub in ast.walk(node)):
+                offenders.append(node.name)
+    assert offenders == []
+
+
+def test_slow_api_does_not_serialise_page_requests(monkeypatch):
+    """Four concurrent page requests against a fake API whose /databases takes 0.5 s finish in about
+    the time of one, and each handler still forwards its own visitor's identity."""
+    import asyncio
+    import threading
+    import time as time_module
+    import httpx
+    from fastapi import FastAPI
+
+    seen = []
+    seen_lock = threading.Lock()
+
+    def slow_api(api_url, path, **kwargs):
+        with seen_lock:
+            seen.append(browser._forwarded_identity())
+        if path == "/databases":
+            time_module.sleep(0.5)
+        return _fake_api_get(api_url, path, **kwargs)
+    monkeypatch.setattr(browser, "_api_get", slow_api)
+
+    app = FastAPI()
+    app.state.api_url = "http://testapi"
+    app.state.reports = []
+    app.state.genesets_available = True
+    app.include_router(browser.router)
+
+    async def run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://web") as http:
+            users = [{"Remote-User": f"user{i}"} for i in range(3)] + [{}]
+            started = time_module.monotonic()
+            responses = await asyncio.gather(*(http.get("/collections", headers=h) for h in users))
+            return time_module.monotonic() - started, responses
+
+    elapsed, responses = asyncio.run(run())
+    assert all(resp.status_code == 200 for resp in responses)
+    assert elapsed < 1.5, f"requests were serialised: {elapsed:.2f} s for 4 requests"
+    assert {"Remote-User": "user0"} in seen and {"Remote-User": "user2"} in seen
+    assert {"X-Anthive-Anonymous": "1"} in seen
+
+
+def test_ant_browse_genesets_probe_runs_off_the_event_loop():
+    text = (_WEB_DIR / "ant-browse").read_text()
+    assert "await run_in_threadpool(browser_module.refresh_genesets_available" in text

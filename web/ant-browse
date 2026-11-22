@@ -71,6 +71,7 @@ def create_app(api_url: str) -> FastAPI:
     # Browsers were caching the old plot.html and silently running stale
     # JS even after a server-side update; this prevents that.  Static
     # assets (CSS/JS/images) are unaffected — they have their own URLs.
+    from starlette.concurrency import run_in_threadpool
     from starlette.middleware.base import BaseHTTPMiddleware
 
     class _NoCacheHTMLMiddleware(BaseHTTPMiddleware):
@@ -90,7 +91,9 @@ def create_app(api_url: str) -> FastAPI:
     # within 5 s without requiring a browse restart.
     class _GenесetsProbeMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request, call_next):
-            browser_module.refresh_genesets_available(request.app.state)
+            # The probe is a blocking requests.get: run it in the threadpool so a slow ant-serve
+            # does not stall the event loop and every other request with it (GitLab #29).
+            await run_in_threadpool(browser_module.refresh_genesets_available, request.app.state)
             return await call_next(request)
 
     app.add_middleware(_GenесetsProbeMiddleware)

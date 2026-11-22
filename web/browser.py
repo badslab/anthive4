@@ -2572,7 +2572,7 @@ def get_collection_datasets(api_url: str, group_id: str) -> tuple:
 # ── routes ─────────────────────────────────────────────────────────────────────
 
 @router.get("/collections", response_class=HTMLResponse)
-async def index(request: Request):
+def index(request: Request):
     """The collection list ("Browse by dataset"; the landing page until the front door took /).
 
     UX shortcut: when the (post-filter) catalog contains exactly one
@@ -2714,7 +2714,7 @@ def _render_front_door(request: Request, error: Optional[str] = None) -> HTMLRes
 
 
 @router.get("/", response_class=HTMLResponse)
-async def front_door(request: Request):
+def front_door(request: Request):
     """The landing page: the configured home collection, else the front door (logo, search box, one
     browse line, example questions that appear after a minute without activity).
 
@@ -2746,7 +2746,7 @@ async def front_door(request: Request):
 
 
 @router.get("/home", response_class=HTMLResponse)
-async def front_door_home(request: Request):
+def front_door_home(request: Request):
     """The front door itself, whatever "/" opens on this site (no redirects, no catalogue call)."""
     return _render_front_door(request)
 
@@ -2872,7 +2872,7 @@ def format_number_count(value: Any) -> str:
 
 
 @router.get("/search", response_class=HTMLResponse)
-async def search_view(request: Request, q: str = '', kind: str = ''):
+def search_view(request: Request, q: str = '', kind: str = ''):
     """Search results for everything the site has, grouped by kind (GET /api/search): the top few per group
     and a "show all N" link that opens one group (``?kind=``). Empty groups are left out."""
     query = (q or '').strip()[:300]
@@ -2945,25 +2945,25 @@ def _browse_view(request: Request, kind: str, key: Optional[str] = None) -> HTML
 
 
 @router.get("/diseases", response_class=HTMLResponse)
-async def browse_diseases(request: Request):
+def browse_diseases(request: Request):
     """Dataset counts per disease (the ``disease`` field of each dataset)."""
     return _browse_view(request, 'disease')
 
 
 @router.get("/diseases/{key:path}", response_class=HTMLResponse)
-async def browse_disease(request: Request, key: str):
+def browse_disease(request: Request, key: str):
     """The datasets recorded with one disease."""
     return _browse_view(request, 'disease', key)
 
 
 @router.get("/cell-types", response_class=HTMLResponse)
-async def browse_celltypes(request: Request):
+def browse_celltypes(request: Request):
     """Dataset counts per cell type (the dataset-level ``celltype`` field)."""
     return _browse_view(request, 'celltype')
 
 
 @router.get("/cell-types/{key:path}", response_class=HTMLResponse)
-async def browse_celltype(request: Request, key: str):
+def browse_celltype(request: Request, key: str):
     """The datasets recorded with one cell type."""
     return _browse_view(request, 'celltype', key)
 
@@ -3186,7 +3186,7 @@ def _artefact_view(request: Request, detail: Dict[str, Any], version_payload: Op
 
 
 @router.get("/artefacts/{group_id}/{scope}/{artefact_id}", response_class=HTMLResponse)
-async def artefact_page(request: Request, group_id: str, scope: str, artefact_id: str,
+def artefact_page(request: Request, group_id: str, scope: str, artefact_id: str,
                         version: Optional[int] = None):
     """One artefact: what it is, what it was made from, its versions and files (preview view)."""
     for part in (group_id, scope, artefact_id):
@@ -3379,7 +3379,7 @@ def _journal_csv_param(value: Optional[str], allowed: Any) -> str:
 
 
 @router.get("/journal/list", response_class=HTMLResponse)
-async def journal_list_fragment(request: Request, db_id: str, category: Optional[str] = None,
+def journal_list_fragment(request: Request, db_id: str, category: Optional[str] = None,
                                 kind: Optional[str] = None, status: Optional[str] = None,
                                 before_id: Optional[int] = None, v: Optional[str] = None):
     """The entries of one dataset's journal as an HTML fragment for the Journal tab (preview view ``journal``)."""
@@ -3427,7 +3427,7 @@ async def journal_list_fragment(request: Request, db_id: str, category: Optional
 
 
 @router.get("/journal/open", response_class=HTMLResponse)
-async def journal_open_view(request: Request, category: Optional[str] = None, target_type: Optional[str] = None):
+def journal_open_view(request: Request, category: Optional[str] = None, target_type: Optional[str] = None):
     """Open and acknowledged reports across the site (preview view ``journal-open``)."""
     journal_status = _journal_status(request)
     if journal_status is None:
@@ -3470,7 +3470,7 @@ async def journal_open_view(request: Request, category: Optional[str] = None, ta
 
 
 @router.get("/browse/{browse_id}", response_class=HTMLResponse)
-async def folder_view(request: Request, browse_id: str):
+def folder_view(request: Request, browse_id: str):
     group_id = _path_param(browse_id)
 
     try:
@@ -3570,7 +3570,7 @@ def _collection_visible(request: Request, group_key: str) -> bool:
 
 
 @router.get("/browse/{browse_id}/static/{filename}")
-async def group_static_download(request: Request, browse_id: str, filename: str):
+def group_static_download(request: Request, browse_id: str, filename: str):
     """Serve a file from ``data/h5adstore/{group}/static/`` as a download.
 
     Safety: rejects any name that would escape the static dir (path segments,
@@ -3600,7 +3600,7 @@ async def group_static_download(request: Request, browse_id: str, filename: str)
 
 
 @router.get("/admin/edit/{browse_id}", response_class=HTMLResponse)
-async def edit_collection_view(request: Request, browse_id: str):
+def edit_collection_view(request: Request, browse_id: str):
     """Admin-only editor for a collection's index.md (frontmatter + markdown
     body). Loads/saves via ant-serve's /collections/{group}/source endpoint,
     which writes to disk. The /admin/* path is also gated at the proxy."""
@@ -3703,7 +3703,7 @@ def datasets_redirect():
 
 
 @router.get("/browse/{folder_browse_id}/{dataset_browse_id}/plot/donor", response_class=HTMLResponse, dependencies=[Depends(_require_ui('facets'))])
-async def donor_plot_view(request: Request, folder_browse_id: str, dataset_browse_id: str):
+def donor_plot_view(request: Request, folder_browse_id: str, dataset_browse_id: str):
     """Per donor plot page of one gene or gene set for one facet and cell type of this dataset (the values the facet test
     used), built on the plot page shell. The image comes from ``/api/facets/{facet}/donor-plot.{fmt}`` with ``db_id``.
 
@@ -3747,7 +3747,7 @@ async def donor_plot_view(request: Request, folder_browse_id: str, dataset_brows
 
 @router.get("/browse/{folder_browse_id}/{dataset_browse_id}/plot/{geom}",
             response_class=HTMLResponse)
-async def plot_view(request: Request, folder_browse_id: str,
+def plot_view(request: Request, folder_browse_id: str,
                     dataset_browse_id: str, geom: str):
     """Render the interactive plot form for one geom on one dataset."""
     if geom not in _PLOT_GEOMS_UI:
@@ -3845,7 +3845,7 @@ async def plot_view(request: Request, folder_browse_id: str,
 
 @router.get("/browse/{folder_browse_id}/{dataset_browse_id}/de/{study}",
             response_class=HTMLResponse)
-async def de_study_view(request: Request, folder_browse_id: str,
+def de_study_view(request: Request, folder_browse_id: str,
                         dataset_browse_id: str, study: str):
     """Per-study DE explorer: term → contrast tree + a sortable/filterable gene
     table.  All the term/contrast/gene fetching happens client-side against the
@@ -3919,7 +3919,7 @@ def _annotation_columns(obs_columns: List[Dict[str, str]]) -> List[Dict[str, str
 
 
 @router.get("/browse/{folder_browse_id}/{dataset_browse_id:path}", response_class=HTMLResponse)
-async def dataset_view(request: Request, folder_browse_id: str, dataset_browse_id: str):
+def dataset_view(request: Request, folder_browse_id: str, dataset_browse_id: str):
     group_id = _path_param(folder_browse_id)
     file_id = _path_param(dataset_browse_id)
     db_id = f"{group_id}/{file_id}"
@@ -4265,7 +4265,7 @@ async def dataset_view(request: Request, folder_browse_id: str, dataset_browse_i
 
 
 @router.get("/admin/edit/{folder_browse_id}/{dataset_browse_id}", response_class=HTMLResponse)
-async def edit_dataset_view(request: Request, folder_browse_id: str, dataset_browse_id: str):
+def edit_dataset_view(request: Request, folder_browse_id: str, dataset_browse_id: str):
     """Admin-only editor for a dataset's .md (curatable fields + markdown body).
     Most of the .md is machine-generated (id/sha256/n_obs/layer_stats/…) and is
     shown read-only or hidden; biology annotation lives in the .mus sidecar, not
@@ -4284,7 +4284,7 @@ async def edit_dataset_view(request: Request, folder_browse_id: str, dataset_bro
 # ── geneset routes ─────────────────────────────────────────────────────────────
 
 @router.get("/about", response_class=HTMLResponse)
-async def about_view(request: Request):
+def about_view(request: Request):
     """Static 'about anthive' page — logo, what-it-is, live catalogue counts."""
     api_url = _api_url(request)
     n_datasets = n_collections = api_version = None
@@ -4310,13 +4310,13 @@ async def about_view(request: Request):
 
 
 @router.get("/privacy", response_class=HTMLResponse)
-async def privacy_view(request: Request):
+def privacy_view(request: Request):
     """Chat-assistant privacy & data-handling note. Draft copy — to be revised."""
     return templates.TemplateResponse(request, "privacy.html", {})
 
 
 @router.get("/help", response_class=HTMLResponse)
-async def help_view(request: Request):
+def help_view(request: Request):
     """User-facing cheat-sheet: what the site is, how to navigate, what the
     dataset tabs mean, facets, icons, and where preferences live.
 
@@ -4409,7 +4409,7 @@ def _site_base_url(request: Request, configured: str = '') -> str:
 
 
 @router.get("/api-guide", response_class=HTMLResponse, dependencies=[Depends(_require_ui('api'))])
-async def api_guide_view(request: Request):
+def api_guide_view(request: Request):
     """How to use the REST API: login, first curl calls, pyvark, vark.
 
     The top-bar 'API' link and the user-menu 'API' entry land here; the page
@@ -4443,7 +4443,7 @@ async def api_guide_view(request: Request):
 
 
 @router.get("/settings", response_class=HTMLResponse)
-async def settings_view(request: Request):
+def settings_view(request: Request):
     """User-preferences page (per-browser, localStorage-only).
 
     Renders a shell with two controls:
@@ -4462,7 +4462,7 @@ async def settings_view(request: Request):
 
 
 @router.get("/admin/feedback", response_class=HTMLResponse)
-async def admin_feedback_view(request: Request):
+def admin_feedback_view(request: Request):
     """Admin-only triage of chat-assistant feedback flags. The rows are fetched
     client-side from the admin-gated GET /chat/feedback (which carries the
     flagged assistant message content); this route only renders the shell and
@@ -4565,7 +4565,7 @@ Safety rules. Follow them for the whole session.
 
 
 @router.get("/account/mcp", response_class=HTMLResponse, dependencies=[Depends(_require_ui('mcp'))])
-async def account_mcp_view(request: Request):
+def account_mcp_view(request: Request):
     """The signed-in user's private MCP link: create, show, copy, rotate,
     revoke, plus per-client setup snippets and the 'set up with one paste'
     agent prompt. Everything secret is fetched client-side from ant-serve's
@@ -4590,7 +4590,7 @@ async def account_mcp_view(request: Request):
 
 
 @router.get("/admin/mcp-links", dependencies=[Depends(_require_ui('mcp'))])
-async def admin_mcp_links_view(request: Request):
+def admin_mcp_links_view(request: Request):
     """The admin overview now lives on /account/mcp (section #all)."""
     return RedirectResponse("/account/mcp#all", status_code=307)
 
@@ -4600,7 +4600,7 @@ LANDING_EXAMPLE_GENES = ('PTPRG', 'APOE', 'TREM2', 'GFAP', 'MEIS1', 'CD9', 'P2RY
 
 
 @router.get("/genes", response_class=HTMLResponse)
-async def gene_index_view(request: Request, q: Optional[str] = None):
+def gene_index_view(request: Request, q: Optional[str] = None):
     """Gene atlas entry page: a search form that leads to /genes/{gene}.
 
     The top-bar "genes" link lands here. A submitted ``?q=`` (one gene or a
@@ -4622,7 +4622,7 @@ async def gene_index_view(request: Request, q: Optional[str] = None):
 
 
 @router.get("/genes/{gene}", response_class=HTMLResponse)
-async def gene_view(request: Request, gene: str):
+def gene_view(request: Request, gene: str):
     """Single-gene cross-catalogue atlas — where is {gene} expressed?
 
     Server-renders the shell + a catalogue pill map (db_id → context pills,
@@ -4715,7 +4715,7 @@ def _geneset_search_rows(api_url: str) -> List[Dict[str, Any]]:
 
 
 @router.get("/genesets", response_class=HTMLResponse)
-async def genesets_index(request: Request):
+def genesets_index(request: Request):
     """Genesets landing page.
 
     Renders a drilldown table of studies (one row per study). Filters for
@@ -4814,7 +4814,7 @@ async def genesets_index(request: Request):
 
 
 @router.get("/genesets/variability", response_class=HTMLResponse)
-async def geneset_variability_view(request: Request):
+def geneset_variability_view(request: Request):
     """Fleet-wide module-variability heatmap (REST 2.28 GET /module-variability):
     module × dataset, coloured by how much a chosen tag (braak / sex / cluster /
     …) explains of each module score's variance. Data is fetched client-side
@@ -4835,7 +4835,7 @@ async def geneset_variability_view(request: Request):
 
 
 @router.get("/genesets/starcat/{catalog_id}/modules/{module_name}", response_class=HTMLResponse)
-async def geneset_starcat_module_view(request: Request, catalog_id: str, module_name: str):
+def geneset_starcat_module_view(request: Request, catalog_id: str, module_name: str):
     """One starCAT program (module): its top-N genes with weights, group, and
     biological description. Fetches /api/catalogs/starcat/{catalog_id}/modules/
     {module_name} client-side (REST 2.30). Registered BEFORE the generic
@@ -4847,7 +4847,7 @@ async def geneset_starcat_module_view(request: Request, catalog_id: str, module_
 
 
 @router.get("/facets", response_class=HTMLResponse, dependencies=[Depends(_require_ui('facets'))])
-async def facets_index(request: Request):
+def facets_index(request: Request):
     """Top-level browser for the fleet's ``ant_*`` obs columns.
 
     One row per distinct facet name across all datasets. The heavy lifting
@@ -4881,7 +4881,7 @@ async def facets_index(request: Request):
 
 
 @router.get("/donor-groups", response_class=HTMLResponse)
-async def donor_groups_view(request: Request):
+def donor_groups_view(request: Request):
     """Donor groups: datasets whose donors come from one donor collection,
     each marked primary data, reanalysis or unresolved (GET /donor-groups)."""
     api_url = _api_url(request)
@@ -4900,7 +4900,7 @@ async def donor_groups_view(request: Request):
 
 
 @router.get("/facets/{facet_name}", response_class=HTMLResponse, dependencies=[Depends(_require_ui('facets'))])
-async def facet_detail_view(request: Request, facet_name: str):
+def facet_detail_view(request: Request, facet_name: str):
     """Per-facet drilldown page.
 
     Header stats, value distribution across all carriers, and the top
@@ -4976,7 +4976,7 @@ async def facet_detail_view(request: Request, facet_name: str):
 
 
 @router.get("/facets/{facet_name}/effects-table", response_class=HTMLResponse, dependencies=[Depends(_require_ui('facets'))])
-async def facet_effects_table(request: Request, facet_name: str):
+def facet_effects_table(request: Request, facet_name: str):
     """HTML fragment: the per dataset and cell type effects table of one facet.
 
     Fetched by ``facet.html`` after the page has rendered, because the
@@ -5659,7 +5659,7 @@ def _preselect_cell_types(metadata: Dict[str, Any]) -> List[str]:
 
 
 @router.get("/genesets/{study}/{experiment}", response_class=HTMLResponse)
-async def geneset_experiment_view(request: Request, study: str, experiment: str):
+def geneset_experiment_view(request: Request, study: str, experiment: str):
     api_url = _api_url(request)
     try:
         payload = _api_get(api_url, f'/genesets/{url_quote(study, safe="")}/{url_quote(experiment, safe="")}')
@@ -5732,7 +5732,7 @@ def _geneset_provenance(api_url: str, payload: Dict[str, Any], study: str, exper
 
 
 @router.get("/genesets/{study}/{experiment}/{name}", response_class=HTMLResponse)
-async def geneset_view(request: Request, study: str, experiment: str, name: str):
+def geneset_view(request: Request, study: str, experiment: str, name: str):
     api_url = _api_url(request)
     try:
         payload = _api_get(api_url, f'/genesets/{url_quote(study, safe="")}/{url_quote(experiment, safe="")}/'
@@ -5782,7 +5782,7 @@ async def geneset_view(request: Request, study: str, experiment: str, name: str)
 
 
 @router.get("/genesets/{study}", response_class=HTMLResponse)
-async def geneset_study_view(request: Request, study: str):
+def geneset_study_view(request: Request, study: str):
     """Per-study drilldown of experiments and their genesets.
 
     Reached from a row click on the ``/genesets`` landing table. Renders a
@@ -6933,7 +6933,7 @@ _TOPIC_FIELDS = [('celltypes', 'Cell types', 'anthive_celltypes'),
 
 
 @router.get("/papers/{citekey}", response_class=HTMLResponse)
-async def paper_view(request: Request, citekey: str):
+def paper_view(request: Request, citekey: str):
     api_url = _api_url(request)
     try:
         record = _api_get(api_url, f'/papers/{url_quote(citekey, safe="")}')
@@ -6987,7 +6987,7 @@ async def paper_view(request: Request, citekey: str):
 
 
 @router.get("/library", response_class=HTMLResponse)
-async def library_view(request: Request):
+def library_view(request: Request):
     error = None
     try:
         payload = _api_get(_api_url(request), '/papers') or {}
