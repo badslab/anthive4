@@ -8818,6 +8818,44 @@ def test_folder_view_marks_a_qc_companion(client, monkeypatch):
     assert 'class="badge-qc"' in text and '>QC companion of GroupA/ds1</span>' in text
 
 
+# ── path parameters are decoded once and cannot reshape API paths (GitLab #72) ──
+
+@pytest.mark.parametrize("url", [
+    "/browse/GroupA/ds1%253Fx=1",              # used to become ds1?x=1 in the API path
+    "/browse/GroupA/..%252Fsecret",
+    "/browse/GroupA%253F/ds1",
+    "/browse/GroupA/ds1%23frag/plot/scatter",
+    "/browse/GroupA/ds1/de/st%253Fx",
+    "/browse/GroupA%2523",
+])
+def test_path_params_are_not_unquoted_twice(client, monkeypatch, url):
+    paths = []
+
+    def fake(api_url, path, **kwargs):
+        paths.append(path)
+        return _fake_api_get(api_url, path, **kwargs)
+    monkeypatch.setattr(browser, "_api_get", fake)
+    resp = client.get(url)
+    assert resp.status_code == 404
+    assert not any("?" in path or "#" in path for path in paths), paths
+
+
+def test_path_param_keeps_nested_dataset_ids(client):
+    assert browser._path_param("sub/ds4") == "sub/ds4"
+    assert client.get("/browse/GroupA/sub/ds4").status_code == 200
+
+
+def test_geneset_path_segments_are_quoted(client, monkeypatch):
+    paths = []
+
+    def fake(api_url, path, **kwargs):
+        paths.append(path)
+        return _fake_api_get(api_url, path, **kwargs)
+    monkeypatch.setattr(browser, "_api_get", fake)
+    client.get("/genesets/StudyX/Exp1%3Fq=1/gs_up")
+    assert "/genesets/StudyX/Exp1%3Fq%3D1/gs_up" in paths
+
+
 # ── ant-browse sends no CORS headers (GitLab #30) ─────────────────────────────
 
 def test_ant_browse_does_not_grant_cross_origin_reads():

@@ -15,7 +15,7 @@ import time
 import unicodedata
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import parse_qsl, quote as url_quote, unquote, urlencode
+from urllib.parse import parse_qsl, quote as url_quote, urlencode
 
 import contextvars
 
@@ -624,6 +624,23 @@ except Exception:  # config unavailable (tests import this module bare)
 
 
 # ── misc helpers ───────────────────────────────────────────────────────────────
+
+_PATH_PARAM_BAD = re.compile(r'[?#%\\\x00-\x1f\x7f]')
+
+
+def _path_param(value: str) -> str:
+    """A path parameter of a page route, as Starlette already decoded it once (GitLab #72).
+
+    It is not unquoted a second time (``%253F`` used to become ``?``) and it goes into API paths
+    as is, so values that would change the API path are refused with a 404: ``?``, ``#``, ``%``,
+    backslash, control characters and ``.`` / ``..`` segments. Dataset and collection ids never
+    hold them.
+    """
+    from fastapi import HTTPException  # noqa: PLC0415
+    if not value or _PATH_PARAM_BAD.search(value) or any(part in ('.', '..') for part in value.split('/')):
+        raise HTTPException(status_code=404, detail="not found")
+    return value
+
 
 def _as_list(value) -> list:
     """Normalise a scalar-or-list field to a Python list."""
@@ -3438,7 +3455,7 @@ async def journal_open_view(request: Request, category: Optional[str] = None, ta
 
 @router.get("/browse/{browse_id}", response_class=HTMLResponse)
 async def folder_view(request: Request, browse_id: str):
-    group_id = unquote(browse_id)
+    group_id = _path_param(browse_id)
 
     try:
         datasets, description_html, collection_meta = get_collection_datasets(_api_url(request), group_id)
@@ -3544,8 +3561,8 @@ async def group_static_download(request: Request, browse_id: str, filename: str)
     absolute paths) or that matches the sitewide hidden-download filter. The
     file must actually live under the resolved static directory."""
     from fastapi import HTTPException
-    group_id = unquote(browse_id)
-    name = unquote(filename)
+    group_id = _path_param(browse_id)
+    name = _path_param(filename)
     if '/' in name or '\\' in name or name in ('.', '..') or _is_download_hidden(name):
         raise HTTPException(status_code=404, detail="not found")
     resolved = _resolve_static_dir(group_id, request.app.state.api_url)
@@ -3571,7 +3588,7 @@ async def edit_collection_view(request: Request, browse_id: str):
     """Admin-only editor for a collection's index.md (frontmatter + markdown
     body). Loads/saves via ant-serve's /collections/{group}/source endpoint,
     which writes to disk. The /admin/* path is also gated at the proxy."""
-    group_id = unquote(browse_id)
+    group_id = _path_param(browse_id)
     if not _is_admin(request):
         return _error_page(request, "Not authorized — admin only.", 403)
     # Datasets in this collection → options for the default_dataset dropdown
@@ -3677,8 +3694,8 @@ async def donor_plot_view(request: Request, folder_browse_id: str, dataset_brows
     Query: ``facet``, ``cell_type`` and ``gene``, or ``module`` (``Study/Experiment/name``) with ``method`` and ``source``.
     Registered before ``plot_view`` so 'donor' is not read as a geom.
     """
-    group_id = unquote(folder_browse_id)
-    file_id = unquote(dataset_browse_id)
+    group_id = _path_param(folder_browse_id)
+    file_id = _path_param(dataset_browse_id)
     db_id = f"{group_id}/{file_id}"
     api_url = _api_url(request)
     params = request.query_params
@@ -3720,10 +3737,10 @@ async def plot_view(request: Request, folder_browse_id: str,
     if geom not in _PLOT_GEOMS_UI:
         return _error_page(request, f"There is no plot type '{geom}'.", 404,
                            hint='Open the dataset and pick a plot from its visualize menu.',
-                           back=(f"/browse/{unquote(folder_browse_id)}/{unquote(dataset_browse_id)}", 'back to the dataset'))
+                           back=(f"/browse/{folder_browse_id}/{dataset_browse_id}", 'back to the dataset'))
 
-    group_id = unquote(folder_browse_id)
-    file_id = unquote(dataset_browse_id)
+    group_id = _path_param(folder_browse_id)
+    file_id = _path_param(dataset_browse_id)
     db_id = f"{group_id}/{file_id}"
     api_url = _api_url(request)
 
@@ -3818,9 +3835,9 @@ async def de_study_view(request: Request, folder_browse_id: str,
     table.  All the term/contrast/gene fetching happens client-side against the
     /de/{study}/… endpoints; this handler just resolves the study metadata and
     the breadcrumb context."""
-    group_id = unquote(folder_browse_id)
-    file_id = unquote(dataset_browse_id)
-    study_id = unquote(study)
+    group_id = _path_param(folder_browse_id)
+    file_id = _path_param(dataset_browse_id)
+    study_id = _path_param(study)
     db_id = f"{group_id}/{file_id}"
     api_url = _api_url(request)
 
@@ -3887,8 +3904,8 @@ def _annotation_columns(obs_columns: List[Dict[str, str]]) -> List[Dict[str, str
 
 @router.get("/browse/{folder_browse_id}/{dataset_browse_id:path}", response_class=HTMLResponse)
 async def dataset_view(request: Request, folder_browse_id: str, dataset_browse_id: str):
-    group_id = unquote(folder_browse_id)
-    file_id = unquote(dataset_browse_id)
+    group_id = _path_param(folder_browse_id)
+    file_id = _path_param(dataset_browse_id)
     db_id = f"{group_id}/{file_id}"
     api_url = _api_url(request)
 
@@ -4237,8 +4254,8 @@ async def edit_dataset_view(request: Request, folder_browse_id: str, dataset_bro
     Most of the .md is machine-generated (id/sha256/n_obs/layer_stats/…) and is
     shown read-only or hidden; biology annotation lives in the .mus sidecar, not
     here. Loads/saves via ant-serve GET/PUT /databases/{db_id}/source."""
-    group_id = unquote(folder_browse_id)
-    file_id = unquote(dataset_browse_id)
+    group_id = _path_param(folder_browse_id)
+    file_id = _path_param(dataset_browse_id)
     if not _is_admin(request):
         return _error_page(request, "Not authorized — admin only.", 403)
     return templates.TemplateResponse(request, "edit_dataset.html", {
@@ -5629,7 +5646,7 @@ def _preselect_cell_types(metadata: Dict[str, Any]) -> List[str]:
 async def geneset_experiment_view(request: Request, study: str, experiment: str):
     api_url = _api_url(request)
     try:
-        payload = _api_get(api_url, f'/genesets/{study}/{experiment}')
+        payload = _api_get(api_url, f'/genesets/{url_quote(study, safe="")}/{url_quote(experiment, safe="")}')
     except Exception as error:
         print(f"API error: {error}")
         return templates.TemplateResponse(
@@ -5702,7 +5719,8 @@ def _geneset_provenance(api_url: str, payload: Dict[str, Any], study: str, exper
 async def geneset_view(request: Request, study: str, experiment: str, name: str):
     api_url = _api_url(request)
     try:
-        payload = _api_get(api_url, f'/genesets/{study}/{experiment}/{name}')
+        payload = _api_get(api_url, f'/genesets/{url_quote(study, safe="")}/{url_quote(experiment, safe="")}/'
+                                    f'{url_quote(name, safe="")}')
     except Exception as error:
         print(f"API error: {error}")
         return templates.TemplateResponse(
@@ -5816,7 +5834,7 @@ async def geneset_study_view(request: Request, study: str):
         meta: Dict[str, Any] = {}
         body_html = ''
         try:
-            exp_payload = _api_get(api_url, f'/genesets/{study}/{exp_name}') or {}
+            exp_payload = _api_get(api_url, f'/genesets/{url_quote(study, safe="")}/{url_quote(exp_name, safe="")}') or {}
             meta = exp_payload.get('metadata') or {}
             body_html = _store_markdown(exp_payload.get('body') or '')
         except Exception as error:
