@@ -47,6 +47,9 @@ older than `mcp.groups_max_age_hours` (default 24) and says so in a new field `g
 refreshed by any signed-in request of the owner, so someone removed from a group loses that group over MCP
 within a day. An MCP-only user who never opens the site keeps public rights only until they sign in again.
 
+`/internal/mcp/verify` also returns `is_admin` by ant-serve's own rule, so a basic-auth admin (named in
+`auth.admins`, no groups) gets the admin tools over MCP, and may upload papers there as over REST (GitLab #49).
+
 **DE names (GitLab #6).** A deposited DE table whose term, contrast or gene names hold markup, quote or
 control characters (`< > " ' ` & `) now fails the new check `de.names`. The DE browser page escapes every
 name it shows, so a hostile name in a link or in older data is shown as text.

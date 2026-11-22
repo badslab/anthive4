@@ -254,7 +254,7 @@ _SERVE_WANTED = {
     'rotate_one_mcp_link', 'revoke_one_mcp_link', 'admin_revoke_one_mcp_link',
     '_chat_user_from_request', '_require_admin', '_UI_SETTINGS', '_ui_settings',
     '_mcp_groups_max_age_hours', '_mcp_groups_seen', '_MCP_GROUPS_REFRESH_SECONDS', '_refresh_mcp_groups',
-    '_McpGroupsRefresh',
+    '_McpGroupsRefresh', '_identity_is_admin',
 }
 
 INTERNAL = 'internal-test-secret'
@@ -365,7 +365,7 @@ def test_internal_verify_needs_secret(tmp_path, monkeypatch):
     assert bad.status_code == 401
     good = client.post('/internal/mcp/verify', json={'token': token, 'client_ip': '9.9.9.9'},
                        headers={'X-Anthive-Internal': INTERNAL})
-    assert good.status_code == 200 and good.json() == {'user': 'alice', 'groups': ['users'], 'groups_stale': False}
+    assert good.status_code == 200 and good.json() == {'user': 'alice', 'groups': ['users'], 'groups_stale': False, 'is_admin': False}
     nope = client.post('/internal/mcp/verify', json={'token': token[:-1] + 'x'},
                        headers={'X-Anthive-Internal': INTERNAL})
     assert nope.status_code == 401
@@ -405,7 +405,7 @@ def test_a_stale_group_snapshot_gives_no_groups(tmp_path, monkeypatch):
     store = namespace['_get_mcp_link_store']()
     with sqlite3.connect(store.db_path) as connection:
         connection.execute("UPDATE mcp_links SET groups_at = '2020-01-01T00:00:00+00:00'")
-    assert verify() == {'user': 'alice', 'groups': [], 'groups_stale': True}
+    assert verify() == {'user': 'alice', 'groups': [], 'groups_stale': True, 'is_admin': False}
 
 
 def test_a_signed_in_request_refreshes_the_group_copy(tmp_path, monkeypatch):
@@ -657,6 +657,17 @@ def test_admin_only_tool_set():
     assert mod._is_admin({'user': 'r', 'groups': ['Admins']})
     assert not mod._is_admin({'user': 'a', 'groups': ['users']})
     assert not mod._is_admin(None)
+    assert mod._is_admin({'user': 'basic-admin', 'groups': [], 'is_admin': True})    # GitLab #49
+
+
+def test_verify_reports_the_server_admin_rule(tmp_path, monkeypatch):
+    """GitLab #49: a basic-auth admin (auth.admins, no groups) is an admin over MCP too."""
+    app, namespace = _serve_app(tmp_path, monkeypatch)
+    rule = namespace['_identity_is_admin']
+    monkeypatch.setitem(namespace, 'get_auth_settings', lambda cfg=None: {'mode': 'basic', 'admins': ['root']})
+    assert rule('root', []) and not rule('alice', []) and rule('alice', ['Admins'])
+    monkeypatch.setitem(namespace, 'get_auth_settings', lambda cfg=None: {'mode': 'none', 'admins': ['root']})
+    assert not rule('root', ['admins'])
 
 
 def test_client_snippets_cover_common_clients():

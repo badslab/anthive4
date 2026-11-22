@@ -3174,7 +3174,20 @@ def verify_mcp_link(body: McpVerifyRequest, request: Request):
     # The groups are a copy of the owner's last login. A copy older than mcp.groups_max_age_hours gives no
     # groups at all (public rights) until the owner signs in again (GitLab #14).
     fresh = record.groups_fresh(_mcp_groups_max_age_hours())
-    return {"user": record.user, "groups": record.groups if fresh else [], "groups_stale": not fresh}
+    groups = record.groups if fresh else []
+    return {"user": record.user, "groups": groups, "groups_stale": not fresh,
+            "is_admin": _identity_is_admin(record.user, groups)}
+
+
+def _identity_is_admin(user: str, groups: List[str]) -> bool:
+    """``_require_admin``'s rule for a user and groups that did not come in this request's headers
+    (an MCP link's owner; GitLab #49)."""
+    auth = get_auth_settings()
+    if auth['mode'] == 'none' or not user:
+        return False
+    if 'admins' in {g.strip().lower() for g in groups}:
+        return True
+    return auth['mode'] == 'basic' and not groups and user in auth['admins']
 
 
 def _mcp_groups_max_age_hours() -> float:

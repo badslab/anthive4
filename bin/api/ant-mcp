@@ -117,7 +117,11 @@ def _dataset_path(db_id: str) -> str:
 
 
 def _is_admin(identity: Optional[dict]) -> bool:
-    return bool(identity) and 'admins' in {g.lower() for g in identity.get('groups', [])}
+    """ant-serve's admin rule, as its /internal/mcp/verify reports it (``is_admin``: the admins group, or a
+    basic-auth user named in auth.admins); the group test stays for an older ant-serve (GitLab #49)."""
+    if not identity:
+        return False
+    return bool(identity.get('is_admin')) or 'admins' in {g.lower() for g in identity.get('groups', [])}
 
 
 # Tools about adding papers: only visible to users in library_upload_groups
@@ -138,7 +142,10 @@ def _upload_groups() -> set:
 def _may_upload(identity: Optional[dict]) -> bool:
     if not identity:
         return False
-    return bool({g.lower() for g in identity.get('groups', [])} & _upload_groups())
+    allowed = _upload_groups()
+    if {g.lower() for g in identity.get('groups', [])} & allowed:
+        return True
+    return 'admins' in allowed and _is_admin(identity)   # basic auth: auth.admins have no groups (as ant-serve)
 
 
 # Read-only views of the caller's own dataset deposits (REST 2.46): only
