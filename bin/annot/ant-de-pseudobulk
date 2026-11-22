@@ -184,7 +184,8 @@ def build_pseudobulk(
     for i, sample in enumerate(samples):
         cell_idx = idx_map.loc[sample]
         n_cells_per_sample[i] = len(cell_idx)
-        sums[i, :] = np.asarray(counts[cell_idx, :].sum(axis=0, dtype=np.float64)).ravel()
+        # cast first: older scipy ignores dtype= in a sparse sum and adds in float32
+        sums[i, :] = np.asarray(counts[cell_idx, :].astype(np.float64).sum(axis=0)).ravel()
     if not np.isfinite(sums).all() or (sums < 0).any():
         _die(f"layer {counts_layer!r} holds negative or non-finite values; pseudobulk needs raw counts")
     off_integer = np.abs(sums - np.round(sums))
