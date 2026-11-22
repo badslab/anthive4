@@ -1086,8 +1086,9 @@ SMTP_PASSWORD_FILE_IN_AUTHELIA = '/config/secrets/smtp'
 
 def _smtp_needs_password(site: dict) -> bool:
     """auth.mode authelia with auth.smtp and a username: Authelia logs in to the SMTP server."""
-    smtp = site['auth'].get('smtp')
-    return (site['auth']['mode'] == 'authelia' and isinstance(smtp, dict)
+    auth = site.get('auth') or {}
+    smtp = auth.get('smtp')
+    return (auth.get('mode') == 'authelia' and isinstance(smtp, dict)
             and bool(smtp.get('address')) and bool(smtp.get('username')))
 
 
