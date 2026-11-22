@@ -130,6 +130,37 @@ def iter_h5adstore(root: Path) -> Iterator[H5adEntry]:
         )
 
 
+def iter_catalog_entries(root: Path, include_inactive: bool = False) -> Iterator[H5adEntry]:
+    """One H5adEntry per dataset, with the db_id ant-serve serves it under.
+
+    Same walk as ant-serve's catalog scan (``catalog_dataset_mds``: no ``_``
+    folders, no ``static/`` or store-root documents, inactive datasets only
+    with ``include_inactive``) and the same id rule (``_resolve_db_id``): the
+    ``group_id`` of the ``index.md`` next to the ``.md``, else
+    ``generate_group_id`` of the top-level folder; the ``id`` of the ``.md``,
+    else ``generate_file_id`` of its stem; a second dataset with an id
+    already taken gets the path id ``<folder>/<stem>`` (GitLab #24).
+    """
+    from md_check import generate_file_id, generate_group_id  # noqa: PLC0415 (import cycle)
+    seen: set = set()
+    for _item, md_path, rel in catalog_dataset_mds(Path(root), include_inactive=include_inactive):
+        try:
+            data_meta, _ = parse_md_file(md_path)
+            index_meta, _ = parse_md_file(md_path.parent / 'index.md')
+        except Exception:
+            continue
+        top_level = rel.parts[0] if len(rel.parts) > 1 else rel.stem
+        group_id = str(index_meta.get('group_id') or '').strip() or generate_group_id(top_level)
+        file_id = str(data_meta.get('id') or '').strip() or generate_file_id(rel.stem)
+        db_id = f"{group_id}/{file_id}"
+        if db_id in seen:
+            db_id = str(rel.with_suffix(''))
+        seen.add(db_id)
+        yield H5adEntry(db_id=db_id, md_path=md_path, h5ad_path=md_path.with_suffix('.h5ad'),
+                        duckdb_path=md_path.with_suffix('.duckdb'), group_id=group_id, file_id=file_id,
+                        study=rel.parts[0], stem=md_path.stem)
+
+
 def find_h5ad(root: Path, db_id_or_path: str) -> Optional[H5adEntry]:
     """
     Resolve a db_id to an H5adEntry. Accepts three forms:
@@ -199,8 +230,11 @@ def find_h5ad(root: Path, db_id_or_path: str) -> Optional[H5adEntry]:
         except OSError:
             pass
 
-    # ID forms.
-    for entry in iter_h5adstore(root):
+    # ID forms: the catalog's walk and id rule (generated ids included,
+    # `_` folders and static/ documents excluded), so a dataset ant-serve
+    # serves under a generated id resolves here too (GitLab #24). Inactive
+    # datasets still resolve, as before, for the tools that name one.
+    for entry in iter_catalog_entries(root, include_inactive=True):
         if entry.db_id == target:
             return entry
         if entry.readable_id == target:
