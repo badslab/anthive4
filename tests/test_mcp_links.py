@@ -373,6 +373,14 @@ def test_wrong_internal_secret_rejected_everywhere(tmp_path, monkeypatch):
     assert response.status_code == 401
 
 
+def test_non_ascii_internal_secret_is_a_401_not_a_500(tmp_path, monkeypatch):
+    """GitLab #45: a non-ASCII X-Anthive-Internal header made compare_digest raise TypeError (a 500)."""
+    app, _ = _serve_app(tmp_path, monkeypatch)
+    client = TestClient(app, client=('127.0.0.1', 50000), raise_server_exceptions=False)
+    response = client.get('/me/mcp', headers={**ALICE, 'X-Anthive-Internal': 'g\u00e9n\u00e9'.encode('latin-1')})
+    assert response.status_code == 401
+
+
 def test_groups_snapshot_refreshed_on_get(tmp_path, monkeypatch):
     app, namespace = _serve_app(tmp_path, monkeypatch)
     client = _client(app)

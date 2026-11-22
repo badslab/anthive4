@@ -2742,7 +2742,8 @@ def _internal_secret() -> str:
 
 def _has_valid_internal_secret(request: Request) -> bool:
     presented = request.headers.get('X-Anthive-Internal', '')
-    return bool(presented) and hmac.compare_digest(presented, _internal_secret())
+    # bytes, not str: compare_digest raises TypeError on a non-ASCII str (GitLab #45)
+    return bool(presented) and hmac.compare_digest(presented.encode('latin-1'), _internal_secret().encode())
 
 
 class _InternalSecretGuard:
@@ -2755,7 +2756,7 @@ class _InternalSecretGuard:
         if scope['type'] == 'http':
             for key, value in scope.get('headers', []):
                 if key == b'x-anthive-internal':
-                    if not hmac.compare_digest(value.decode('latin-1'), _internal_secret()):
+                    if not hmac.compare_digest(value, _internal_secret().encode()):
                         response = JSONResponse({'detail': 'invalid internal credentials'},
                                                 status_code=401)
                         await response(scope, receive, send)
