@@ -17,15 +17,37 @@
 #   ANTHIVE_STARCATSTORE  optional
 #   ANTHIVE_API_URL       how web/mcp/tools reach ant-serve (http://api:8080)
 #
-# Failures are loud and immediate: a broken mount must not become a restart
-# loop that looks like a flaky service.
+# Failures are loud: a broken mount or config prints one FATAL line and the
+# container exits with code 64. The long-running roles (api, web, mcp) have
+# `restart: unless-stopped`, so compose WILL restart them; that is wanted,
+# because a store that comes back (an NFS mount after a reboot) then heals
+# without a hand. To keep that from becoming a fast loop that looks like a
+# flaky service, those roles wait ANTHIVE_FATAL_BACKOFF seconds (default 60)
+# after the FATAL line before exiting. Meanwhile the healthcheck fails, so
+# `docker compose ps` shows the service unhealthy and `ant-stack up` stops
+# at it; `docker compose logs <service>` shows the FATAL line. One-off
+# commands and `static` exit at once.
 set -euo pipefail
 
 _log()  { printf '[anthive:%s] %s\n' "${ROLE:-init}" "$*" >&2; }
-_die()  { printf '[anthive:%s] FATAL: %s\n' "${ROLE:-init}" "$*" >&2; exit 64; }
+_die()  {
+    printf '[anthive:%s] FATAL: %s\n' "${ROLE:-init}" "$*" >&2
+    case "${ROLE:-}" in
+        api|web|mcp)
+            local backoff="${ANTHIVE_FATAL_BACKOFF:-60}"
+            if [[ "$backoff" =~ ^[0-9]+$ ]] && (( backoff > 0 )); then
+                printf '[anthive:%s] waiting %ss before exiting (ANTHIVE_FATAL_BACKOFF), so the restart policy retries slowly\n' \
+                    "$ROLE" "$backoff" >&2
+                sleep "$backoff"
+            fi
+            ;;
+    esac
+    exit 64
+}
 
 ROLE="${1:-api}"
-HOME_DIR=/opt/anthive4
+# The image tree; overridable only so the tests can run this script outside it.
+HOME_DIR="${ANTHIVE_HOME_DIR:-/opt/anthive4}"
 cd "$HOME_DIR"
 
 mkdir -p /tmp/anthive-links "${MPLCONFIGDIR:-/tmp/matplotlib}" "${NUMBA_CACHE_DIR:-/tmp/numba}"

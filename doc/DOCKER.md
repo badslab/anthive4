@@ -75,8 +75,13 @@ shebangs all keep working without uv or network access in the image.
 Before starting, it checks that `ANTHIVE_CONFIG` is readable and that the
 store mounts exist and are readable by the container's uid, and links them
 under `/tmp/anthive-links/` so the repo-relative defaults
-(`data/h5adstore`) resolve too. A missing mount fails at once with a clear
-message instead of looping through restarts.
+(`data/h5adstore`) resolve too. A missing mount or config prints one
+`FATAL` line and exits with code 64. compose restarts api, web and mcp
+(`restart: unless-stopped`), which is what lets a store that comes back
+later heal by itself, so these roles first wait `ANTHIVE_FATAL_BACKOFF`
+seconds (default 60). The restarts are then slow, the healthcheck marks the
+service unhealthy, and `docker compose logs <service>` shows the reason.
+One-off commands exit at once.
 
 ## The ingest image's R environment
 
