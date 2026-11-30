@@ -570,7 +570,6 @@ ingest-watch-once:
 	$(INGEST_WATCH_ENV) ./bin/ingest/ant-ingest-watch --once
 
 # ingest-watch-status: the items the watcher knows and their states.
-ingest-watch-status: the items the watcher knows and their states.
 ingest-watch-status:
 	$(INGEST_WATCH_ENV) ./bin/ingest/ant-ingest-watch status
 
