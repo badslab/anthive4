@@ -2,6 +2,7 @@
 # /// script
 # dependencies = [
 #   "anndata>=0.12.0,<0.13",
+#   "h5py>=3.8.0,<4",
 #   "numpy>=1.24.0,<2.5",
 #   "pandas>=2.0.0,<3.0",
 #   "pyyaml>=6.0",
@@ -24,7 +25,9 @@ import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
+import anndata
 import duckdb
+import h5py
 import numpy as np
 import pandas as pd
 import scipy.sparse
@@ -45,6 +48,83 @@ from obs_derive_forms import api_source_columns, group_id_for_md
 class ConversionError(Exception):
     """Conversion-related errors"""
     pass
+
+
+class LayerReader:
+    """Expression matrices of one h5ad, read from disk chunk by chunk.
+
+    ``convert_layers`` only ever slices rows, so a CSR matrix stays on disk as
+    an anndata sparse dataset and a dense matrix as an h5py dataset; a chunk
+    costs memory, the whole matrix does not. A CSC matrix (row slices would
+    read every column) is loaded whole, as before. Built either from the open
+    h5ad (``h5_file``) or, for files this route cannot read, from an AnnData
+    already in memory (``adata``).
+    """
+
+    def __init__(self, h5_file: Optional[h5py.File] = None, adata: Optional[anndata.AnnData] = None):
+        self.h5_file = h5_file
+        self.adata = adata
+
+    def get(self, layer_key: str):
+        """The matrix of ``layer_key`` ('X' or a layer name), or None when absent."""
+        if self.h5_file is None:
+            if layer_key == 'X':
+                return self.adata.X
+            return self.adata.layers[layer_key] if layer_key in self.adata.layers else None
+        if layer_key == 'X':
+            element = self.h5_file.get('X')
+        else:
+            layers_group = self.h5_file.get('layers')
+            element = layers_group.get(layer_key) if layers_group is not None else None
+        if element is None:
+            return None
+        if isinstance(element, h5py.Dataset):
+            return element
+        if element.attrs.get('encoding-type') == 'csr_matrix':
+            return anndata.io.sparse_dataset(element)
+        return anndata.io.read_elem(element)
+
+    def close(self) -> None:
+        if self.h5_file is not None:
+            self.h5_file.close()
+            self.h5_file = None
+
+
+def load_h5ad_for_convert(h5ad_path: Path):
+    """Load everything ant-convert needs except the expression matrices.
+
+    obs, var and obsm are read into an AnnData without X; X and the layers
+    stay on disk behind a :class:`LayerReader`. A 1.46 M cell dataset with
+    two 5.8 billion nonzero layers needed over 140 GB with a full
+    ``read_h5ad`` and was killed; this way the peak is one melt chunk.
+    Files without the anndata encoding attributes (pre-0.7 writers) fall
+    back to a full ``load_h5ad``.
+
+    Returns:
+        (adata without X or layers, LayerReader)
+    """
+    try:
+        h5_file = h5py.File(h5ad_path, 'r')
+    except OSError as error:
+        raise H5ADError(f"ERROR: [ant-convert] Failed to open h5ad file\n"
+                        f"Location: {h5ad_path}\nError: {error}")
+    try:
+        if h5_file.attrs.get('encoding-type') != 'anndata':
+            h5_file.close()
+            adata = load_h5ad(h5ad_path)
+            return adata, LayerReader(adata=adata)
+        obs = anndata.io.read_elem(h5_file['obs'])
+        var = anndata.io.read_elem(h5_file['var'])
+        obsm = ({key: anndata.io.read_elem(h5_file['obsm'][key]) for key in h5_file['obsm']}
+                if 'obsm' in h5_file else {})
+        adata = anndata.AnnData(obs=obs, var=var, obsm=obsm)
+    except H5ADError:
+        raise
+    except Exception as error:
+        h5_file.close()
+        raise H5ADError(f"ERROR: [ant-convert] Failed to read obs/var/obsm\n"
+                        f"Location: {h5ad_path}\nError: {error}")
+    return adata, LayerReader(h5_file=h5_file)
 
 
 def apply_layer_cli_overrides(metadata: Dict, include_layers: List[str], exclude_layers: List[str]) -> None:
@@ -283,10 +363,10 @@ def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
     validate_layer_lists(metadata)
 
     # Load h5ad file
-    print(f"[2/7] Loading h5ad file ({format_size(h5ad_size)})...")
+    print(f"[2/7] Loading h5ad file ({format_size(h5ad_size)}; matrices stay on disk)...")
     load_start = time.time()
     try:
-        adata = load_h5ad(h5ad_path)
+        adata, layer_reader = load_h5ad_for_convert(h5ad_path)
     except H5ADError as error:
         raise ConversionError(str(error))
     load_time = time.time() - load_start
@@ -388,7 +468,7 @@ def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
         # Convert layers
         print(f"\n[4/7] Converting layers...")
         if metadata.get('layers_include'):
-            convert_layers(conn, adata, metadata, config, h5ad_path)
+            convert_layers(conn, adata, metadata, config, h5ad_path, layer_reader)
         else:
             print("  (no layers to convert)")
 
@@ -521,6 +601,7 @@ def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
     finally:
         if conn:
             conn.close()
+        layer_reader.close()
         if rebuilding_sentinel.exists():
             try:
                 rebuilding_sentinel.unlink()
@@ -626,7 +707,8 @@ def create_gene_index(conn: duckdb.DuckDBPyConnection, adata) -> None:
 
 
 def convert_layers(conn: duckdb.DuckDBPyConnection, adata, metadata: Dict,
-                   config: Dict, h5ad_path: Path) -> None:
+                   config: Dict, h5ad_path: Path,
+                   layer_reader: Optional[LayerReader] = None) -> None:
     """Write each expression layer to two Parquet sidecars sorted by gene_id and cell_id.
 
     Replaces the old in-DuckDB __layer__<name> table approach with external
@@ -649,7 +731,9 @@ def convert_layers(conn: duckdb.DuckDBPyConnection, adata, metadata: Dict,
         metadata: Dataset metadata dict (contains layers_include, layer_description).
         config: Config dict (contains melt_chunk_size).
         h5ad_path: Absolute path to the .h5ad file; parquets are written as siblings.
+        layer_reader: Where the matrices come from (default: ``adata`` itself).
     """
+    layer_reader = layer_reader or LayerReader(adata=adata)
     layers_include = metadata['layers_include']
     chunk_size = config['melt_chunk_size']
     layer_description = metadata.get('layer_description', {})
@@ -659,26 +743,22 @@ def convert_layers(conn: duckdb.DuckDBPyConnection, adata, metadata: Dict,
 
     for layer_key in layers_include:
         # Get layer data
-        if layer_key == 'X':
-            if adata.X is None:
+        layer_data = layer_reader.get(layer_key)
+        if layer_data is None:
+            if layer_key == 'X':
                 print(f"  ⚠ Layer 'X' (.X) not present, skipping")
-                continue
-            layer_data = adata.X
-        else:
-            if layer_key not in adata.layers:
+            else:
                 print(f"  ⚠ Layer '{layer_key}' not found, skipping")
-                continue
-            layer_data = adata.layers[layer_key]
+            continue
 
         safe_layer_key = sanitize_identifier(layer_key)
         print(f"  layer__{layer_key} ({layer_description.get(layer_key, layer_key)}):")
         start_time = time.time()
 
         # Determine value dtype from source to preserve precision (counts as int, X as float)
-        if scipy.sparse.issparse(layer_data):
-            src_dtype = layer_data.dtype
-        else:
-            src_dtype = np.array(layer_data).dtype
+        # .dtype exists on in-memory arrays, sparse matrices and the on-disk
+        # datasets alike; np.array() here would read a whole on-disk matrix.
+        src_dtype = layer_data.dtype
         # Use float32 for float layers, preserve integer type for count layers
         if np.issubdtype(src_dtype, np.integer):
             value_dtype = src_dtype
