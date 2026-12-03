@@ -1559,10 +1559,24 @@ def main() -> None:
             subset=subset or [], sample=sample,
         )
         allowed = PLOT_COMMON_PARAMS | PLOT_GEOM_PARAMS[geom]
-        image_bytes, headers = await _get_plot(
-            f'{_dataset_path(db_id)}/plot/{geom}',
-            **{name: value for name, value in candidate_params.items() if name in allowed},
-        )
+        try:
+            image_bytes, headers = await _get_plot(
+                f'{_dataset_path(db_id)}/plot/{geom}',
+                **{name: value for name, value in candidate_params.items() if name in allowed},
+            )
+        except httpx.HTTPStatusError as exc:
+            # Hand the server's reason to the model (e.g. "No embeddings available for scatter plot"),
+            # not httpx's bare "400 Bad Request" with the query string, so it can correct the call.
+            if exc.response.status_code >= 500:
+                raise
+            try:
+                detail = exc.response.json().get('detail')
+            except Exception:
+                detail = exc.response.text
+            hint = (' The dataset has no stored embedding: pass the coordinate columns as x and y '
+                    '(analytics_schema lists them, e.g. umap_1 / umap_2).'
+                    if 'no embeddings' in str(detail).lower() else '')
+            return f"Plot not made ({exc.response.status_code}): {detail or 'bad request'}.{hint}"
         caption = headers.get('x-plot-caption', '')
         return _make_plot_response(image_bytes, output_format, caption)
 

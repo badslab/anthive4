@@ -155,6 +155,27 @@ def test_plot_tool_calls_the_per_geom_route_with_only_its_parameters():
     assert "'/plot'" not in MCP_SOURCE and "/plot'," not in MCP_SOURCE
 
 
+
+def test_plot_tool_returns_the_servers_reason_for_a_refused_plot():
+    namespace, calls = _load({})
+
+    async def refusing_plot(path, **params):
+        error = StatusError(400, '{"detail": "No embeddings available for scatter plot"}')
+        error.response.json = lambda: {'detail': 'No embeddings available for scatter plot'}
+        raise error
+
+    namespace['_get_plot'] = refusing_plot
+    text = _run(namespace['plot']('M24/M23', 'scatter', color='cell.state'))
+    assert text.startswith('Plot not made (400): No embeddings available for scatter plot.')
+    assert 'umap_1 / umap_2' in text and 'Bad Request' not in text
+
+    async def broken_plot(path, **params):
+        raise StatusError(500, 'boom')
+
+    namespace['_get_plot'] = broken_plot
+    with pytest.raises(StatusError):
+        _run(namespace['plot']('M24/M23', 'scatter', color='cell.state'))
+
 # ── facet overview and facet tests ────────────────────────────────────────────
 
 OVERVIEW = {
