@@ -162,8 +162,12 @@ def detection_table(frame: pd.DataFrame, candidates: Mapping[str, Mapping[str, A
     if frame is None or not usable:
         return {}
     sub = frame.loc[frame['dataset'].isin(usable), ['dataset', 'gene', 'pct_nonzero']].copy()
-    sub['scope'] = sub['dataset'].map(lambda db_id: usable[db_id]['scope'])
-    sub['group'] = sub['dataset'].map(lambda db_id: usable[db_id]['group'])
+    # The index keeps dataset and gene as categoricals (GitLab #110): a categorical's map() runs over every
+    # category, the filtered-out datasets too, and groupby would list unused categories, so use plain strings.
+    sub['dataset'] = sub['dataset'].astype(str)
+    sub['gene'] = sub['gene'].astype(str)
+    sub['scope'] = sub['dataset'].map({db_id: info['scope'] for db_id, info in usable.items()})
+    sub['group'] = sub['dataset'].map({db_id: info['group'] for db_id, info in usable.items()})
     sub['gene_key'] = sub['gene'].str.lower()
     tables: Dict[Tuple[str, str], pd.DataFrame] = {}
     for (scope, group), part in sub.groupby(['scope', 'group'], sort=False):
