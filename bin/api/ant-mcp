@@ -799,6 +799,11 @@ def main() -> None:
         host=args.host,
         port=args.port,
         transport_security=transport_security,
+        # Stateless: Claude clients on MCP-Protocol-Version 2026-07-28 send no
+        # Mcp-Session-Id, and the stateful transport answered every request after
+        # initialize with 400. No tool keeps per-session state (identity comes per
+        # request from the link, analytics sessions live in ant-serve).
+        stateless_http=True,
         instructions=(
             'Anthive is a single-cell RNA-seq data browser with ~190 curated datasets and a\n'
             'library of the papers behind them.\n'
