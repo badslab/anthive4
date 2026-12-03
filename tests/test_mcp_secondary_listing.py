@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -87,3 +88,15 @@ def test_missing_counts_do_not_break_the_listing():
     # '?' with the ',' format raised ValueError when a catalog entry had no n_cells
     reply = asyncio.run(_search_datasets()())
     assert 'cells:      ?    genes: ?' in reply
+
+
+def test_free_text_search_skips_obs_column_names(monkeypatch):
+    """search="Mancuso" listed every dataset scored with a "Mancuso2024_*" module (80 of 155 on dev)."""
+    scored_elsewhere = {'id': 'O26/OTH', 'title': 'Other study', 'is_secondary': False, 'organism': 'human',
+                        'obs': {'numerical': ['Mancuso2024_DAM_score']}, 'top_genes': ['MANCUSO_X']}
+    by_author = {'id': 'M24/XEN', 'title': 'Xenograft', 'is_secondary': False, 'organism': 'human',
+                 'collection': {'authors': ['Renzo Mancuso']}}
+    monkeypatch.setattr(sys.modules[__name__], 'DATABASES', [scored_elsewhere, by_author])
+    reply = asyncio.run(_search_datasets()(search='mancuso'))
+    assert 'Found 1 dataset(s)' in reply
+    assert 'M24/XEN' in reply and 'O26/OTH' not in reply

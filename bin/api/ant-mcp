@@ -1308,11 +1308,14 @@ def main() -> None:
             tissue:     Filter by tissue, e.g. 'brain', 'retina'.
             disease:    Filter by condition, e.g. 'alzheimer', 'healthy'.
             technology: Filter by sequencing method, e.g. '10x', 'visium'.
-            search:     Free-text search across all metadata fields.
+            search:     Free-text search across the catalogue fields (title, collection,
+                        authors, description, ...), not the obs column names or gene lists.
             exclude_secondary: Leave out reanalyses (default false: listed and marked).
         """
         all_databases = (await _get('/databases')).get('databases', [])
         n_secondary_left_out = 0
+        _NOT_FREE_TEXT_SEARCHED = {'obs', 'var', 'layer_stats', 'top_genes', 'top_num', 'top_cat',
+                                   'qc', 'embeddings', 'layers', 'sha256'}
 
         def field_matches(database: dict, field: str, query: Optional[str]) -> bool:
             if not query:
@@ -1335,7 +1338,12 @@ def main() -> None:
                 continue
             if not field_matches(database, 'technology', technology):
                 continue
-            if search and search.lower() not in json.dumps(database).lower():
+            # Free text matches the catalogue fields only. The obs column names (module
+            # scores such as "Mancuso2024_DAM"), gene lists and QC numbers made
+            # search="Mancuso" return 80 of 155 datasets.
+            if search and search.lower() not in json.dumps(
+                    {key: value for key, value in database.items()
+                     if key not in _NOT_FREE_TEXT_SEARCHED}).lower():
                 continue
             if exclude_secondary and database.get('is_secondary') is True:
                 n_secondary_left_out += 1
