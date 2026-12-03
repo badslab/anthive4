@@ -1466,7 +1466,7 @@ def main() -> None:
         subset: Optional[List[str]] = None,
         sample: Optional[int] = None,
     ):
-        """Generate a plot for a single-cell dataset and return a URL (and optionally an inline image).
+        """Generate a plot for a single-cell dataset and return a URL plus, for PNG, the image itself.
 
         Field types are auto-detected from the field name — no annotation needed.
 
