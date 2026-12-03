@@ -69,20 +69,55 @@ _WRITES_JOURNAL = ToolAnnotations(readOnlyHint=False, destructiveHint=False, ide
 _WRITES_PAPER = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
 
 
-# ── Image-capability detection ─────────────────────────────────────────────────
-# Tools check this ContextVar to decide whether to embed images inline.
-# The value is set per-request by _ImageCapabilityMiddleware.
+# ── Image embedding ────────────────────────────────────────────────────────────
+# plot and analytics_viz return the image itself as an MCP image block next to
+# the link, so a chat client shows it (and the model sees it) without opening a
+# browser. That is the default: claude.ai connectors and most other clients
+# cannot send custom headers. A client that wants the link only sends
+# X-Image-Output: url. Only raster formats the Claude API and most clients
+# accept are embedded; SVG and PDF stay a link, and so does an image too large
+# for a client to take as one block.
 
 _client_displays_images: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    'client_displays_images', default=False,
+    'client_displays_images', default=True,
 )
+
+_EMBEDDABLE_MIME = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'gif': 'image/gif',
+                    'webp': 'image/webp'}
+# The Claude API takes images up to 5 MB of base64; base64 adds a third.
+_MAX_EMBED_BYTES = 3_500_000
+_LINK_ONLY_VALUES = ('url', 'link', 'false', '0', 'no', 'none', 'off')
+
+
+def _wants_inline_images(header_value: str) -> bool:
+    """X-Image-Output header value to the embed decision: everything but an explicit opt-out embeds."""
+    return header_value.strip().lower() not in _LINK_ONLY_VALUES
+
+
+def _plot_content(image_bytes: bytes, output_format: str, url: str, caption: str, embed: bool):
+    """The tool result for a rendered figure.
+
+    Returns [TextContent, ImageContent] when the image can be embedded (``embed`` true, a raster format,
+    small enough), else the link as plain text. The text block carries the link and the caption; a
+    data: URI fallback link is left out of it, since the image block already holds the same bytes.
+    """
+    mime = _EMBEDDABLE_MIME.get(output_format.lower())
+    if not embed or mime is None or len(image_bytes) > _MAX_EMBED_BYTES:
+        return url
+    lines = [] if url.startswith('data:') else [f'View online: {url}']
+    if caption:
+        lines.append(caption)
+    return [
+        TextContent(type='text', text='\n\n'.join(lines) or 'Figure'),
+        ImageContent(type='image', data=base64.b64encode(image_bytes).decode(), mimeType=mime),
+    ]
 
 
 class _ImageCapabilityMiddleware:
-    """ASGI middleware: reads X-Image-Output header and stores it in a ContextVar.
+    """ASGI middleware: reads the X-Image-Output header into a ContextVar.
 
-    Add the header  X-Image-Output: inline  in your MCP client config to receive
-    images embedded directly in the response alongside the URL.
+    Images are embedded by default; X-Image-Output: url (or link, false, no, none, off) asks for the
+    link only.
     """
 
     def __init__(self, app) -> None:
@@ -91,8 +126,8 @@ class _ImageCapabilityMiddleware:
     async def __call__(self, scope, receive, send) -> None:
         if scope['type'] == 'http':
             headers = {k.lower(): v for k, v in scope.get('headers', [])}
-            raw_value = headers.get(b'x-image-output', b'').decode().lower()
-            token = _client_displays_images.set(raw_value in ('true', '1', 'yes', 'inline'))
+            raw_value = headers.get(b'x-image-output', b'').decode()
+            token = _client_displays_images.set(_wants_inline_images(raw_value))
             try:
                 await self._app(scope, receive, send)
             finally:
@@ -887,8 +922,8 @@ def main() -> None:
             '    gene expression / numerical → palette="viridis" (default); adds a colorbar\n'
             '  All figures are saved server-side.  Every call returns:\n'
             '    1. A URL to an HTML page (PNG/SVG) or PDF; always share this with the user.\n'
-            '    2. If the client sends the header X-Image-Output: inline, the image is ALSO\n'
-            '       embedded directly in this response so it renders without opening a browser.\n'
+            '    2. For PNG, the image itself, embedded in this response so it shows in the chat\n'
+            '       without opening a browser (SVG and PDF are a link only).\n'
             '\n'
             'SQL ANALYTICS  (for custom questions the plot tool cannot answer)\n'
             '  analytics_schema  inspect DuckDB tables, column names/types, and 3-row samples;\n'
@@ -934,10 +969,10 @@ def main() -> None:
             '    SELECT ant_cell_type, COUNT(*) FROM obscat USING SAMPLE 10000 ROWS (reservoir)\n'
             '    GROUP BY ant_cell_type\n'
             '\n'
-            'IMAGE EMBEDDING (Open WebUI, compatible clients)\n'
-            '  Add the custom HTTP header  X-Image-Output: inline  in your MCP client settings.\n'
-            '  When this header is present, plot and analytics_viz embed the image as a base64\n'
-            '  content block so it renders inline; the URL is always included as well.\n'
+            'IMAGE EMBEDDING\n'
+            '  plot and analytics_viz embed PNG figures as an image block next to the URL, so they\n'
+            '  show in the chat. A client that wants the URL only sends the HTTP header\n'
+            '  X-Image-Output: url.  SVG, PDF and PNGs over 3.5 MB are a URL only.\n'
             '\n'
             + (f'This MCP server is reachable at: {mcp_public_url}' if mcp_public_url else '')
         ),
@@ -1090,17 +1125,9 @@ def main() -> None:
         return f"{public_url}/plots/{html_filename}"
 
     def _make_plot_response(image_bytes: bytes, output_format: str = 'png', caption: str = ''):
-        """Return URL string normally; [TextContent, ImageContent] when client supports inline images."""
+        """Save the figure, then return the link plus an embedded image block (see _plot_content)."""
         url = _save_plot_url(image_bytes, output_format, caption)
-        if not _client_displays_images.get():
-            return url
-        _mime_map = {'png': 'image/png', 'svg': 'image/svg+xml', 'pdf': 'application/pdf'}
-        mime = _mime_map.get(output_format, 'image/png')
-        text = f"View online: {url}" + (f"\n\n{caption}" if caption else '')
-        return [
-            TextContent(type='text', text=text),
-            ImageContent(type='image', data=base64.b64encode(image_bytes).decode(), mimeType=mime),
-        ]
+        return _plot_content(image_bytes, output_format, url, caption, _client_displays_images.get())
 
     # ── tools ──────────────────────────────────────────────────────────────────
 
@@ -1488,8 +1515,9 @@ def main() -> None:
         facet tools or aggregate per ant_donor).
 
         Returns:
-          A URL to an HTML page (PNG/SVG) or PDF.  When the client sends
-          X-Image-Output: inline, an embedded image block is also returned.
+          A URL to an HTML page (PNG/SVG) or PDF.  For PNG the image is also
+          embedded as an image block, so it shows in the chat; show it to the
+          user and give the URL as well.
 
         Args:
             db_id:         Dataset identifier from search_datasets.
@@ -1719,7 +1747,8 @@ def main() -> None:
         Available libraries: pandas, matplotlib, seaborn, numpy, scipy, sklearn.
         Blocked: os, sys, subprocess, socket, requests, and other I/O modules.
 
-        Returns a URL to the rendered figure (same mechanism as the plot tool).
+        Returns a URL to the rendered figure and, for PNG, the image itself
+        embedded (same mechanism as the plot tool).
 
         Args:
             session_id:    ID returned by analytics_query.
