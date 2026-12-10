@@ -532,3 +532,20 @@ def test_ant_ucell_ranks_the_cells_of_a_scope_once_for_all_catalogs(tmp_path, mo
         stored = joint[joint['catalog'] == name].sort_values('cell_id')['score'].to_numpy()
         np.testing.assert_allclose(stored, alone[:, 0])
     source.close()
+
+
+def test_subset_scoring_after_close_and_reconnect_rebuilds_its_temp_tables(tmp_path):
+    """The subset TEMP tables die with the connection; the cache must not outlive it (a reconnect can reuse
+    the old connection's id())."""
+    store, entry, _, _ = build_dataset(tmp_path)
+    genes = ['GENE0', 'GENE1', 'GENE2']
+    subset = list(range(5, 25))
+    db = AnthiveDB(str(entry.duckdb_path))
+    try:
+        first, _ = db.score_module(genes, cell_ids=subset)
+        db.close()
+        assert '_module_scoring_subsets' not in db.__dict__
+        again, _ = db.score_module(genes, cell_ids=subset)      # lazy reconnect
+    finally:
+        db.close()
+    assert first.equals(again)

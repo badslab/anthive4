@@ -785,7 +785,9 @@ class AnthiveDB:
         if self.conn and self._owns_conn:
             self._conn.close()
             self.conn = None
-            self.__dict__.pop('_subset_tables', None)   # TEMP tables of score_module(cell_ids=...) die with the connection
+            # TEMP tables of score_module(cell_ids=...) die with the connection
+            self.__dict__.pop('_subset_tables', None)
+            self.__dict__.pop('_module_scoring_subsets', None)
 
     def get_info(self) -> Dict[str, Any]:
         """

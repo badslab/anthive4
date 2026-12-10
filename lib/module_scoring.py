@@ -60,8 +60,13 @@ def subset_tables(db: Any, cell_ids: Sequence[int], layer_source: str) -> Tuple[
     ids = np.unique(np.asarray(cell_ids, dtype='int64'))
     conn = db._conn
     digest = hashlib.sha1(ids.tobytes() + layer_source.encode()).hexdigest()[:16]
-    cache = db.__dict__.setdefault('_module_scoring_subsets', {})
-    key = (id(conn), digest)
+    # Bound to the connection object, not id(conn): TEMP tables die with the connection, and a reconnected
+    # AnthiveDB can get a new connection at the freed object's address (AnthiveDB.close() also drops this).
+    owner, cache = db.__dict__.get('_module_scoring_subsets') or (None, {})
+    if owner is not conn:
+        cache = {}
+        db.__dict__['_module_scoring_subsets'] = (conn, cache)
+    key = digest
     if key not in cache:
         cells_table, bins_table = f'__ms_cells_{digest}', f'__ms_bins_{digest}'
         conn.register(f'{cells_table}_df', pd.DataFrame({'cell_id': ids}))
