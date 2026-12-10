@@ -3210,11 +3210,20 @@ def _refresh_mcp_groups(request: Request) -> None:
     """Copy a signed-in user's current groups onto their MCP links (GitLab #14).
 
     Only requests from the proxy count: a request with the internal secret comes from ant-mcp and carries
-    the snapshot itself. Written when the groups change, else at most every ten minutes."""
+    the snapshot itself. Written when the groups change, else at most every ten minutes.
+
+    Under authelia / trusted-proxy only a request that carries ``Remote-Groups`` counts: ant-browse's
+    server-side calls forward ``Remote-User`` alone, and taking those as "no groups" wiped an admin's
+    groups from their links on every web page view. Basic mode never sends groups (auth.admins decides),
+    so there every signed-in request counts. A copy that is not refreshed expires after
+    mcp.groups_max_age_hours, so a missing header can only keep groups that are at most that old."""
     user = request.headers.get('Remote-User') or ''
     if not user or request.headers.get('X-Anthive-Internal') or not _mcp_cfg().get('enabled', True):
         return
-    if get_auth_settings()['mode'] == 'none':
+    mode = get_auth_settings()['mode']
+    if mode == 'none':
+        return
+    if mode != 'basic' and 'remote-groups' not in request.headers:
         return
     groups = ','.join(sorted(_request_groups(request)))
     seen = _mcp_groups_seen.get(user)

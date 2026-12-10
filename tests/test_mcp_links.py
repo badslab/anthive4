@@ -421,6 +421,35 @@ def test_a_signed_in_request_refreshes_the_group_copy(tmp_path, monkeypatch):
     assert store.get('alice').groups == ['users']
 
 
+def test_a_request_without_a_groups_header_keeps_the_group_copy(tmp_path, monkeypatch):
+    """ant-browse's server-side calls forward Remote-User only; they must not wipe an admin's link groups."""
+    monkeypatch.setenv('ANTHIVE_AUTH_MODE', 'authelia')
+    app, namespace = _serve_app(tmp_path, monkeypatch)
+    client = _client(app)
+    client.post('/me/mcp/rotate', headers={**ALICE, 'Remote-Groups': 'users,admins'})
+    store = namespace['_get_mcp_link_store']()
+    namespace['_mcp_groups_seen'].clear()
+    client.get('/admin/rescan', headers={'Remote-User': 'alice'})
+    assert store.get('alice').groups == ['admins', 'users']
+    client.get('/admin/rescan', headers={'Remote-User': 'alice', 'Remote-Groups': ''})
+    assert store.get('alice').groups == []                       # a present but empty header does count
+
+
+def test_basic_mode_refreshes_without_a_groups_header(tmp_path, monkeypatch):
+    """Basic mode never sends groups, so a signed-in request still re-dates the (empty) group copy."""
+    import sqlite3
+    monkeypatch.setenv('ANTHIVE_AUTH_MODE', 'basic')
+    app, namespace = _serve_app(tmp_path, monkeypatch)
+    client = _client(app)
+    client.post('/me/mcp/rotate', headers={'Remote-User': 'alice'})
+    store = namespace['_get_mcp_link_store']()
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute("UPDATE mcp_links SET groups_at = '2020-01-01T00:00:00+00:00'")
+    namespace['_mcp_groups_seen'].clear()
+    client.get('/admin/rescan', headers={'Remote-User': 'alice'})
+    assert store.get('alice').groups_at.year > 2020
+
+
 def test_admin_endpoints(tmp_path, monkeypatch):
     app, _ = _serve_app(tmp_path, monkeypatch)
     client = _client(app)
