@@ -14,10 +14,9 @@ Design notes:
   - WAL mode + check_same_thread=False so the ant-serve async pool can
     share one connection.
 
-Intentionally NOT in chat_history.db: clicks aren't keyed on user (any
-visitor's click counts), they're per-deployment community stats — the
-two stores are different shape, different lifecycle, easier to wipe one
-without the other.
+Clicks are not keyed on user (any visitor's click counts); they are
+per-deployment community stats with their own store, so they can be wiped
+without touching anything else.
 """
 
 from __future__ import annotations

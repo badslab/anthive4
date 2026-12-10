@@ -291,12 +291,31 @@ def load_config() -> Dict[str, Any]:
     return config
 
 
+REMOVED_CHAT_MESSAGE = ("WARNING: [Config] ignoring the chat: block: the in-app chat assistant was removed "
+                        "(AI use goes through the MCP server); delete the chat: block from anthive.yaml")
+
+
+def _drop_removed_chat_block(user_config: Dict[str, Any]) -> None:
+    """Remove a leftover ``chat:`` block from the user config, with one warning per process.
+
+    The in-app chat assistant was removed (REST 2.50.0). A site whose
+    anthive.yaml still carries the block keeps starting, in strict host tools
+    too: the block is dropped before validation instead of counting as an
+    unknown key.
+    """
+    if 'chat' not in user_config:
+        return
+    user_config.pop('chat')
+    _warn_once('removed-chat-block', REMOVED_CHAT_MESSAGE)
+
+
 def _load_config_uncached() -> Dict[str, Any]:
     # Load defaults
     defaults = load_default_config()
 
     # Load user config
     user_config = load_user_config()
+    _drop_removed_chat_block(user_config)
 
     # Validate user config
     if user_config:
@@ -307,11 +326,9 @@ def _load_config_uncached() -> Dict[str, Any]:
     config.update(user_config)
 
     # Deep-merge nested sub-dicts so partial user overrides don't drop defaults
-    # (e.g. user yaml sets chat.api_key + chat.enabled; the allowed_models /
-    # provider_order / base_url / history_path defaults from
-    # anthive.default.yaml would otherwise be silently dropped by a shallow
-    # merge).
-    for subkey in ('s3', 'mcp', 'chat', 'sync_policy', 'auth', 'ingest_watch'):
+    # (e.g. a user yaml that sets only s3.bucket keeps the other s3 defaults
+    # from anthive.default.yaml; a shallow merge would drop them).
+    for subkey in ('s3', 'mcp', 'sync_policy', 'auth', 'ingest_watch'):
         if isinstance(user_config.get(subkey), dict):
             merged = defaults.get(subkey, {}).copy()
             merged.update(user_config[subkey])

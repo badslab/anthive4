@@ -29,6 +29,25 @@ the spec drifting away from the running code.
 
 ---
 
+## 2.50.0 (unreleased)
+
+The in-app chat assistant is removed. AI use goes through the MCP server and the personal MCP links
+(`doc/MCP_LINKS.md`). The routes `POST /chat`, `GET /chat/status`, `POST /chat/ack`, `GET /chat/feedback`,
+`POST /chat/feedback`, `GET /chat/history` and `GET /chat/usage` (tag `chat`) are gone and answer 404.
+The assistant had been switched off on every site since 2026-10-02, so all of them except `/chat/status`
+already answered 404; `/chat/status` answered 200 `{"enabled": false}` and now answers 404 too. No
+client in this repository, pyvark or vark called these routes outside the web UI, which no longer asks.
+That is why this is a minor step and not a major one.
+
+- The `chat:` block of `anthive.yaml` is ignored. A config that still has one loads, with one warning per
+  process saying the block can be deleted (host tools no longer refuse it as an unknown key).
+- `services.chat` in `site.yaml` is ignored with one `ant-stack` warning; rendered configs carry no
+  `chat:` block, and `secrets/chat_api_key` is no longer read.
+- The chat history database (`chat_history.db` in the state directory, or `data/chat_history.db` on older
+  host installs) is left on disk untouched. Delete it when you no longer need the conversations.
+- `/me/mcp` and its sibling routes keep their 401 for a request without `Remote-User`; only the helper
+  behind it was renamed.
+
 ## 2.49.0 (unreleased)
 
 Minor, additive. Nothing is removed or renamed. The dataset journal (`doc/DESIGN_dataset_journal.md`):

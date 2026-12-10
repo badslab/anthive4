@@ -1216,9 +1216,7 @@ Read every entry between your current version (top-right of the site, or
 | **2.47.2** | (1) A site with `datasets.central_watcher` deposits datasets and artefacts with only the ingestion key pair (`secrets/s3_ingest_*`): `s3.enabled` can stay `false` and `check` no longer asks for the read-write data-bucket pair; artefact deposits on such a site are checked against the ingestion pair. (2) `ant sync pull` never fetches `artefact.md` or `v<N>/manifest.json` (the h5adstore repository tracks them; an untracked copy blocks `git pull --ff-only`). (3) `ant-stack check` and `ant-stack pull` warn when the docker root has less free space than twice the images to pull (about 6.3 GB per release); `pull` lists the old anthive image tags and prints the `docker rmi` command, and removes nothing. | `ant-stack pull`, `ant-stack up`. Nothing to change in site.yaml. On a host where an earlier `ant sync pull` left untracked `artefact.md` or `manifest.json` files in the h5adstore, remove them (the repository's status lists them) before `git pull --ff-only`. |
 | **2.48.0** | New logo and favicons. New front page: one search box under the logo, with browse links and, after a minute without activity, two example questions; the collection list moved to `/collections`, the front page is also at `/home`. A search button in the top bar of every page except the front page. Search also finds papers by their full text and datasets by author names. New optional `site.home_collection` opens one collection's page at `/` instead of the front page (see "Open one collection at /"). | none required. Optional: `site.home_collection`, then `ant-stack check` and `ant-stack up` |
 | **2.49.0** | Ops fixes. (1) `auth.smtp` with a `username` now really reaches Authelia: the password in `<state_dir>/authelia/secrets/smtp` is passed as `AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE` (before, password-reset mail failed to log in). (2) `ant-stack check` warns while `secrets/initial-passwords.txt` is older than a week; secrets and the Authelia user database are written to a temporary file and renamed into place. (3) The containers drop all Linux capabilities (Caddy keeps only `NET_BIND_SERVICE`) and run with `no-new-privileges`; `ant-stack check` refuses a site whose containers would run as root (uid 0, e.g. `sudo ant-stack up` without `run_as`). | with `auth.smtp.username` set: put the SMTP password in `<state_dir>/authelia/secrets/smtp`, `ant-stack check`, `ant-stack up`. Delete `secrets/initial-passwords.txt` once your users have logged in |
-
-The in-app chat assistant is off and being phased out; leave
-`services.chat: false`. AI use goes through the personal MCP links.
+| **2.50.0** | The in-app chat assistant is removed; AI use goes through the MCP server and the personal MCP links. The `/api/chat*` routes answer 404 (they already did on every site, where the assistant was off). `services.chat` in `site.yaml` and a `chat:` block in `anthive.yaml` are ignored with one warning; `secrets/chat_api_key` is no longer read. | none required. Delete `services.chat` from `site.yaml`, and `secrets/chat_api_key` if you have one. `<state_dir>/chat_history.db` holds the old conversations, if any; delete it when you no longer need them |
 
 #### Upgrading to 2.41.0
 
@@ -1528,7 +1526,6 @@ resolve inside the containers.
 | `library.deploy_key` | SSH key `ant-stack publish-library` pushes the library with (host path) |
 | `s3.api_access` | what the api may do on S3: `none` (default), `read` (own read-only key pair) or `write` |
 | `tls.trusted_proxies` | addresses whose `X-Forwarded-*` Caddy believes (default `private_ranges` with `tls.mode: off`) |
-| `services.chat` | the in-app chat assistant; off by default and being phased out in favour of MCP, leave it off |
 | `resources.*` | threads, memory, open-dataset limit, plot cache, catalogue scan |
 
 `ant-stack render` (run by `up`) writes everything derived from `site.yaml`
@@ -1547,7 +1544,7 @@ Who sees which secret:
 
 | Container | Config | From `state_dir` |
 | --- | --- | --- |
-| api | `stack/anthive-api.yaml` (S3 keys only as `s3.api_access` allows, the presigning pair with `services.dataset_deposit` or `artefacts.enabled`, the artefact read pair, chat key) | read-write, but `secrets/`, `authelia/` and `stack/` are hidden; only `internal_secret` and `mcp_token_secret` come back, read-only |
+| api | `stack/anthive-api.yaml` (S3 keys only as `s3.api_access` allows, the presigning pair with `services.dataset_deposit` or `artefacts.enabled`, the artefact read pair) | read-write, but `secrets/`, `authelia/` and `stack/` are hidden; only `internal_secret` and `mcp_token_secret` come back, read-only |
 | mcp | `stack/anthive.yaml` (no keys) | only `secrets/internal_secret`, read-only |
 | web | `stack/anthive.yaml` (no keys) | nothing |
 | authelia | its own `authelia/` folder | nothing else |

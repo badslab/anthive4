@@ -15,7 +15,6 @@
 #   "scipy>=1.10.0",
 #   "pyarrow>=14.0.0",
 #   "shapely>=2.0",
-#   "openai>=1.30.0",
 #   "httpx>=0.27.0",
 #   "fastembed>=0.9.1,<0.10",
 #   "python-multipart>=0.0.9",
@@ -136,9 +135,6 @@ import mus
 import plotting
 import analytics
 import scores_parquet as scores_parquet_lib
-from chat_config import load_chat_config, warn_if_misconfigured, status_payload
-from chat_history import ChatHistory
-from chat_agent import run_turn as _chat_run_turn
 
 
 # ── Canonical-column back-compat alias ────────────────────────────────────────
@@ -1990,15 +1986,6 @@ async def lifespan(app: FastAPI):
     # Start the spare user-SQL worker now, so the first query does not wait for
     # its imports (lib/analytics_worker.py).
     threading.Thread(target=analytics.prestart_workers, daemon=True).start()
-    # Chat assistant — emit a one-line warning when enabled but unkeyed.
-    # Locked per web's §7: never crash on a missing key.
-    try:
-        _chat_cfg = load_chat_config(get_config())
-        warn_if_misconfigured(_chat_cfg, log)
-        if _chat_cfg.active:
-            log.info("Chat assistant ACTIVE — model=%s", _chat_cfg.model)
-    except Exception as exc:
-        log.warning("chat-config load failed: %s", exc)
     # The gene-stats and gene-variance indexes take seconds and about a gigabyte: load them after the
     # server binds, so restarts and healthchecks do not wait (GitLab #112).
     asyncio.create_task(asyncio.to_thread(registry.load_gene_indexes))
@@ -2056,7 +2043,7 @@ async def lifespan(app: FastAPI):
 #   * major (x.0.0): removes / renames endpoints, changes response shape.
 #
 # Detail: doc/API_CHANGELOG.md (served at /api/changelog).
-API_VERSION = "2.49.0"
+API_VERSION = "2.50.0"
 # Release date (YYYY-MM-DD) of API_VERSION; None while it is unreleased. Set it
 # in the release commit together with the changelog heading
 # (tests/test_version_sync.py keeps the two in step).
@@ -2393,28 +2380,12 @@ def health_check():
         )
 
 
-# ── chat assistant — singleton state ──────────────────────────────────────────
-#
-# The chat history store is created lazily on first request that needs it.
-# Lazy init keeps ant-serve's startup snappy when chat is disabled.
-_chat_history: Optional[ChatHistory] = None
+def _user_from_request(request: Request) -> str:
+    """Return the signed-in user from the proxy's Remote-User header (the /me/mcp routes).
 
-
-def _get_chat_history(cfg) -> ChatHistory:
-    """Lazy-create the ChatHistory singleton at first use."""
-    global _chat_history
-    if _chat_history is None:
-        _chat_history = ChatHistory(cfg.history_path)
-    return _chat_history
-
-
-def _chat_user_from_request(request: Request) -> str:
-    """Pull the Authelia/nginx Remote-User header off an incoming request (chat and /me/mcp routes).
-
-    Locked per pika #217 §9: chat history is keyed on Authelia Remote-User
-    × session_id. If Remote-User is missing the request is unauthenticated
-    — refuse the chat endpoint with 401 (the public auth gate should
-    already have blocked it; we re-verify here as defence in depth).
+    A request without Remote-User carries no identity and gets a 401. The
+    login proxy should already have refused it; this check is defence in
+    depth.
     """
     # Caddy / nginx upstream both forward the header lowercased through
     # FastAPI's case-insensitive ``request.headers`` view.
@@ -2426,261 +2397,6 @@ def _chat_user_from_request(request: Request) -> str:
                    "(no Remote-User header from the login proxy)",
         )
     return user
-
-
-@app.get("/chat/status", tags=["chat"])
-def chat_status(request: Request):
-    """Whether the in-app chat assistant is available + (per-user) ack state.
-
-    Always reachable (no 404 in any state). Returns
-    ``{"enabled": true, "model": "<id>", "acknowledged": <bool>}``
-    when fully active, else ``{"enabled": false}``. The web client
-    polls this on every page load: only renders the chat widget when
-    ``enabled`` is true, AND only unblocks input when ``acknowledged``
-    is true (the privacy-notice gate, per pika 2026-06-28 #260).
-
-    Three states roll up into the wire response:
-
-      - chat.enabled=true + api_key present → {enabled: true, model: …, acknowledged: bool}
-      - chat.enabled=true + no api_key       → {enabled: false}   (silently off + startup warning)
-      - chat.enabled=false                   → {enabled: false}   (default)
-    """
-    cfg = load_chat_config(get_config())
-    payload = status_payload(cfg)
-    if payload.get('enabled'):
-        # Look up the per-user acknowledgement. Robust to missing
-        # Remote-User (returns acknowledged=False for unauthenticated /
-        # probe traffic — those callers shouldn't be opening the chat
-        # widget anyway).
-        try:
-            user = _chat_user_from_request(request)
-            store = _get_chat_history(cfg)
-            payload['acknowledged'] = bool(store.is_acknowledged(user))
-        except Exception:
-            payload['acknowledged'] = False
-    return payload
-
-
-@app.post("/chat/ack", tags=["chat"], status_code=204)
-def chat_ack(request: Request):
-    """Record that the current user has acknowledged the privacy notice.
-
-    Per pika 2026-06-28 #260: server-side ack keyed on Remote-User so it
-    survives across browsers / devices. Idempotent — re-acking is a
-    no-op. The web blocks the chat panel behind the privacy notice
-    until /chat/status returns ``acknowledged: true``.
-
-    Returns 204. 404 when the chat assistant is not active.
-    """
-    cfg = load_chat_config(get_config())
-    if not cfg.active:
-        raise HTTPException(status_code=404, detail="chat assistant is not active")
-    user = _chat_user_from_request(request)
-    store = _get_chat_history(cfg)
-    store.acknowledge(user)
-    return Response(status_code=204)
-
-
-class _ChatFeedbackBody(BaseModel):
-    """POST /chat/feedback — per-message feedback flag (pika #260)."""
-    session_id: str
-    turn_seq: int
-    round_idx: int
-    category: str          # one of ChatHistory.VALID_FEEDBACK_CATEGORIES
-    comment: Optional[str] = None
-
-
-@app.post("/chat/feedback", tags=["chat"])
-def chat_feedback_post(request: Request, body: _ChatFeedbackBody):
-    """Record a user-submitted feedback flag against ONE assistant message.
-
-    Identifies the target message by (session_id, turn_seq, round_idx) —
-    same identifiers the SSE ``message_start`` frame and /chat/history
-    rows expose. Stored attributed to Remote-User; never shown back to
-    users.
-
-    Returns ``{ok: true}``. 400 on invalid category, 404 when chat off.
-    """
-    cfg = load_chat_config(get_config())
-    if not cfg.active:
-        raise HTTPException(status_code=404, detail="chat assistant is not active")
-    user = _chat_user_from_request(request)
-    store = _get_chat_history(cfg)
-    # Trim comments. Comments live in chat_history.db; a runaway essay
-    # there is dead weight.
-    comment = (body.comment or '').strip()[:1024] or None
-    try:
-        store.append_feedback(
-            user, body.session_id, body.turn_seq, body.round_idx,
-            body.category, comment,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    return {'ok': True}
-
-
-@app.get("/chat/feedback", tags=["chat"])
-def chat_feedback_list(request: Request, limit: int = 50):
-    """Admin-gated triage view of recent feedback flags.
-
-    Returns ``{count, items: [{...}]}`` with the most recent rows first.
-    Each item carries the surrounding assistant message content so the
-    reviewer doesn't have to chase it down.
-
-    Refuses non-admin callers — per pika #260, feedback content is for
-    the dev team only.
-    """
-    cfg = load_chat_config(get_config())
-    if not cfg.active:
-        raise HTTPException(status_code=404, detail="chat assistant is not active")
-    _require_admin(request)
-    store = _get_chat_history(cfg)
-    items = store.recent_feedback(limit=limit)
-    return {'count': len(items), 'items': items}
-
-
-class _ChatPostBody(BaseModel):
-    """POST /api/chat request body — locked per pika #217 §9.3.
-
-    ``model`` is an optional per-turn override: if set AND it's in
-    ``chat.allowed_models``, the turn uses that model instead of the
-    configured default. Unknown/disallowed models 400 with a list of
-    valid ids.
-    """
-    session_id: str
-    message: str
-    context: Dict[str, Any] = {}
-    model: Optional[str] = None
-
-
-@app.post("/chat", tags=["chat"])
-async def chat_post(request: Request, body: _ChatPostBody):
-    """Streamed assistant turn. text/event-stream of token / action / error / done frames.
-
-    See ``lib/chat_agent.run_turn`` for the per-turn behaviour. The
-    contract is locked with anthive-web in pika #217 §9.3; do not
-    change the frame shape without an opposite-side rev.
-
-    Returns 404 when the chat assistant is not active on this deployment.
-    """
-    cfg = load_chat_config(get_config())
-    if not cfg.active:
-        raise HTTPException(status_code=404, detail="chat assistant is not active")
-    user = _chat_user_from_request(request)
-    store = _get_chat_history(cfg)
-
-    # Validate the optional model override against allowed_models. Empty
-    # allowed_models means "no picker" — only the default may be used.
-    model_override: Optional[str] = None
-    if body.model and body.model != cfg.model:
-        if not cfg.allow_model(body.model):
-            valid_ids = [m.get('id') for m in cfg.allowed_models] or [cfg.model]
-            raise HTTPException(
-                status_code=400,
-                detail=f"model {body.model!r} is not in chat.allowed_models. "
-                       f"Valid: {valid_ids}",
-            )
-        model_override = body.model
-
-    # Internal API base = the same host:port ant-serve is listening on,
-    # so the tool's self-call doesn't traverse Caddy + Authelia. The
-    # rest_api_host / rest_api_port live in anthive.yaml; for the
-    # standard supervisor-launched setup this resolves to
-    # http://localhost:8080/api.
-    _cfg = get_config()
-    internal_host = _cfg.get('rest_api_host', 'localhost')
-    internal_port = _cfg.get('rest_api_port', 8080)
-    if internal_host in ('0.0.0.0', '::'):
-        internal_host = 'localhost'
-    internal_api_url = f'http://{internal_host}:{internal_port}/api'
-
-    async def _generate():
-        async for frame in _chat_run_turn(
-            cfg=cfg,
-            history_store=store,
-            user=user,
-            session_id=body.session_id,
-            message=body.message,
-            context=body.context,
-            internal_api_url=internal_api_url,
-            internal_api_auth=None,        # localhost loopback — no auth needed
-            model_override=model_override,
-        ):
-            yield frame
-
-    return StreamingResponse(
-        _generate(),
-        media_type='text/event-stream',
-        headers={
-            # SSE-friendly: disable proxy buffering (Caddy + nginx).
-            'Cache-Control': 'no-cache',
-            'X-Accel-Buffering': 'no',
-        },
-    )
-
-
-@app.get("/chat/history", tags=["chat"])
-def chat_history(
-    request: Request,
-    session_id: str = Query(..., description="Client-chosen session id; the transcript is keyed on (Remote-User, session_id)."),
-):
-    """Return the transcript for one (Remote-User, session_id) pair.
-
-    Locked contract: ``{"messages": [{"role": "user"|"assistant"|"action", "content": "..."}]}``.
-    Empty list when there's no history yet.
-
-    Returns 404 when the chat assistant is not active on this deployment
-    (matches the web spec: only ``/chat/status`` is reachable when off).
-    """
-    cfg = load_chat_config(get_config())
-    if not cfg.active:
-        raise HTTPException(status_code=404, detail="chat assistant is not active")
-    user = _chat_user_from_request(request)
-    store = _get_chat_history(cfg)
-    messages = store.list_messages(user, session_id)
-    return {'messages': messages}
-
-
-@app.get("/chat/usage", tags=["chat"])
-def chat_usage(
-    request: Request,
-    session_id: str = Query(..., description="Same session_id used by /chat and /chat/history."),
-):
-    """Cost + token usage for one (Remote-User, session_id).
-
-    Returns aggregate counters across every LLM call made in this
-    session. Useful for rendering a "$0.0024 · 12.4k tokens (3.2k
-    cached)" badge in the chat header.
-
-    Response shape::
-
-        {
-          "turns":             3,            // distinct user messages
-          "llm_calls":         7,            // total LLM round-trips
-          "prompt_tokens":     45123,
-          "completion_tokens": 3104,
-          "cached_tokens":     38400,        // prompt tokens served from cache
-          "cache_write_tokens":  600,        // tokens written to cache (one-off)
-          "total_tokens":      48227,
-          "cached_fraction":   0.851,        // cached / prompt — cache effectiveness
-          "cost_usd":          0.0024,
-          "by_model": [
-            {"model": "anthropic/claude-opus-4", "llm_calls": 5,
-             "prompt_tokens": ..., "completion_tokens": ...,
-             "cached_tokens": ..., "cost_usd": 0.0021},
-            ...
-          ]
-        }
-
-    Empty session returns the same shape with zero fields. Returns 404
-    when the chat assistant is not active.
-    """
-    cfg = load_chat_config(get_config())
-    if not cfg.active:
-        raise HTTPException(status_code=404, detail="chat assistant is not active")
-    user = _chat_user_from_request(request)
-    store = _get_chat_history(cfg)
-    return store.session_usage(user, session_id)
 
 
 # ── Collection (index.md) editor ──────────────────────────────────────────────
@@ -3062,7 +2778,7 @@ def _require_mcp_enabled() -> None:
 @app.get("/me/mcp", tags=["mcp"])
 def get_my_mcp_link(request: Request):
     """The caller's personal MCP link (never creates one)."""
-    user = _chat_user_from_request(request)
+    user = _user_from_request(request)
     if not _mcp_cfg().get('enabled', True):
         return _mcp_link_body(request, user, None)
     store = _get_mcp_link_store()
@@ -3075,7 +2791,7 @@ def get_my_mcp_link(request: Request):
 @app.post("/me/mcp/rotate", tags=["mcp"])
 def rotate_my_mcp_link(request: Request):
     """Issue the caller's link, or replace it (the old link stops working)."""
-    user = _chat_user_from_request(request)
+    user = _user_from_request(request)
     _require_mcp_enabled()
     record = _get_mcp_link_store().rotate(user, _request_groups(request))
     log.info("mcp-link rotate user=%s generation=%s", user, record.generation)
@@ -3085,7 +2801,7 @@ def rotate_my_mcp_link(request: Request):
 @app.delete("/me/mcp", tags=["mcp"])
 def revoke_my_mcp_link(request: Request):
     """Revoke all of the caller's links."""
-    user = _chat_user_from_request(request)
+    user = _user_from_request(request)
     _get_mcp_link_store().revoke(user)
     log.info("mcp-link revoke-all user=%s (self)", user)
     return {"ok": True}
@@ -3100,7 +2816,7 @@ class McpLinkCreateRequest(BaseModel):
 @app.post("/me/mcp/links", tags=["mcp"])
 def create_my_mcp_link(request: Request, body: Optional[McpLinkCreateRequest] = None):
     """Add a named link for the caller (up to mcp.max_links_per_user)."""
-    user = _chat_user_from_request(request)
+    user = _user_from_request(request)
     _require_mcp_enabled()
     from mcp_tokens import LinkLimitError  # noqa: PLC0415
     store = _get_mcp_link_store()
@@ -3115,7 +2831,7 @@ def create_my_mcp_link(request: Request, body: Optional[McpLinkCreateRequest] = 
 @app.post("/me/mcp/links/{link_id}/rotate", tags=["mcp"])
 def rotate_one_mcp_link(link_id: int, request: Request):
     """New token for one of the caller's links; the old one stops working."""
-    user = _chat_user_from_request(request)
+    user = _user_from_request(request)
     _require_mcp_enabled()
     store = _get_mcp_link_store()
     record = store.rotate_link(user, link_id, _request_groups(request))
@@ -3127,7 +2843,7 @@ def rotate_one_mcp_link(link_id: int, request: Request):
 
 @app.delete("/me/mcp/links/{link_id}", tags=["mcp"])
 def revoke_one_mcp_link(link_id: int, request: Request):
-    user = _chat_user_from_request(request)
+    user = _user_from_request(request)
     store = _get_mcp_link_store()
     if not store.revoke_link(link_id, user=user):
         raise HTTPException(status_code=404, detail=f"no MCP link {link_id} for {user!r}")

@@ -531,8 +531,8 @@ For derivatives, add the `sync_policy` block from
 `sync push` refuse to run against the shared store. More on this in
 section 8.
 
-The chat assistant, geneset store path, and the report-site list all have
-sensible defaults in `anthive.default.yaml`. Copy over the ones that apply
+The geneset store path and the report-site list have sensible defaults
+in `anthive.default.yaml`. Copy over the ones that apply
 to your instance.
 
 **A public mirror without facets, caveats, API pages or MCP.** The `ui:`

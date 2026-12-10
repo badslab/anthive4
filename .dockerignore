@@ -17,7 +17,7 @@
 .idea
 
 # Local data caches — the container gets its stores via bind mounts.
-# The whole data/ tree stays out (chat_history.db and friends live there on
+# The whole data/ tree stays out (local databases and caches live there on
 # dev checkouts); the image recreates data/ as links to the mounts.
 data
 data/h5adstore

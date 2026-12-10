@@ -159,7 +159,6 @@ Ranked by how tightly coupled to the current author's box.
 | nginx-in-front | `config/examples/nginx-vhost.{authelia,public}.conf.example` | Same, advanced-only |
 | The specific `data/h5adstore` git repo (`github.com/badslab/h5adstore`) | referenced in top-level `CLAUDE.md` | New users start with an empty h5adstore — don't clone this |
 | The `data/reports/` build (research reports for mfiers papers) | `bin/ops/ant-build-reports` | Off by default; feature-flag env var |
-| Anthive chat panel (Claude API key) | `anthive.yaml.chat.api_key` | Off by default; env var if enabled |
 | starCAT store path | `STARCATSTORE` env var | Already env-var driven; installer asks "download the ~200MB starCAT catalog?" and does it if yes |
 
 ### Grey area — configurable but reasonable to ship defaults
@@ -167,7 +166,6 @@ Ranked by how tightly coupled to the current author's box.
 - **Default palettes / plot styling** — hardcoded in `lib/plotting.py`. Fine as-is; a user who wants to change them edits their own config.
 - **`duckdb_memory_limit: "128GB"`** in `anthive.yaml` — this is mfiers's box. Installer should introspect available RAM and default to `min(host_ram // 2, 128GB)`.
 - **Default port `8501`** — Caddy's default; keep, but obviously configurable.
-- **Chat model** (`claude-opus-4`) — reasonable default; user provides API key or feature stays off.
 
 ### Actually generic — no changes needed
 

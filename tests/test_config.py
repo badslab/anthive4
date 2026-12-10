@@ -184,6 +184,41 @@ class TestCriticalSubKeys:
         assert words in capsys.readouterr().err
 
 
+class TestRemovedChatBlock:
+    """2.50.0: the in-app chat assistant was removed. A config that still has a chat: block keeps
+    loading, in strict host tools too, with one warning per process saying it can be deleted."""
+
+    CHAT_BLOCK = "chat:\n  enabled: true\n  api_key: sk-OLD\n  history_path: data/chat_history.db\n"
+
+    def _site(self, tmp_path, monkeypatch):
+        import config as config_module
+        (tmp_path / "anthive.default.yaml").write_text("rest_api_port: 8080\n")
+        (tmp_path / "anthive.yaml").write_text("rest_api_port: 9000\n" + self.CHAT_BLOCK)
+        monkeypatch.setattr(config_module, "get_anthive_root", lambda: tmp_path)
+        monkeypatch.delenv("ANTHIVE_CONFIG", raising=False)
+        monkeypatch.delenv("ANTHIVE_CONFIG_LENIENT", raising=False)
+        monkeypatch.setitem(config_module._UNKNOWN_KEYS_LENIENT, 'on', False)
+        monkeypatch.setattr(config_module, "_WARNED_ONCE", set())
+        monkeypatch.setattr(config_module, "_LOADED_CONFIG", {})
+        return config_module
+
+    @pytest.mark.parametrize("strict", ["1", ""])
+    def test_a_leftover_chat_block_loads_with_one_warning(self, tmp_path, monkeypatch, capsys, strict):
+        config_module = self._site(tmp_path, monkeypatch)
+        monkeypatch.setenv("ANTHIVE_CONFIG_STRICT", strict)
+        loaded = config_module.load_config()
+        assert loaded["rest_api_port"] == 9000
+        assert "chat" not in loaded
+        (tmp_path / "anthive.yaml").write_text("rest_api_port: 9100\n" + self.CHAT_BLOCK)
+        assert config_module.load_config()["rest_api_port"] == 9100     # parsed again, not warned again
+        warnings = [line for line in capsys.readouterr().err.splitlines() if "chat" in line]
+        assert len(warnings) == 1
+        assert "chat assistant was removed" in warnings[0] and "delete the chat: block" in warnings[0]
+
+    def test_the_defaults_have_no_chat_block(self):
+        assert "chat" not in load_default_config()
+
+
 class TestLoadConfigReuse:
     """load_config() parses the YAML files once while they are unchanged (it sat on every request through
     get_auth_settings, about 30 ms each, which made the cached GET /stats cost 40 ms per call)."""

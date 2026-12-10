@@ -123,14 +123,24 @@ def test_api_write_access_gets_the_read_write_keys(tmp_path, ant_stack):
     assert 'RW-SECRET' not in texts['serve']
 
 
-def test_chat_key_only_in_api_config(tmp_path, ant_stack):
+def test_leftover_services_chat_is_ignored_with_one_warning(tmp_path, ant_stack, capsys):
+    """The chat assistant was removed (2.50.0): an old site.yaml with services.chat still loads and
+    renders, with one warning, no unknown-key problem, no chat block and no chat key in any config."""
+    ant_stack._WARNED_REMOVED_KEYS.clear()
     site = _site(ant_stack, tmp_path, services={'chat': True})
+    assert 'chat' not in site['services']
+    assert not [problem for problem in site['_key_problems'] if 'chat' in problem]
+    assert not [warning for warning in site['_key_warnings'] if 'chat' in warning]
     ant_stack.ensure_secrets(site)
     (site['_state'] / 'secrets' / 'chat_api_key').write_text('sk-CHAT\n')
     texts = _rendered(ant_stack, site)
-    assert 'sk-CHAT' in texts['api']
-    assert 'sk-CHAT' not in texts['serve'] and 'sk-CHAT' not in texts['ingest']
-    assert yaml.safe_load(texts['serve'])['chat']['enabled'] is True   # UI still knows it is on
+    for role, text in texts.items():
+        assert 'sk-CHAT' not in text, role
+        assert 'chat' not in (yaml.safe_load(text) or {}), role
+    _site(ant_stack, tmp_path, services={'chat': False})     # a second load does not warn again
+    warnings = [line for line in capsys.readouterr().err.splitlines() if 'services.chat' in line]
+    assert len(warnings) == 1
+    assert 'chat assistant was removed' in warnings[0]
 
 
 def test_invalid_api_access_rejected(tmp_path, ant_stack):
@@ -587,16 +597,12 @@ def test_config_sha_changes_with_the_rendered_config(tmp_path, ant_stack):
 
 
 def test_config_sha_only_changes_for_the_services_that_read_it(tmp_path, ant_stack):
-    site = _site(ant_stack, tmp_path, services={'chat': True})
+    site = _site(ant_stack, tmp_path, s3={**S3_ON, 'api_access': 'read'})
     ant_stack.ensure_secrets(site)
+    _put_s3_keys(site['_state'], read=True)
     before = _config_shas(ant_stack, site)
-    (site['_state'] / 'secrets' / 'chat_api_key').write_text('sk-NEW\n')   # api config only... and chat.enabled
-    after = _config_shas(ant_stack, site)
-    assert after['api'] != before['api']
-    # chat.enabled flips in the web+mcp config too (the UI shows the chat)
-    assert after['web'] != before['web']
-    before = after
-    (site['_state'] / 'secrets' / 'chat_api_key').write_text('sk-OTHER\n')  # key text only: api alone
+    # the read-only key pair is rendered into the api config alone
+    (site['_state'] / 'secrets' / 's3_read_secret_access_key').write_text('RO-OTHER\n')
     after = _config_shas(ant_stack, site)
     assert after['api'] != before['api']
     assert after['web'] == before['web'] and after['mcp'] == before['mcp']

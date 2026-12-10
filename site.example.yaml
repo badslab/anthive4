@@ -152,8 +152,6 @@ images:
 
 services:
   mcp: true          # MCP server for AI clients (per-user links)
-  chat: false        # in-app assistant, being phased out in favour of MCP: leave off
-                     # (key in <state_dir>/secrets/chat_api_key if you do switch it on)
   paper_upload: false # let users in library.upload_groups add papers through the API and
                      # MCP; mounts data.library and data.library_index read-write into
                      # the api container (data.library must be a git checkout)

@@ -97,7 +97,7 @@ Items **already fixed in this session** are marked ✓.
     `index.html` have per-value checkboxes but no "select all" / "clear" shortcut
     inside the popover body (only a per-column `clear` link at the bottom).
 
-16. **Chat widget 401 pollution** — when Authelia is active, the chat status
+16. **Chat widget 401 pollution** (obsolete: the chat assistant was removed in 2.50.0) — when Authelia is active, the chat status
     probe (`GET /api/chat/status`) occasionally triggers a 401 in the browser
     console before the Authelia cookie is forwarded. Not a bug (the probe
     gracefully hides the launcher), but it pollutes devtools. Fix: add a 1-retry

@@ -1,8 +1,9 @@
 # TODO — AI-driven curation roadmap
 
 Status: parking lot for the curation work. **Lead item**: `ant-curate` (see
-§Scoped first). Architecture-wide: the chat-agent loop is the substrate;
-every curation pass runs as a tool-use LLM against the existing REST API.
+§Scoped first). Architecture-wide: every curation pass runs as a tool-use
+LLM against the existing REST API, through the MCP server (the in-app chat
+assistant was removed in 2.50.0).
 
 Companion docs:
 - `doc/DESIGN_metadata_editing.md` / `_cms.md` — the human-review UI
@@ -32,7 +33,7 @@ review UI works, the same plumbing scales to every other task in this doc.
         microglia-state taxonomy)
       - sub-task: write `cell_type__co` (Cell-Ontology-mapped) as a new obs
         column, preserve the original verbatim
-      - sub-task: chat / analytics_query learns the new column name
+      - sub-task: MCP analytics_query learns the new column name
 
 - [ ] **Considering starcat** — for label transfer + harmonized cell-state
       calls, `ant-starcat` already runs the MICROGLIA_V1 catalog reference

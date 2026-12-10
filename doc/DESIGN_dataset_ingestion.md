@@ -564,7 +564,7 @@ Rule kept: nothing hard-codes repo paths for runtime writes. Every path comes fr
 
 ## 14. Web UI and admin page
 
-- `web/templates/admin_ingest.html` + `web/browser.py:admin_ingest_view` (pattern of `admin_feedback_view` / `admin_mcp_links_view`, `_is_admin`), route `/admin/ingest`. It shows:
+- `web/templates/admin_ingest.html` + `web/browser.py:admin_ingest_view` (pattern of `admin_mcp_links_view`, `_is_admin`), route `/admin/ingest`. It shows:
   - recent auto-ingests and held submissions: user, dataset link, state, check summary, build and post-step status, age;
   - actions: Mark reviewed, Send back (comment box, prefilled per failing check), Retire, Approve (held), Reject, Rerun;
   - a full report viewer with `admin_detail`.

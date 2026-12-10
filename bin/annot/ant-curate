@@ -36,8 +36,14 @@ USAGE
 
   ant-curate <db_id>                 # propose, write tmp/curation/<db_id>.yaml
   ant-curate <db_id> --print         # also print the YAML to stdout
-  ant-curate <db_id> --model MODEL   # override anthive.yaml chat.model
+  ant-curate <db_id> --model MODEL   # override the default model
   ant-curate <db_id> --show-prompt   # print the prompt + payload, no LLM call
+
+The LLM call goes to an OpenAI-compatible endpoint (OpenRouter by default,
+--base-url to change it) with the key from the OPENROUTER_API_KEY
+environment variable. Before 2.50.0 the key came from the chat: block of
+anthive.yaml; that block belonged to the in-app chat assistant, which was
+removed, and is now ignored.
 """
 
 from __future__ import annotations
@@ -45,6 +51,7 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -55,11 +62,15 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 _LIB_DIR = _SCRIPT_DIR.parent.parent / 'lib'
 sys.path.insert(0, str(_LIB_DIR))
 
-from chat_config import load_chat_config        # noqa: E402
 from config import get_config, get_tmp_dir      # noqa: E402
 from h5adstore import find_h5ad                  # noqa: E402
 from metadata import parse_md_file               # noqa: E402
 from mus import parse_mus_file, read_cascade     # noqa: E402
+
+
+DEFAULT_MODEL = 'anthropic/claude-opus-4'
+DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1'
+API_KEY_ENV = 'OPENROUTER_API_KEY'
 
 
 # ── prompt ────────────────────────────────────────────────────────────────────
@@ -254,8 +265,10 @@ def main() -> int:
     )
     parser.add_argument('db_id',
                         help='Dataset id (e.g. S25/V6A) or path to .duckdb / .h5ad / .md')
-    parser.add_argument('--model', default=None,
-                        help='Override anthive.yaml chat.model for this call.')
+    parser.add_argument('--model', default=DEFAULT_MODEL,
+                        help=f'Model id at the endpoint (default {DEFAULT_MODEL}).')
+    parser.add_argument('--base-url', default=DEFAULT_BASE_URL,
+                        help=f'OpenAI-compatible API base URL (default {DEFAULT_BASE_URL}).')
     parser.add_argument('--print', dest='print_proposals', action='store_true',
                         help='Print the proposals YAML to stdout as well as writing.')
     parser.add_argument('--show-prompt', action='store_true',
@@ -292,15 +305,14 @@ def main() -> int:
         return 0
 
     # LLM call.
-    chat_cfg = load_chat_config(cfg)
-    if not chat_cfg.api_key:
-        print("ant-curate: chat.api_key not set in anthive.yaml — "
-              "ant-curate uses the chat agent's OpenRouter creds. "
-              "Configure chat.api_key (and chat.enabled=true) first.",
+    api_key = (os.environ.get(API_KEY_ENV) or '').strip()
+    if not api_key:
+        print(f"ant-curate: set {API_KEY_ENV} to an OpenRouter (or other "
+              f"OpenAI-compatible) API key; anthive.yaml no longer holds one.",
               file=sys.stderr)
         return 2
 
-    model = args.model or chat_cfg.model
+    model = args.model
     try:
         from openai import OpenAI  # noqa: PLC0415
     except ImportError:
@@ -309,7 +321,7 @@ def main() -> int:
               file=sys.stderr)
         return 2
 
-    client = OpenAI(api_key=chat_cfg.api_key, base_url=chat_cfg.base_url)
+    client = OpenAI(api_key=api_key, base_url=args.base_url)
 
     response = client.chat.completions.create(
         model=model,

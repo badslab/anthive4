@@ -34,8 +34,10 @@ H5ADSTORE_DIR="${H5ADSTORE:-${ANTHIVE_H5ADSTORE:-/data/h5adstore}}"
 GENESETSTORE_DIR="${GENESETSTORE:-${ANTHIVE_GENESETSTORE:-/data/genesetstore}}"
 STARCATSTORE_DIR="${STARCATSTORE:-${ANTHIVE_STARCATSTORE:-}}"
 
-CHAT_API_KEY="${ANTHIVE_CHAT_API_KEY:-}"
-CHAT_MODEL="${ANTHIVE_CHAT_MODEL:-anthropic/claude-opus-4}"
+# The in-app chat assistant was removed (2.50.0); AI use goes through the MCP server.
+if [[ -n "${ANTHIVE_CHAT_API_KEY:-}${ANTHIVE_CHAT_MODEL:-}" ]]; then
+    _warn "ANTHIVE_CHAT_API_KEY / ANTHIVE_CHAT_MODEL are ignored: the chat assistant was removed"
+fi
 
 BASIC_AUTH_USER="${ANTHIVE_BASIC_AUTH_USER:-}"
 BASIC_AUTH_PASS="${ANTHIVE_BASIC_AUTH_PASSWORD:-}"
@@ -134,16 +136,6 @@ AUTH_MODE=none
         echo "  endpoint: null"
         echo "  bucket: null"
     fi
-    echo ""
-    echo "chat:"
-    if [[ -n "$CHAT_API_KEY" ]]; then
-        echo "  enabled: true"
-        echo "  model: \"$(_yaml_esc "$CHAT_MODEL")\""
-        echo "  api_key: \"$(_yaml_esc "$CHAT_API_KEY")\""
-    else
-        echo "  enabled: false"
-    fi
-    echo "  history_path: \"$(_yaml_esc "$STATE_DIR")/chat_history.db\""
 } > "$CFG_OUT"
 chmod 0600 "$CFG_OUT"
 _log "wrote $CFG_OUT"

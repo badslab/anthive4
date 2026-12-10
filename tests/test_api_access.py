@@ -55,7 +55,7 @@ _SERVE_WANTED = {
     'UnknownDatabaseError', 'unknown_database_detail', '_HIDDEN_DB_IDS', '_hidden_db_ids', '_visible_db_ids',
     'DatabaseRegistry', '_unknown_database_handler',
     '_internal_secret_value', '_internal_secret', '_has_valid_internal_secret', '_InternalSecretGuard',
-    '_is_local_tool_request', '_require_admin', '_require_admin_or_local', '_chat_user_from_request',
+    '_is_local_tool_request', '_require_admin', '_require_admin_or_local', '_user_from_request',
     '_ACCESS_SETTINGS', '_access_settings', '_caller_sees_internal', '_request_path', '_DatasetAccessGuard',
     'list_databases', 'get_database_info', '_qc_companions_of', 'get_group_info', '_MD_PARSE_CACHE', '_MD_PARSE_LOCK', '_MD_PARSE_MAX', '_parse_md_cached', '_pooled_db', 'list_de_studies',
     'get_de_study_summary', 'get_de_by_gene', 'get_de_study',
@@ -154,9 +154,9 @@ def _serve(tmp_path: Path, auth_mode: str = 'authelia', requires_auth: bool = Tr
     app.add_middleware(namespace['_InternalSecretGuard'])
     app.add_middleware(namespace['_DatasetAccessGuard'])
 
-    @app.get('/whoami-chat')
-    def whoami_chat(request: Request):
-        return {'user': namespace['_chat_user_from_request'](request)}
+    @app.get('/whoami')
+    def whoami(request: Request):
+        return {'user': namespace['_user_from_request'](request)}
 
     client = TestClient(app, client=(client_host, 50000))
     client.namespace = namespace
@@ -387,7 +387,7 @@ def test_forged_x_remote_groups_is_not_admin(tmp_path):
     for path in ('/admin/gene-stats-index/stats', '/admin/gene-variance-index/stats'):
         assert client.get(path, headers=forged).status_code == 403
     assert client.post('/genesets/rescan', headers=forged).status_code == 403
-    assert client.get('/whoami-chat', headers={'X-Remote-User': 'root'}).status_code == 401
+    assert client.get('/whoami', headers={'X-Remote-User': 'root'}).status_code == 401
 
 
 def test_x_remote_fallback_is_gone_from_every_server():

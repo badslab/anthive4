@@ -252,7 +252,7 @@ _SERVE_WANTED = {
     'admin_revoke_mcp_link', 'McpVerifyRequest', 'verify_mcp_link',
     '_require_mcp_enabled', 'McpLinkCreateRequest', 'create_my_mcp_link',
     'rotate_one_mcp_link', 'revoke_one_mcp_link', 'admin_revoke_one_mcp_link',
-    '_chat_user_from_request', '_require_admin', '_UI_SETTINGS', '_ui_settings',
+    '_user_from_request', '_require_admin', '_UI_SETTINGS', '_ui_settings',
     '_mcp_groups_max_age_hours', '_mcp_groups_seen', '_MCP_GROUPS_REFRESH_SECONDS', '_refresh_mcp_groups',
     '_McpGroupsRefresh', '_identity_is_admin',
 }

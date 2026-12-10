@@ -46,7 +46,7 @@ every render goes to stack/staging/ first and init, render, up and passwd
 put it in place):
     stack/.env                  compose variables (images, uid, paths, listen)
     stack/compose.site.yaml     bind mounts, ports, profiles for this site
-    stack/anthive.yaml          config for web + mcp (0600, no S3 or chat keys)
+    stack/anthive.yaml          config for web + mcp (0600, no S3 keys)
     stack/anthive-api.yaml      config for api (S3 keys only per s3.api_access)
     stack/anthive-ingest.yaml   config for ingest + host-side sync (full S3 keys)
     stack/anthive-watcher.yaml  config for the host-side deposit watcher (full S3
@@ -54,7 +54,7 @@ put it in place):
     stack/caddy/{auth,tls,servers}.caddy
     authelia/configuration.yml  (+ users_database.yml seeded once, secrets/)
     secrets/                    internal_secret, mcp_token_secret, users.yaml,
-                                initial-passwords.txt, optional s3/chat keys
+                                initial-passwords.txt, optional s3 keys
                                 (containers see only the files they need)
 """
 
@@ -197,6 +197,7 @@ def load_site(path: Path) -> dict:
     user = yaml.safe_load(path.read_text()) or {}
     if not isinstance(user, dict):
         raise SiteError(f"{path} must be a YAML mapping (site:, data:, auth:, ...)")
+    _drop_removed_site_keys(user)
     site = _deep_merge(defaults, user)
     # `users` lists replace rather than merge.
     if 'auth' in user and 'users' in (user.get('auth') or {}):
@@ -204,6 +205,24 @@ def load_site(path: Path) -> dict:
     site = validate_site(site, path)
     site['_key_problems'], site['_key_warnings'] = site_key_findings(user, defaults)
     return site
+
+
+REMOVED_CHAT_SERVICE_MESSAGE = ("site.yaml: services.chat is ignored: the in-app chat assistant was removed "
+                                "(AI use goes through the MCP server); delete the line")
+_WARNED_REMOVED_KEYS: set[str] = set()
+
+
+def _drop_removed_site_keys(user: dict) -> None:
+    """Drop keys of removed features from a site.yaml, with one warning per process.
+
+    services.chat (the in-app chat assistant, removed in 2.50.0) would otherwise be
+    an unknown key in a strict section and block `check` and `up`."""
+    services = user.get('services')
+    if isinstance(services, dict) and 'chat' in services:
+        services.pop('chat')
+        if 'services.chat' not in _WARNED_REMOVED_KEYS:
+            _WARNED_REMOVED_KEYS.add('services.chat')
+            _warn(REMOVED_CHAT_SERVICE_MESSAGE)
 
 
 #: Sections whose unknown keys block `check` / `up` (a typo there silently changes security or
@@ -606,8 +625,8 @@ def _listen_and_ports(site: dict) -> tuple[str, list[str], str]:
 
 # The three rendered configs. Each container mounts only its own, so a
 # secret is only in the containers that use it:
-#   serve   web + mcp: no S3 keys, no chat key
-#   api     ant-serve: S3 keys only as s3.api_access allows, the chat key
+#   serve   web + mcp: no S3 keys
+#   api     ant-serve: S3 keys only as s3.api_access allows
 #   ingest  `ant-stack ingest` and host-side sync: the full S3 keys
 CONFIG_ROLES = {'serve': 'anthive.yaml', 'api': 'anthive-api.yaml', 'ingest': 'anthive-ingest.yaml',
                 'watcher': 'anthive-watcher.yaml'}
@@ -888,14 +907,6 @@ def render_anthive_yaml(site: dict, role: str = 'api') -> dict:
     cfg['journal'] = {key: journal_block[key] for key in JOURNAL_SITE_KEYS if journal_block.get(key) is not None}
     if site['_starcatstore']:
         cfg['starcat_store'] = str(site['_starcatstore'])
-    chat_key = _read_secret(state / 'secrets' / 'chat_api_key')
-    cfg['chat'] = {
-        'enabled': bool(site['services'].get('chat')) and bool(chat_key),
-        'api_key': chat_key if role == 'api' else None,
-        'history_path': f"{C_STATE}/chat_history.db",
-    }
-    if site['services'].get('chat') and not chat_key and role == 'api':
-        _warn("services.chat is on but secrets/chat_api_key is missing; chat stays off")
     s3_block = _s3_block(site, role)
     if s3_block is not None:
         cfg['s3'] = s3_block
@@ -920,7 +931,6 @@ def render_anthive_yaml(site: dict, role: str = 'api') -> dict:
             cfg['library_index'] = str(state / 'no-library-index')
         cfg['ingest_watch'] = {**cfg['ingest_watch'], 'enabled': True, 'api_url': watcher_api_url(site)}
         cfg['mcp']['plots_dir'] = str(dirs['webapp'] / 'plots')
-        cfg['chat']['history_path'] = str(state / 'chat_history.db')
     return cfg
 
 

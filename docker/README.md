@@ -44,8 +44,7 @@ docker run --rm -p 8501:8501 \
     registry.gitlab.kuleuven.be/bdslab/anthive/anthive4/anthive-app:TAG all
 ```
 
-Optional variables: `ANTHIVEPORT` (default 8501), `STARCATSTORE`,
-`ANTHIVE_CHAT_API_KEY` / `ANTHIVE_CHAT_MODEL`, and `ANTHIVE_S3_ENDPOINT`,
+Optional variables: `ANTHIVEPORT` (default 8501), `STARCATSTORE`, and `ANTHIVE_S3_ENDPOINT`,
 `_BUCKET`, `_REGION`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`. Without basic
 auth the container runs in auth mode `none` (public, no admin features, and only
 datasets annotated `access: public` are served; `ANTHIVE_INTERNAL_REQUIRES_AUTH=false`
