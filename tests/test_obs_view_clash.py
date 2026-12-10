@@ -44,7 +44,7 @@ def test_builder_refuses_or_warns_on_a_clash(caplog):
 def test_annotation_writer_refuses_a_column_that_clashes_with_a_rename(tmp_path):
     path = tmp_path / 'ds.duckdb'
     _dataset(path)
-    with pytest.raises((AnnotationWriterError, ObsViewClashError)):
+    with pytest.raises(AnnotationWriterError, match='ant_cell_type'):     # what the tools catch
         with AnnotationWriter(path, annotator='t', run_id='r1') as writer:
             writer.api_config = API
             writer.add_categorical('ant_cell_type', pd.Series({name: 'x' for name in CELLS}))

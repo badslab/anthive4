@@ -2979,7 +2979,12 @@ class AnnotationWriter:
             return
         if self._conn is None:
             raise AnnotationWriterError("Writer not entered (use `with`).")
-        self._flush()
+        try:
+            self._flush()
+        except ObsViewClashError as exc:
+            # The tools catch AnnotationWriterError only; a clash is a refused write like any other
+            # (the with-block rolls the transaction back).
+            raise AnnotationWriterError(f"{self.duckdb_path.name}: write refused, {exc}") from exc
         if self._in_transaction:
             try:
                 self._conn.execute("COMMIT")
