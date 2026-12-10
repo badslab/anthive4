@@ -21,7 +21,7 @@ web/
     about.html      # /about — logo hero, what-it-is, live catalogue counts
     de_browser.html # term→contrast→gene DE explorer
     genes.html      # /genes lookup form, /genes/{g[,g,…]} single-gene atlas OR multi-gene heatmap
-    privacy.html    # /privacy — chat data-handling note (draft copy)
+    privacy.html    # /privacy — privacy and data-handling note (draft copy)
     # gene-set & module browser:
     genesets.html          # group selector (gene sets / starCAT / find-by-gene)
     geneset.html           # one gene set (+ "where it varies most" panel)
@@ -31,7 +31,6 @@ web/
     # admin (Authelia `admins` only):
     edit_collection.html   # /admin/edit/{group} — index.md editor
     edit_dataset.html      # /admin/edit/{group}/{file} — .md + .mus editor
-    admin_feedback.html    # /admin/feedback — chat feedback triage (no menu entry)
     account_mcp.html       # /account/mcp — the user's MCP links (+ all users' links for admins)
   anthive_logo.png  # large logo (ant in a teal ring, hex cells), 512 px RGBA; about + front door
   topbar_logo.png   # small round icon, 56 px RGBA, drawn at 28 px in the top bar (Jinja global)
@@ -90,9 +89,8 @@ for now an SVG wrapping a 256 px PNG.
 | `/about` | logo hero + what-it-is + live dataset/collection counts | `about.html` |
 | `/genes` | gene atlas entry: lookup form (`?q=` redirects to `/genes/{q}`); target of the top-bar `genes` link (`#nav-genes`), which replaced the old top-bar search box | `genes.html` (empty `gene`) |
 | `/genes/{gene[,gene…]}` | single-gene atlas OR multi-gene heatmap (comma list) | `genes.html` |
-| `/privacy` | chat data-handling note (draft) | `privacy.html` |
+| `/privacy` | privacy note: browser storage, server records, what reaches an AI provider over MCP (draft) | `privacy.html` |
 | `/admin/edit/{group}` · `/admin/edit/{group}/{file}` | index.md · dataset .md/.mus editors (admin) | `edit_*.html` |
-| `/admin/feedback` | chat-feedback triage (admin) | `admin_feedback.html` |
 | `/account/mcp` | the signed-in user's named MCP links: add (with label) / show / copy / rotate / revoke each, the "Set up with one paste" agent prompt (`#mcp-paste`), client setup snippets for a chosen link; admins also get the "All users' links" section (`#all`). 401 without `Remote-User` | `account_mcp.html` |
 | `/admin/mcp-links` | 307 redirect to `/account/mcp#all` | none |
 | `/api-guide` | how to use the REST API: login (basic auth on /api, netrc, env vars), curl first steps, pyvark, vark, admin-only endpoints and limits, API version; links on to `/api/docs`. Target of the user-menu entry `API` (`#api-menu-link`); the top bar has no API link (removed 2026-10-22, the dropdown renders in every auth mode, so the page stays reachable on auth.mode none too). Examples use `mcp.public_base_url` or the request host, always https; text adapts to `auth.mode` | `api_guide.html` |
@@ -256,8 +254,7 @@ secret never sits in the HTML. Connection name per site from
 and menu: without it the pointer leaves `.dropdown` while moving down and
 the menu closes (the "fiddly dropdown" bug). The menu has "Report an issue"
 (`#issue-tracker-link`, new tab) for signed-in users when
-`issue_tracker_url` is set (Jinja global `issue_tracker_url()`); the old
-admin-only "chat feedback" entry is gone (`/admin/feedback` still exists).
+`issue_tracker_url` is set (Jinja global `issue_tracker_url()`).
 
 **Route ordering, geneset routes:** `/genesets/variability` and
 `/genesets/starcat/{catalog_id}/modules/{name}` are registered *before* the
@@ -460,9 +457,6 @@ The auth block is read once (`_auth_settings`; tests set `_auth_settings_cfg`).
   annotation editor** (REST 2.25 `/source.mus`): controlled fields as
   `<select>`/datalist from `GET /mus/vocab`, minimal-diff PUT, 400 vocab-gate
   surfaced inline. AI-curation chips (`/curation`) fill both `.md` and `.mus`.
-- **`/admin/feedback`** (`admin_feedback.html`) — triage of chat feedback flags
-  (`GET /chat/feedback`), colour-coded category + flagged message; no
-  longer linked from the account menu (reach it by URL).
 - Non-admin → 403 (`index.html` with an error); the server-side write gate in
   ant-serve is authoritative. Never add HTTP Basic Auth (see Auth note).
 
@@ -563,30 +557,8 @@ The auth block is read once (`_auth_settings`; tests set `_auth_settings_cfg`).
   any more; the `genes` link goes to `/genes`, which has its own lookup form.
   The dataset page's own collapsed action button reads "actions", not a
   second hamburger.
-- **Data-assistant chat widget** (`#chat-launcher` + `#chat-panel`, bottom-right)
-  is in `base.html` so the conversation follows the user across pages. It is
-  **gated entirely client-side on `GET /api/chat/status`**: the launcher is
-  `display:none` until the server reports `{enabled:true}` — a deployment with
-  chat off shows no affordance (markup is present but hidden; a test asserts
-  this). State (`session_id`, open flag, a 50-msg transcript mirror) lives in
-  `sessionStorage` so it survives the full-page navigations the assistant
-  triggers; the authoritative transcript is the server's (keyed by Authelia
-  user × session). Streams over `fetch`+SSE (`POST /api/chat`), renders `token`
-  bubbles, and executes `action` frames — `navigate` (sets the re-open flag then
-  `window.location`) and `set_plot_param` (via an optional
-  `window.__antApplyPlotParam` hook, not yet built). **The whole server half
-  (`/api/chat*`, OpenRouter, session store, the enable gate) is ant-serve's**,
-  not here — see `doc/DESIGN_chat_assistant.md` §9 for the locked wire contract
-  this client is built to.
-  - **One-time consent gate** (`#chat-gate`): blocks the chat body behind a
-    data-handling notice until `POST /api/chat/ack`; driven by
-    `GET /chat/status.acknowledged` (server-side per-user). `/privacy` has the
-    full note.
-  - **Per-message feedback flag** (`.msg-flag` ⚑ on each assistant bubble):
-    category + optional comment → `POST /api/chat/feedback {session_id,
-    turn_seq, round_idx, category, comment?}`; stays red once flagged.
-    Requires per-message ids from the `message_start` SSE frame + history rows.
-    Triaged at `/admin/feedback`.
+- **No in-app assistant, by design.** AI goes through MCP (`/account/mcp`); do not add a chat
+  widget or `/api/chat*` calls (the old widget, `/admin/feedback` and `chat_logo.png` went 2026-12-10).
 - **dataset.html top layout (2026-06):** breadcrumb → **`.id-strip`** (copy-paste
   ids: data_project · group_id · dataset_id · db_id, each `user-select:all`, hover
   explains; admin **`.id-edit`** ✎ at the right) → **`.ds-prov`** provenance row

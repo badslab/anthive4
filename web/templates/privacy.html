@@ -10,53 +10,51 @@
   .priv h2 { font-size: 14px; margin: 16px 0 4px; border-bottom: 1px solid var(--border); padding-bottom: 2px; }
   .priv p, .priv li { font-size: 13px; line-height: 1.6; }
   .priv ul { margin: 4px 0 4px 18px; }
-  .priv .k { font-weight: 600; }
 </style>
 
 {% from "_macros.html" import breadcrumb %}
 {{ breadcrumb([("privacy", None)]) }}
 
 <div class="priv">
-  <h1>Chat assistant, privacy &amp; data handling</h1>
-  <div class="draft">Draft wording, under review. The mechanics are live; the text below may change.</div>
+  <h1>Privacy and data handling</h1>
+  <div class="draft">Draft wording, under review. The text below may change.</div>
 
-  <p>This note covers the in-app <strong>data assistant</strong> (the chat box). It does
-     not change how the rest of the catalogue works.</p>
-
-  <h2>What we store</h2>
+  <h2>In your browser</h2>
   <ul>
-    <li>Every message you send, the assistant's replies, the tool calls it runs and
-        their results, and per-message token/cost counts.</li>
-    <li>Held in a database on this server, linked to your KU&nbsp;Leuven (Authelia) login,
-        kept indefinitely.</li>
+    <li>Preferences such as plot settings, the scoring method and favourite genes are kept in
+        your browser's local storage, not in an account on this server. The storage notice at
+        the bottom of the page lists them and has a button to clear them.</li>
+    <li>The site uses no analytics or tracking, and the catalogue pages set no cookies. Where
+        the site has a login, the login service sets its own session cookie.</li>
   </ul>
 
-  <h2>Who can see it</h2>
-  <p>The deployment admins (Mark Fiers &amp; co.), for debugging, improving the
-     assistant, and reviewing feedback you flag. Not public; not shared with third
-     parties beyond the AI provider below.</p>
-
-  <h2>Who processes your prompts</h2>
-  <p>To generate a reply, your message plus catalogue context are sent to
-     <span class="k">OpenRouter</span>, which routes to an upstream model provider
-     (Anthropic, OpenAI, Google, … depending on the chosen model). These providers
-     have their own retention and training policies, assume your text may be
-     retained unless an opt-out is configured.</p>
-
-  <h2>What we never send</h2>
-  <p>Your single-cell <strong>data itself never leaves this server</strong>. The tools
-     return summarised numbers and chart links to the model, never raw expression
-     matrices or cell-level data.</p>
-
-  <h2>Your controls</h2>
+  <h2>On this server</h2>
   <ul>
-    <li>If you don't open the chat, or don't send a message, nothing is transmitted.</li>
-    <li>To review or delete your stored chat history, contact
-        <a href="mailto:mark.fiers@kuleuven.be">Mark Fiers</a>.</li>
+    <li>The server logs requests (address, status, time) to find faults and keep the site
+        running.</li>
+    <li>What you create while signed in is stored with your login name: journal notes,
+        deposits{% if ui.mcp %}, your MCP links{% endif %}. Downloads are recorded too; only
+        admins and the dataset's owner see who downloaded.</li>
+    <li>Only the people who run this site can read the logs. Nothing is shared with third
+        parties.</li>
   </ul>
+
+  <h2>AI assistants</h2>
+  <p>This site has no assistant built in, by design.{% if ui.mcp %} You can connect your own AI
+     client (Claude, Codex, Cursor and others) with a personal link from your
+     <a href="/account/mcp">MCP page</a>.{% endif %} Anything anthive returns to your AI client,
+     including text from papers, datasets and journal notes, is sent to that client's AI provider
+     together with the questions you ask. The provider's own retention and training rules apply.
+     The expression matrices stay on this server unless a tool returns them or you download them.{% if ui.mcp or ui.api %}
+     See <a href="/help#ai">Working with AI assistants</a> in the help.{% endif %}</p>
+
+  <h2>Questions and removal</h2>
+  <p>To see or remove what this server holds about you, contact
+     <a href="mailto:mark.fiers@kuleuven.be">Mark Fiers</a>.</p>
 
   <h2>Legal basis</h2>
-  <p><em>To confirm, internal research tool, processed under GDPR Art.&nbsp;6(1)(f)
-     (legitimate interest). This line will be finalised by the data owner.</em></p>
+  <p><em>The server-side records above are kept under GDPR Art.&nbsp;6(1)(f), the legitimate
+     interest in running and securing a research tool. The data owner still has to confirm this
+     line.</em></p>
 </div>
 {% endblock %}

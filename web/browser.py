@@ -444,15 +444,6 @@ try:
 except Exception:
     templates.env.globals['topbar_logo'] = ''
 
-# Chat-assistant mascot (RGBA PNG), shown in the chat window's empty state when
-# a fresh conversation opens. Base64-inlined once, same self-contained pattern.
-try:
-    templates.env.globals['chat_logo'] = 'data:image/png;base64,' + base64.b64encode(
-        (Path(__file__).parent / 'chat_logo.png').read_bytes()
-    ).decode('ascii')
-except Exception:
-    templates.env.globals['chat_logo'] = ''
-
 # Favicons / PWA manifest live under web/favicons/ (tracked — NOT the gitignored
 # webapp/ build dir) and are served by the app at their conventional root paths.
 # The reverse proxy routes unmatched root paths here (see config/Caddyfile,
@@ -4311,7 +4302,8 @@ def about_view(request: Request):
 
 @router.get("/privacy", response_class=HTMLResponse)
 def privacy_view(request: Request):
-    """Chat-assistant privacy & data-handling note. Draft copy — to be revised."""
+    """Privacy note: what the site stores, in the browser and on the server, and
+    what reaches an AI provider when a user connects their own client over MCP."""
     return templates.TemplateResponse(request, "privacy.html", {})
 
 
@@ -4459,17 +4451,6 @@ def settings_view(request: Request):
     keys live under the shared `ant.remember.*` prefix used elsewhere.
     """
     return templates.TemplateResponse(request, "settings.html", {})
-
-
-@router.get("/admin/feedback", response_class=HTMLResponse)
-def admin_feedback_view(request: Request):
-    """Admin-only triage of chat-assistant feedback flags. The rows are fetched
-    client-side from the admin-gated GET /chat/feedback (which carries the
-    flagged assistant message content); this route only renders the shell and
-    gates SHOWING it on the Authelia admins group."""
-    if not _is_admin(request):
-        return _error_page(request, "Not authorized — admin only.", 403)
-    return templates.TemplateResponse(request, "admin_feedback.html", {})
 
 
 #: Stands in for the user's MCP link in the server-rendered setup prompt.

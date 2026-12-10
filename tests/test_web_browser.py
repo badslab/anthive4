@@ -1522,37 +1522,24 @@ def test_index_renders(client):
     assert "Group A Study" in resp.text
 
 
-def test_chat_widget_present_and_status_gated(client):
-    # The sitewide data-assistant widget ships in base.html on every page, but
-    # is gated entirely client-side on GET /api/chat/status — so the launcher
-    # markup is present yet hidden, and the page never assumes chat is on.
-    resp = client.get("/collections")
+def test_no_in_app_chat_assistant(client):
+    # There is no in-app assistant by design (AI goes through MCP): no widget
+    # markup, no calls to /api/chat*, and the feedback triage page is gone.
+    admin_headers = {"Remote-User": "mf", "Remote-Groups": "admins"}
+    resp = client.get("/collections", headers=admin_headers)
     assert resp.status_code == 200
-    assert 'id="chat-launcher"' in resp.text
-    assert 'id="chat-panel"' in resp.text
-    # gated on the capability endpoint, and it talks to the POST chat endpoint
-    assert "/api/chat/status" in resp.text
-    assert "/api/chat" in resp.text
-    # launcher must start hidden (revealed by JS only when status says enabled)
-    assert "#chat-launcher" in resp.text and "display: none" in resp.text
-
-
-def test_chat_consent_gate_present(client):
-    # One-time privacy consent gate lives in the panel and acks via POST.
-    resp = client.get("/collections")
-    assert resp.status_code == 200
-    assert 'id="chat-gate"' in resp.text
-    assert 'id="chat-ack-btn"' in resp.text
-    assert "/api/chat/ack" in resp.text
-    # links to the standalone privacy note
-    assert 'href="/privacy"' in resp.text
+    assert 'id="chat-launcher"' not in resp.text
+    assert 'id="chat-panel"' not in resp.text
+    assert "/api/chat" not in resp.text
+    assert client.get("/admin/feedback", headers=admin_headers).status_code == 404
 
 
 def test_privacy_page_renders(client):
     resp = client.get("/privacy")
     assert resp.status_code == 200
     assert "privacy" in resp.text.lower()
-    assert "never leaves this server" in resp.text
+    assert "no assistant built in" in resp.text
+    assert "OpenRouter" not in resp.text
 
 
 def test_settings_page_renders(client):
@@ -1832,28 +1819,6 @@ def test_facet_detail_404(client):
     # Unknown facet name lands on the facets index with a 404 status.
     resp = client.get("/facets/ant_unknown")
     assert resp.status_code == 404
-
-
-def test_admin_feedback_requires_admin(client):
-    # Non-admin → 403 (the triage page is admin-only).
-    resp = client.get("/admin/feedback", follow_redirects=False)
-    assert resp.status_code == 403
-
-
-def test_admin_feedback_page_renders(client):
-    resp = client.get("/admin/feedback", headers={"Remote-Groups": "admins"})
-    assert resp.status_code == 200
-    assert 'id="fb-table"' in resp.text
-    assert "/api/chat/feedback" in resp.text
-    # wrapped for responsive scroll per the table convention
-    assert 'class="table-wrap"' in resp.text
-
-
-def test_chat_feedback_link_left_the_user_menu(client):
-    # Replaced by "Report an issue"; the page itself stays reachable for admins.
-    admin = client.get("/collections", headers={"Remote-User": "mf", "Remote-Groups": "admins"})
-    assert 'href="/admin/feedback"' not in admin.text
-    assert client.get("/admin/feedback", headers={"Remote-Groups": "admins"}).status_code == 200
 
 
 def test_issue_tracker_link_for_signed_in_users(client, monkeypatch):
@@ -2452,7 +2417,7 @@ def test_storage_notice_is_a_slim_bar_on_phones(client):
     assert 'class="sn-line"' in text and 'class="sn-extra"' in text
     # since the bar is used at every width, the one-line rules are global and
     # the phone query only drops the second sentence
-    css = text.split("/* GDPR storage notice")[1].split("/* ── data-assistant")[0]
+    css = text.split("/* GDPR storage notice")[1].split("/* ── Big dot on a scale")[0]
     phone = css[css.find("@media (max-width: 560px) {"):]
     assert "#storage-notice .sn-extra { display: none; }" in phone
     assert "white-space: nowrap" in css and "text-overflow: ellipsis" in css
@@ -6468,7 +6433,7 @@ def test_mcp_menu_entry_only_when_signed_in(client):
     authed = client.get("/collections", headers={"Remote-User": "mf"})
     assert 'id="mcp-menu-link"' in authed.text
     assert 'href="/account/mcp"' in authed.text
-    # Hidden until /api/me/mcp says enabled (client-side gate, like chat).
+    # Hidden until /api/me/mcp says enabled (client-side gate).
     assert 'id="mcp-menu-link" style="display:none"' in authed.text
     assert "/api/me/mcp" in authed.text
     # One entry: "Connect an MCP client" until the user has links, then "MCP links".
@@ -7576,7 +7541,7 @@ def test_fx_forest_single_cohort_wording_is_not_replication():
 
 def test_storage_notice_is_a_bottom_bar_at_every_width(client):
     text = client.get("/collections").text
-    css = text.split("/* GDPR storage notice")[1].split("/* ── data-assistant")[0]
+    css = text.split("/* GDPR storage notice")[1].split("/* ── Big dot on a scale")[0]
     rule = css.split("#storage-notice {")[1].split("}")[0]
     assert "left: 0" in rule and "right: 0" in rule and "bottom: 0" in rule
     # the page reserves room for the bar outside any media query
@@ -8938,8 +8903,8 @@ def test_basic_mode_admin_reaches_the_admin_pages(client, monkeypatch):
     # In auth.mode basic the proxy sends Remote-User and no groups; an admin named in auth.admins
     # used to get 403 from the admin pages.
     monkeypatch.setattr(browser, "_auth_settings_cfg", [{"mode": "basic", "admins": {"boss"}}])
-    assert client.get("/admin/feedback", headers={"Remote-User": "boss"}).status_code == 200
-    assert client.get("/admin/feedback", headers={"Remote-User": "someone"}).status_code == 403
+    assert client.get("/admin/edit/GroupA/ds1", headers={"Remote-User": "boss"}).status_code == 200
+    assert client.get("/admin/edit/GroupA/ds1", headers={"Remote-User": "someone"}).status_code == 403
 
 
 # ── page routes do not block the event loop (GitLab #29) ──────────────────────
