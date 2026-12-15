@@ -8966,3 +8966,226 @@ def test_slow_api_does_not_serialise_page_requests(monkeypatch):
 def test_ant_browse_genesets_probe_runs_off_the_event_loop():
     text = (_WEB_DIR / "ant-browse").read_text()
     assert "await run_in_threadpool(browser_module.refresh_genesets_available" in text
+
+
+# ── identity headers need the proxy voucher on a shared host (GitLab #97) ─────
+
+_PROXY_SECRET = "proxy-secret-for-tests"
+_FORGED_ADMIN = {"Remote-User": "x", "Remote-Groups": "admins"}
+
+
+def _guarded_client(monkeypatch, requires_proxy):
+    """TestClient on the browser router wrapped in the identity guard, as web/ant-browse builds it."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(browser, "_api_get", _fake_api_get)
+    monkeypatch.setattr(browser, "_identity_requires_proxy_cfg", [requires_proxy])
+    monkeypatch.setattr(browser, "_proxy_secret_cfg", [_PROXY_SECRET])
+    app = FastAPI()
+    app.state.api_url = "http://testapi"
+    app.state.reports = []
+    app.state.genesets_available = True
+    app.include_router(browser.router)
+    app.add_middleware(browser.IdentityGuardMiddleware)
+    return TestClient(app)
+
+
+def test_switch_off_forged_admin_headers_still_work(monkeypatch):
+    # Single-user mode (local_tools_trusted true): any peer may claim any identity, as before.
+    guarded = _guarded_client(monkeypatch, requires_proxy=False)
+    assert guarded.get("/admin/edit/GroupA/ds1", headers=_FORGED_ADMIN).status_code == 200
+
+
+def test_switch_off_never_resolves_the_proxy_secret(monkeypatch):
+    guarded = _guarded_client(monkeypatch, requires_proxy=False)
+    monkeypatch.setattr(browser, "_proxy_secret_cfg", [])
+
+    def _boom():
+        raise AssertionError("secret resolved with the switch off")
+
+    monkeypatch.setattr("config.get_proxy_secret", _boom, raising=False)
+    assert guarded.get("/collections", headers=_FORGED_ADMIN).status_code == 200
+    assert browser._proxy_secret_cfg == []
+
+
+@pytest.mark.parametrize("path", ["/admin/edit/GroupA/ds1", "/", "/collections", "/home"])
+def test_switch_on_forged_identity_without_voucher_is_401(monkeypatch, path):
+    guarded = _guarded_client(monkeypatch, requires_proxy=True)
+    resp = guarded.get(path, headers=_FORGED_ADMIN, follow_redirects=False)
+    assert resp.status_code == 401
+    assert resp.text == "identity headers without proxy credentials"
+    assert "admins" not in resp.text
+
+
+@pytest.mark.parametrize("headers", [
+    {"Remote-User": "x"}, {"Remote-Groups": "admins"}, {"Remote-Name": "X"},
+    {"Remote-Email": "x@example.org"}, {"Remote-User": ""},
+])
+def test_switch_on_any_identity_header_even_empty_needs_the_voucher(monkeypatch, headers):
+    guarded = _guarded_client(monkeypatch, requires_proxy=True)
+    assert guarded.get("/collections", headers=headers).status_code == 401
+
+
+def test_switch_on_valid_voucher_passes_and_admin_page_works(monkeypatch):
+    guarded = _guarded_client(monkeypatch, requires_proxy=True)
+    headers = {**_FORGED_ADMIN, "X-Anthive-Proxy": _PROXY_SECRET}
+    assert guarded.get("/admin/edit/GroupA/ds1", headers=headers).status_code == 200
+    assert guarded.get("/collections", headers=headers).status_code == 200
+
+
+@pytest.mark.parametrize("voucher", ["wrong", "", _PROXY_SECRET + "x"])
+def test_switch_on_wrong_voucher_is_401(monkeypatch, voucher):
+    guarded = _guarded_client(monkeypatch, requires_proxy=True)
+    resp = guarded.get("/admin/edit/GroupA/ds1", headers={**_FORGED_ADMIN, "X-Anthive-Proxy": voucher})
+    assert resp.status_code == 401
+
+
+def test_switch_on_anonymous_request_still_works(monkeypatch):
+    guarded = _guarded_client(monkeypatch, requires_proxy=True)
+    assert guarded.get("/collections").status_code == 200
+    assert guarded.get("/collections", headers={"X-Anthive-Proxy": _PROXY_SECRET}).status_code == 200
+
+
+def test_guard_ignores_non_http_scopes(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(browser, "_identity_requires_proxy_cfg", [True])
+    calls = []
+
+    async def inner(scope, receive, send):
+        calls.append(scope["type"])
+
+    asyncio.run(browser.IdentityGuardMiddleware(inner)({"type": "lifespan"}, None, None))
+    assert calls == ["lifespan"]
+
+
+def test_guard_closes_websocket_with_forged_identity(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(browser, "_identity_requires_proxy_cfg", [True])
+    monkeypatch.setattr(browser, "_proxy_secret_cfg", [_PROXY_SECRET])
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        raise AssertionError("must not reach the app")
+
+    scope = {"type": "websocket", "headers": [(b"remote-user", b"x")]}
+    asyncio.run(browser.IdentityGuardMiddleware(inner)(scope, None, send))
+    assert sent == [{"type": "websocket.close", "code": 1008}]
+
+
+def test_ant_browse_app_carries_the_guard(monkeypatch):
+    """The app built by web/ant-browse answers 401 to forged identity headers on a shared host."""
+    from importlib.machinery import SourceFileLoader
+    from fastapi.testclient import TestClient
+
+    pytest.importorskip("uvicorn")
+    loader = SourceFileLoader("anthive_ant_browse_guard_test", str(_WEB_DIR / "ant-browse"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    ant_browse = importlib.util.module_from_spec(spec)
+    loader.exec_module(ant_browse)
+    monkeypatch.setattr(ant_browse.browser_module, "_identity_requires_proxy_cfg", [True])
+    monkeypatch.setattr(ant_browse.browser_module, "_proxy_secret_cfg", [_PROXY_SECRET])
+    app = ant_browse.create_app("http://127.0.0.1:9")
+    app.state.genesets_available = True
+    app.state._genesets_probe_ts = 1e18
+    test_client = TestClient(app)
+    assert test_client.get("/home", headers=_FORGED_ADMIN).status_code == 401
+    assert test_client.get("/home").status_code == 200
+    assert test_client.get("/home", headers={**_FORGED_ADMIN, "X-Anthive-Proxy": _PROXY_SECRET}).status_code == 200
+
+
+def _capture_requests_get(monkeypatch):
+    seen = {}
+
+    class _Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {}
+
+    def _get(url, timeout=None, headers=None):
+        seen["headers"] = headers
+        return _Response()
+
+    monkeypatch.setattr(browser.requests, "get", _get)
+    return seen
+
+
+@pytest.mark.parametrize("requires_proxy", [False, True])
+def test_api_get_sends_the_voucher_only_on_a_shared_host(monkeypatch, requires_proxy):
+    monkeypatch.setattr(browser, "_identity_requires_proxy_cfg", [requires_proxy])
+    monkeypatch.setattr(browser, "_proxy_secret_cfg", [_PROXY_SECRET])
+    seen = _capture_requests_get(monkeypatch)
+    token = browser._REQUEST_IDENTITY.set({"Remote-User": "mf"})
+    try:
+        browser._api_get("http://api", "/databases", headers={"Remote-Groups": "admins"})
+    finally:
+        browser._REQUEST_IDENTITY.reset(token)
+    expected = {"Remote-User": "mf", "Remote-Groups": "admins"}
+    if requires_proxy:
+        expected["X-Anthive-Proxy"] = _PROXY_SECRET
+    assert seen["headers"] == expected
+
+
+def test_api_get_anonymous_call_carries_no_voucher_and_no_secret_lookup(monkeypatch):
+    monkeypatch.setattr(browser, "_identity_requires_proxy_cfg", [True])
+    monkeypatch.setattr(browser, "_proxy_secret_cfg", [])
+    monkeypatch.setattr("config.get_proxy_secret", lambda *a, **k: pytest.fail("secret needed"), raising=False)
+    seen = _capture_requests_get(monkeypatch)
+    token = browser._REQUEST_IDENTITY.set({"X-Anthive-Anonymous": "1"})
+    try:
+        browser._api_get("http://api", "/databases")
+    finally:
+        browser._REQUEST_IDENTITY.reset(token)
+    assert seen["headers"] == {"X-Anthive-Anonymous": "1"}
+
+
+def test_api_get_without_identity_sends_no_headers(monkeypatch):
+    monkeypatch.setattr(browser, "_identity_requires_proxy_cfg", [True])
+    seen = _capture_requests_get(monkeypatch)
+    browser._api_get("http://api", "/databases")
+    assert seen["headers"] is None
+
+
+def test_api_get_as_user_forwards_the_voucher_on_a_shared_host(monkeypatch):
+    from starlette.requests import Request
+
+    monkeypatch.setattr(browser, "_identity_requires_proxy_cfg", [True])
+    monkeypatch.setattr(browser, "_proxy_secret_cfg", [_PROXY_SECRET])
+    seen = _capture_requests_get(monkeypatch)
+    scope = {"type": "http", "headers": [(b"remote-user", b"root"), (b"remote-groups", b"admins")]}
+    browser._api_get_as_user(Request(scope), "http://api", "/facets/ant_disease")
+    assert seen["headers"] == {"Remote-User": "root", "Remote-Groups": "admins",
+                               "X-Anthive-Proxy": _PROXY_SECRET}
+
+
+def test_switch_and_secret_are_read_lazily_and_cached(monkeypatch):
+    import config
+
+    monkeypatch.setattr(browser, "_identity_requires_proxy_cfg", [])
+    monkeypatch.setattr(browser, "_proxy_secret_cfg", [])
+    calls = []
+    monkeypatch.setattr(config, "load_config", lambda: {"local_tools_trusted": False})
+    monkeypatch.setattr(config, "get_proxy_secret", lambda cfg=None: calls.append(1) or "s")
+    monkeypatch.delenv("ANTHIVE_LOCAL_TOOLS_TRUSTED", raising=False)
+    assert browser._identity_requires_proxy() is True
+    assert browser._proxy_secret() == "s" and browser._proxy_secret() == "s"
+    assert calls == [1]
+
+
+def test_switch_falls_back_to_trusted_when_config_unreadable(monkeypatch):
+    import config
+
+    def _broken():
+        raise RuntimeError("no config")
+
+    monkeypatch.setattr(browser, "_identity_requires_proxy_cfg", [])
+    monkeypatch.setattr(config, "load_config", _broken)
+    monkeypatch.delenv("ANTHIVE_LOCAL_TOOLS_TRUSTED", raising=False)
+    assert browser._identity_requires_proxy() is False

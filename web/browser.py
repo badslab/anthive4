@@ -35,6 +35,7 @@ import help_content  # noqa: E402
 import safe_markdown  # noqa: E402
 import celltype_groups  # noqa: E402
 import catalog_search  # noqa: E402
+import dataset_access  # noqa: E402
 from cell_level_scope import DONOR_COLUMNS  # noqa: E402
 
 from canonical_columns import is_canonical_column, strip_ant_prefix  # noqa: E402
@@ -473,12 +474,70 @@ for _fav_name, _fav_media in _FAVICON_FILES.items():
 
 # ── API helpers ────────────────────────────────────────────────────────────────
 
+# Shared-host switch (GitLab #97), read once. ``local_tools_trusted: false`` means identity headers
+# only count when the proxy vouches for them with X-Anthive-Proxy. With the switch off (single-user
+# mode) any peer can claim any identity, as before. Tests set both caches.
+_identity_requires_proxy_cfg: list = []     # [bool] once read
+_proxy_secret_cfg: list = []                # [str] once resolved, only when the switch is on
+
+
+def _identity_requires_proxy() -> bool:
+    """Whether identity headers need the proxy voucher on this host."""
+    if not _identity_requires_proxy_cfg:
+        try:
+            from config import load_config  # noqa: PLC0415
+            cfg = load_config()
+        except Exception:  # config unavailable (tests import this module bare)
+            cfg = None
+        _identity_requires_proxy_cfg.append(dataset_access.identity_requires_proxy(cfg))
+    return _identity_requires_proxy_cfg[0]
+
+
+def _proxy_secret() -> str:
+    """The proxy secret, resolved once and never when the switch is off (a container may have no
+    writable state dir)."""
+    if not _proxy_secret_cfg:
+        from config import get_proxy_secret  # noqa: PLC0415
+        _proxy_secret_cfg.append(get_proxy_secret())
+    return _proxy_secret_cfg[0]
+
+
+class IdentityGuardMiddleware:
+    """Pure ASGI middleware (GitLab #97): on a shared host answer 401 to any request that carries
+    identity headers without a valid ``X-Anthive-Proxy``, on every route. Requests without identity
+    headers (anonymous visitors) pass. Header values are never logged."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] not in ('http', 'websocket') or not _identity_requires_proxy():
+            await self.app(scope, receive, send)
+            return
+        from starlette.datastructures import Headers  # noqa: PLC0415
+        from starlette.responses import PlainTextResponse  # noqa: PLC0415
+        headers = Headers(scope=scope)
+        if (dataset_access.carries_identity(headers)
+                and not dataset_access.identity_is_vouched(headers, proxy_secret=_proxy_secret())):
+            if scope['type'] == 'websocket':
+                await send({'type': 'websocket.close', 'code': 1008})
+                return
+            await PlainTextResponse('identity headers without proxy credentials',
+                                    status_code=401)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 def _api_get(api_url: str, path: str, headers: Optional[Dict[str, str]] = None,
              timeout: float = 15) -> Any:
-    """GET request to the ant-serve API, on behalf of the current visitor."""
+    """GET request to the ant-serve API, on behalf of the current visitor. On a shared host a call
+    that forwards Remote-User or Remote-Groups also carries the proxy voucher."""
     url = f"{api_url.rstrip('/')}{path}"
     forwarded = _forwarded_identity()
     forwarded.update(headers or {})
+    if (any(name.lower() in ('remote-user', 'remote-groups') for name in forwarded)
+            and _identity_requires_proxy()):
+        forwarded[dataset_access.PROXY_HEADER] = _proxy_secret()
     response = requests.get(url, timeout=timeout, headers=forwarded or None)
     response.raise_for_status()
     return response.json()

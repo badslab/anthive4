@@ -39,6 +39,7 @@ from metadata import parse_md_file
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVE_PATH = REPO_ROOT / 'bin' / 'api' / 'ant-serve'
 INTERNAL = 'internal-test-secret'
+PROXY = 'proxy-test-secret'
 
 PUBLIC_ID, INTERNAL_ID, NO_ACCESS_ID = 'G1/pub', 'G1/int', 'G2/none'
 
@@ -68,6 +69,8 @@ _SERVE_WANTED = {
     'search_catalog', '_catalog_gene_index', '_CATALOG_GENE_INDEX', '_CATALOG_GENE_INDEX_LOCK',
     '_search_facets', '_ui_settings', '_UI_SETTINGS',
     'catalog_stats', '_CATALOG_STATS_CACHE', '_CATALOG_STATS_TTL', '_SEARCH_FULLTEXT_PASSAGES',
+    # GitLab #97: identity headers need a voucher on a shared host
+    '_IDENTITY_GUARD', '_identity_guard_settings', '_IdentityVoucherGuard',
 }
 
 
@@ -123,7 +126,7 @@ def _registry(namespace: Dict[str, Any], tmp_path: Path):
 
 
 def _serve(tmp_path: Path, auth_mode: str = 'authelia', requires_auth: bool = True,
-           client_host: str = 'testclient') -> TestClient:
+           client_host: str = 'testclient', shared_host: bool = False) -> TestClient:
     tree = ast.parse(SERVE_PATH.read_text())
     body = []
     for node in tree.body:
@@ -135,6 +138,8 @@ def _serve(tmp_path: Path, auth_mode: str = 'authelia', requires_auth: bool = Tr
             body.append(node)
     app = FastAPI()
     cfg = {'internal_secret': INTERNAL}
+    if shared_host:
+        cfg.update(local_tools_trusted=False, proxy_secret=PROXY)
     namespace: Dict[str, Any] = {
         'app': app, 'get_config': lambda: cfg, 'Request': Request, 'HTTPException': HTTPException,
         'JSONResponse': JSONResponse, 'Depends': Depends, 'Query': Query, 'hmac': hmac, 'Lock': Lock,
@@ -148,11 +153,13 @@ def _serve(tmp_path: Path, auth_mode: str = 'authelia', requires_auth: bool = Tr
         'help_content': help_content, 'get_ui_settings': lambda cfg_arg=None: {},
         'facet_hidden_by_config': lambda facet, visible: bool(visible) and facet not in visible,
         '_facets_visible': lambda: [],
+        'Headers': __import__('starlette.datastructures', fromlist=['Headers']).Headers,
     }
     exec(compile(ast.Module(body=body, type_ignores=[]), str(SERVE_PATH), 'exec', dont_inherit=True), namespace)
     namespace['registry'] = _registry(namespace, tmp_path)
     app.add_middleware(namespace['_InternalSecretGuard'])
     app.add_middleware(namespace['_DatasetAccessGuard'])
+    app.add_middleware(namespace['_IdentityVoucherGuard'])
 
     @app.get('/whoami')
     def whoami(request: Request):
@@ -580,3 +587,65 @@ def test_local_tools_trusted_switch(monkeypatch):
                                                has_internal_secret=False, local_trusted=False) is False
     assert dataset_access.caller_sees_internal(headers, '127.0.0.1', requires_auth=True, auth_mode='authelia',
                                                has_internal_secret=False) is True
+
+
+# ── GitLab #97: on a shared host identity headers need the proxy's voucher ───
+
+def test_single_user_host_still_takes_identity_headers_as_they_come(tmp_path, monkeypatch):
+    """local_tools_trusted true (the default, and the container stack): no voucher is asked for."""
+    monkeypatch.delenv('ANTHIVE_LOCAL_TOOLS_TRUSTED', raising=False)
+    local = _serve(tmp_path, client_host='127.0.0.1')
+    assert local.get('/admin/gene-stats-index/stats', headers=ADMIN).status_code == 200
+    assert local.get('/whoami', headers=USER).json() == {'user': 'alice'}
+
+
+def test_shared_host_refuses_forged_identity_headers(tmp_path, monkeypatch):
+    """The reported hole: a local user sends Remote-Groups: admins straight to the loopback port."""
+    monkeypatch.delenv('ANTHIVE_LOCAL_TOOLS_TRUSTED', raising=False)
+    local = _serve(tmp_path, client_host='127.0.0.1', shared_host=True)
+    for headers in (ADMIN, USER, {'Remote-Groups': 'admins'}, {'Remote-User': ''},
+                    {**ADMIN, 'X-Anthive-Proxy': 'wrong'}, {**ADMIN, 'X-Anthive-Proxy': ''}):
+        response = local.get('/admin/gene-stats-index/stats', headers=headers)
+        assert response.status_code == 401, headers
+        assert response.json() == {'detail': 'identity headers without proxy credentials'}
+        assert local.get('/databases', headers=headers).status_code == 401, headers
+
+
+def test_shared_host_takes_identity_vouched_by_the_proxy_or_ant_mcp(tmp_path, monkeypatch):
+    monkeypatch.delenv('ANTHIVE_LOCAL_TOOLS_TRUSTED', raising=False)
+    local = _serve(tmp_path, client_host='127.0.0.1', shared_host=True)
+    assert local.get('/admin/gene-stats-index/stats', headers={**ADMIN, 'X-Anthive-Proxy': PROXY}).status_code == 200
+    assert local.get('/whoami', headers={**USER, 'X-Anthive-Proxy': PROXY}).json() == {'user': 'alice'}
+    # ant-mcp acts for a link owner with the internal secret
+    assert local.get('/whoami', headers={**USER, 'X-Anthive-Internal': INTERNAL}).json() == {'user': 'alice'}
+    # the proxy secret is no tool credential: without a user it is just an anonymous caller
+    assert local.get('/admin/gene-stats-index/stats', headers={'X-Anthive-Proxy': PROXY}).status_code == 403
+
+
+def test_shared_host_loopback_without_identity_is_anonymous(tmp_path, monkeypatch):
+    """No identity headers: not refused, but no longer a trusted tool, so internal datasets are hidden."""
+    monkeypatch.delenv('ANTHIVE_LOCAL_TOOLS_TRUSTED', raising=False)
+    local = _serve(tmp_path, client_host='127.0.0.1', shared_host=True)
+    assert local.get('/admin/gene-stats-index/stats').status_code == 403
+    assert local.get(f'/databases/{INTERNAL_ID}/info').status_code == 404
+    assert local.get('/admin/gene-stats-index/stats', headers={'X-Anthive-Internal': INTERNAL}).status_code == 200
+
+
+def test_identity_voucher_helpers():
+    from starlette.datastructures import Headers
+    assert dataset_access.carries_identity(Headers({'Remote-Groups': ''})) is True
+    assert dataset_access.carries_identity(Headers({'X-Anthive-Anonymous': '1'})) is False
+    vouched = Headers({'Remote-User': 'a', 'X-Anthive-Proxy': 'p'})
+    assert dataset_access.identity_is_vouched(vouched, proxy_secret='p') is True
+    assert dataset_access.identity_is_vouched(vouched, proxy_secret=None) is False
+    assert dataset_access.identity_is_vouched(Headers({'X-Anthive-Proxy': 'pé'}), proxy_secret='p') is False
+    assert dataset_access.identity_requires_proxy({'local_tools_trusted': False}) is True
+
+
+def test_caddy_vouches_on_every_proxy_to_ant_serve_and_ant_browse():
+    caddyfile = (REPO_ROOT / 'config' / 'Caddyfile').read_text()
+    upstreams = re.findall(r'reverse_proxy \{\$ANTHIVE_(?:API|BROWSE)_HOST[^\n]*\{\n\t*import anthive_upstream', caddyfile)
+    assert len(upstreams) == caddyfile.count('reverse_proxy {$ANTHIVE_API_HOST') + caddyfile.count(
+        'reverse_proxy {$ANTHIVE_BROWSE_HOST') == 4
+    assert 'request_header -X-Anthive-Proxy' in caddyfile
+    assert caddyfile.count('request>headers>X-Anthive-Proxy delete') == 2

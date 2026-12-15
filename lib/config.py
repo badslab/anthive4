@@ -1481,6 +1481,14 @@ def get_or_create_secret(name: str, configured: Optional[str] = None,
     return secret_path.read_text().strip()
 
 
+def get_proxy_secret(cfg: Optional[Dict[str, Any]] = None) -> str:
+    """The secret Caddy sends as ``X-Anthive-Proxy`` to vouch for the identity headers (GitLab #97):
+    ``proxy_secret`` in config, else env ``ANTHIVE_PROXY_SECRET``, else ``<state_dir>/secrets/proxy_secret``
+    (created once, mode 0600). Only a shared host (``local_tools_trusted: false``) checks it."""
+    cfg = cfg if cfg is not None else load_config()
+    return get_or_create_secret('proxy_secret', cfg.get('proxy_secret'), 'ANTHIVE_PROXY_SECRET', cfg)
+
+
 def internal_auth_headers() -> Dict[str, str]:
     """``{'X-Anthive-Internal': secret}`` when an internal secret is
     configured (config, env, or an existing secrets file), else ``{}``.

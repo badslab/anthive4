@@ -509,13 +509,23 @@ duckdb_allowed_directories: []
 # <state_dir>/secrets/internal_secret (auto-created, mode 0600).
 internal_secret: null
 
-# Whether a direct call from this host's loopback (no proxy header, no user)
-# counts as a trusted maintenance tool with admin rights. true suits a host
-# where only the anthive user can log in. On a shared host set false: every
-# tool must then send the internal secret (X-Anthive-Internal, read from
-# <state_dir>/secrets/internal_secret, which only the anthive user can read).
+# Whether this host trusts its local users. true suits a host where only the
+# anthive user can log in (and the container stack, where ant-serve has no
+# published port). On a shared host set false (GitLab #97):
+#  - a direct loopback call is no longer a trusted maintenance tool: every
+#    tool must send the internal secret (X-Anthive-Internal, read from
+#    <state_dir>/secrets/internal_secret, which only the anthive user can read);
+#  - ant-serve and ant-browse accept Remote-User / Remote-Groups only together
+#    with X-Anthive-Proxy (the proxy secret below, which Caddy adds) or the
+#    internal secret (ant-mcp); anything else is a 401.
 # Env: ANTHIVE_LOCAL_TOOLS_TRUSTED (true/false).
 local_tools_trusted: true
+
+# Secret Caddy sends as X-Anthive-Proxy to vouch for the identity headers.
+# Checked only when local_tools_trusted is false. null = env
+# ANTHIVE_PROXY_SECRET, else <state_dir>/secrets/proxy_secret (auto-created,
+# mode 0600; ant-supervisor passes it to Caddy).
+proxy_secret: null
 
 # S3-compatible storage for DuckDB files (optional)
 # If bucket is set and a local .duckdb is not found, ant-serve will attempt

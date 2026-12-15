@@ -314,21 +314,30 @@ unless the caller is one of:
 - a tool presenting the internal secret without a user (`ant sync` does
   this; nothing to change).
 
-**A host install trusts every local user (GitLab #97).** The loopback rule
-above gives admin rights to anything that can open a connection on the host,
-and `caddy-auth.prod` trusts the `Remote-*` headers of any request reaching
-Caddy on `127.0.0.1:8500`. Run a host install only on a machine where the
-anthive user is the only one who can log in. On a shared host:
+**A host install trusts every local user unless you say otherwise (GitLab #97).**
+With the default `local_tools_trusted: true`, the loopback rule above gives
+admin rights and every internal dataset to anything that can open a
+connection on the host, and ant-serve (8080) and ant-browse (8081) believe
+any `Remote-User` / `Remote-Groups` header they receive. That is fine on a
+machine where the anthive user is the only one who can log in. On a shared
+host set `local_tools_trusted: false` in `anthive.yaml` (or
+`ANTHIVE_LOCAL_TOOLS_TRUSTED=false`) and restart the supervisor. Then:
 
-- set `local_tools_trusted: false` in `anthive.yaml` (or
-  `ANTHIVE_LOCAL_TOOLS_TRUSTED=false`). The loopback exemption then ends, and
-  every tool must send the internal secret. `ant sync`, `ant score`,
-  `ant-refresh-views` and the AnnotationWriter already do this when they can
-  read `<state_dir>/secrets/internal_secret`, which is mode 0600 for the
-  anthive user;
-- know that Caddy's port 8500 still trusts `Remote-*` from any local process.
-  Only the container stack (`doc/DEPLOY_CONTAINERS.md`) closes that, because
-  there Caddy is the only service that publishes a port.
+- a direct loopback call is anonymous: it sees public datasets only and gets
+  403 on the server-control routes. Tools must send the internal secret.
+  `ant sync`, `ant score`, `ant-refresh-views` and the AnnotationWriter
+  already do this when they can read `<state_dir>/secrets/internal_secret`,
+  which is mode 0600 for the anthive user;
+- ant-serve and ant-browse accept identity headers only together with
+  `X-Anthive-Proxy` (the proxy secret, `<state_dir>/secrets/proxy_secret`,
+  which ant-supervisor hands to Caddy and Caddy adds to every request it
+  forwards) or the internal secret (ant-mcp). Anything else is a 401, so a
+  local user can no longer claim `Remote-Groups: admins` on 8080 or 8081;
+- the prod layout with nginx in front stays open on Caddy's port 8500:
+  `caddy-auth.prod` believes the `Remote-*` headers of any local process
+  there. Use the dev layout (Caddy with Authelia) or the container stack
+  (`doc/DEPLOY_CONTAINERS.md`, where Caddy is the only service with a
+  published port) on a shared host.
 
 pyvark's `rescan_genesets`, `rescan_module_variability`, `rescan_catalogs`,
 `plot_cache_stats` and `plot_cache_clear` need an admin account. A cron job

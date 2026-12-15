@@ -19,6 +19,14 @@ Who counts as authenticated (``caller_sees_internal``):
 * a tool in another container that presents the internal secret without a
   user.
 
+On a shared host (``local_tools_trusted: false``, GitLab #97) the identity
+headers count only when someone with a secret vouches for them: Caddy adds
+``X-Anthive-Proxy: <proxy_secret>`` to every request it forwards, ant-browse
+does the same when it forwards a visitor's identity, and ant-mcp sends the
+internal secret. ``identity_is_vouched`` is that check; ant-serve and
+ant-browse refuse identity headers that fail it, so a local user cannot claim
+``Remote-Groups: admins`` by calling port 8080 or 8081 directly.
+
 A request that carries ``X-Anthive-Anonymous`` is anonymous whatever else it
 says: ant-browse and ant-mcp send it when they act for a visitor who is not
 signed in, so a proxied anonymous request never passes for a local tool. The
@@ -31,10 +39,19 @@ metadata. Output: booleans and frozensets of db_ids.
 from __future__ import annotations
 
 import contextvars
+import hmac
 import os
 from typing import Any, Collection, Iterable, List, Mapping, Optional
 
 ANONYMOUS_HEADER = 'X-Anthive-Anonymous'
+
+# Caddy (and ant-browse, when it forwards a visitor) vouch for the identity headers with this header,
+# whose value is the proxy secret (config.get_proxy_secret). Checked only on a shared host.
+PROXY_HEADER = 'X-Anthive-Proxy'
+INTERNAL_HEADER = 'X-Anthive-Internal'
+
+# Headers that say who the caller is. Their presence, even empty, needs a voucher on a shared host.
+IDENTITY_HEADERS = ('remote-user', 'remote-groups', 'remote-name', 'remote-email')
 
 # Query parameters that name one or more datasets (comma separated).
 DATASET_QUERY_PARAMS = ('db_id', 'db_ids', 'dataset', 'datasets', 'db_x', 'db_y')
@@ -80,6 +97,34 @@ def local_tools_trusted(cfg: Optional[Mapping[str, Any]] = None) -> bool:
     if value is None:
         value = (cfg or {}).get('local_tools_trusted', True)
     return str(value).strip().lower() not in ('false', '0', 'no', 'off')
+
+
+def identity_requires_proxy(cfg: Optional[Mapping[str, Any]] = None) -> bool:
+    """Whether identity headers need a voucher (GitLab #97): on a shared host, where
+    ``local_tools_trusted`` is false. One switch closes both holes: loopback callers stop being trusted
+    tools, and they can no longer claim an identity either."""
+    return not local_tools_trusted(cfg)
+
+
+def carries_identity(headers: Mapping[str, str]) -> bool:
+    """True when any identity header is present, even with an empty value. ``headers`` must be
+    case-insensitive (Starlette's ``Headers``) or use lower-case keys."""
+    return any(headers.get(name) is not None for name in IDENTITY_HEADERS)
+
+
+def _secret_matches(presented: Optional[str], secret: Optional[str]) -> bool:
+    if not presented or not secret:
+        return False
+    # bytes, not str: compare_digest raises TypeError on a non-ASCII str (GitLab #45)
+    return hmac.compare_digest(presented.encode('latin-1', 'replace'), secret.encode())
+
+
+def identity_is_vouched(headers: Mapping[str, str], *, proxy_secret: Optional[str],
+                        internal_secret: Optional[str] = None) -> bool:
+    """Whether the identity headers of a request come from someone holding a secret: the proxy
+    (``X-Anthive-Proxy``) or, where ``internal_secret`` is given, ant-mcp (``X-Anthive-Internal``)."""
+    return (_secret_matches(headers.get(PROXY_HEADER.lower()), proxy_secret)
+            or _secret_matches(headers.get(INTERNAL_HEADER.lower()), internal_secret))
 
 
 def is_local_tool(headers: Mapping[str, str], peer_host: str) -> bool:

@@ -52,6 +52,7 @@
 		format filter {
 			wrap json
 			request>headers>X-Anthive-Internal delete
+			request>headers>X-Anthive-Proxy delete
 			request>headers>Remote-User delete
 			request>headers>Remote-Groups delete
 			request>headers>Remote-Name delete
@@ -68,6 +69,16 @@
 # redirect block would conflict and is omitted entirely via an empty
 # snippet import.
 import {$ANTHIVE_HTTP_REDIRECT_SNIPPET:caddy-http-redirect.dev}
+
+# Upstream settings of every proxy to ant-serve and ant-browse. X-Anthive-Proxy
+# tells them the Remote-User / Remote-Groups headers are the proxy's own (the
+# auth snippets strip client copies). They check it only on a shared host
+# (local_tools_trusted: false), where a local user could otherwise call their
+# loopback ports with forged headers (GitLab #97). ant-supervisor exports
+# ANTHIVE_PROXY_SECRET from <state_dir>/secrets/proxy_secret.
+(anthive_upstream) {
+	header_up X-Anthive-Proxy "{$ANTHIVE_PROXY_SECRET:unset}"
+}
 
 # Main site block — listens on ANTHIVE_LISTEN.
 #
@@ -121,6 +132,10 @@ import {$ANTHIVE_HTTP_REDIRECT_SNIPPET:caddy-http-redirect.dev}
 	# X-Anthive-Internal is ant-mcp's credential towards ant-serve; a
 	# client must never be able to present it through the proxy.
 	request_header -X-Anthive-Internal
+	# X-Anthive-Proxy is Caddy's own voucher for the identity headers
+	# (GitLab #97): a client copy is dropped here and the real one is added
+	# by `import anthive_upstream` on the ant-serve and ant-browse proxies.
+	request_header -X-Anthive-Proxy
 
 	# Auth snippet — dev imports forward_auth blocks (cookie/api split
 	# against local Authelia); prod imports a passthrough that trusts
@@ -153,17 +168,23 @@ import {$ANTHIVE_HTTP_REDIRECT_SNIPPET:caddy-http-redirect.dev}
 
 	# Reverse proxy for API - strip /api prefix before forwarding
 	handle_path /api/* {
-		reverse_proxy {$ANTHIVE_API_HOST:localhost}:{$ANTHIVE_API_PORT:8080}
+		reverse_proxy {$ANTHIVE_API_HOST:localhost}:{$ANTHIVE_API_PORT:8080} {
+			import anthive_upstream
+		}
 	}
 
 	# Reverse proxy for browser interface (dataset browsing)
 	handle /browse/* {
-		reverse_proxy {$ANTHIVE_BROWSE_HOST:localhost}:{$ANTHIVE_BROWSE_PORT:8081}
+		reverse_proxy {$ANTHIVE_BROWSE_HOST:localhost}:{$ANTHIVE_BROWSE_PORT:8081} {
+			import anthive_upstream
+		}
 	}
 
 	# Home page - browser interface
 	handle / {
-		reverse_proxy {$ANTHIVE_BROWSE_HOST:localhost}:{$ANTHIVE_BROWSE_PORT:8081}
+		reverse_proxy {$ANTHIVE_BROWSE_HOST:localhost}:{$ANTHIVE_BROWSE_PORT:8081} {
+			import anthive_upstream
+		}
 	}
 
 	# JupyterLite under /jupyter/. ANTHIVE_JUPYTER_SNIPPET: caddy-jupyter.on serves the build (redirect of
@@ -253,6 +274,7 @@ import {$ANTHIVE_HTTP_REDIRECT_SNIPPET:caddy-http-redirect.dev}
 	# the FastAPI JSON error body.
 	handle {
 		reverse_proxy {$ANTHIVE_BROWSE_HOST:localhost}:{$ANTHIVE_BROWSE_PORT:8081} {
+			import anthive_upstream
 			@notfound status 404
 			handle_response @notfound {
 				error 404
@@ -289,6 +311,7 @@ import {$ANTHIVE_HTTP_REDIRECT_SNIPPET:caddy-http-redirect.dev}
 			request>headers>Authorization replace REDACTED
 			request>headers>Cookie replace REDACTED
 			request>headers>X-Anthive-Internal delete
+			request>headers>X-Anthive-Proxy delete
 			request>headers>Remote-User delete
 			request>headers>Remote-Groups delete
 			request>headers>Remote-Name delete

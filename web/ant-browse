@@ -98,6 +98,10 @@ def create_app(api_url: str) -> FastAPI:
 
     app.add_middleware(_GenесetsProbeMiddleware)
 
+    # Outermost: on a shared host (local_tools_trusted false) identity headers without the proxy's
+    # X-Anthive-Proxy get a 401 on every route (GitLab #97). Added last so it runs first.
+    app.add_middleware(browser_module.IdentityGuardMiddleware)
+
     # Store API URL and config in app state for routes to access
     app.state.api_url = api_url
     config = get_config()

@@ -482,6 +482,14 @@ async def _main() -> None:
         caddy_env = {**caddy_env, 'ANTHIVE_MCP_SNIPPET': 'caddy-mcp.off'}
     if not _JUPYTER_UI:                  # ui.jupyter false: /jupyter/ answers 404 (config/caddy-jupyter.off)
         caddy_env = {**caddy_env, 'ANTHIVE_JUPYTER_SNIPPET': 'caddy-jupyter.off'}
+    # Caddy vouches for the identity headers it forwards with X-Anthive-Proxy (GitLab #97); ant-serve and
+    # ant-browse check it when local_tools_trusted is false. The secret never goes on a command line.
+    if args.caddy:
+        try:
+            caddy_env = {**caddy_env, 'ANTHIVE_PROXY_SECRET': _anthive_config_module.get_proxy_secret(_CFG)}
+        except (OSError, _anthive_config_module.ConfigError) as exc:
+            print(f"supervisor: WARNING: no proxy secret for Caddy ({exc}); with local_tools_trusted false "
+                  "signed-in requests will be refused", file=sys.stderr, flush=True)
     if caddy_env:
         SERVICES['caddy']['env'] = caddy_env
 

@@ -449,6 +449,15 @@ and `index.md` files, so no body is trusted. Plot thumbnails survive as `<img sr
 `Remote-Groups` with case ignored, and in basic mode (no groups sent) a `Remote-User` listed in `auth.admins`.
 The auth block is read once (`_auth_settings`; tests set `_auth_settings_cfg`).
 
+**Identity needs the proxy on a shared host (GitLab #97).** With `local_tools_trusted: false` (env
+`ANTHIVE_LOCAL_TOOLS_TRUSTED`) `browser.IdentityGuardMiddleware`, added outermost in `create_app`
+(`web/ant-browse`), answers 401 to any request that carries a `Remote-*` identity header without a valid
+`X-Anthive-Proxy` (Caddy adds it), and `_api_get` sends that header with every call that forwards
+`Remote-User` or `Remote-Groups`. Anonymous requests pass. The switch and the secret are read once and lazily
+(`_identity_requires_proxy`, `_proxy_secret`; tests set `_identity_requires_proxy_cfg`, `_proxy_secret_cfg`);
+the secret is never resolved with the switch off. With the switch off (the default) any local
+user can claim any identity, which is only acceptable on a single-user host.
+
 - **`/admin/edit/{group}`** (`edit_collection.html`) — collection `index.md`:
   group/group_id read-only, generic fields, markdown body + preview,
   `default_dataset` dropdown.

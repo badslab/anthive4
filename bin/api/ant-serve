@@ -2972,6 +2972,54 @@ class _McpGroupsRefresh:
 app.add_middleware(_McpGroupsRefresh)
 
 
+# ── Identity headers need a voucher on a shared host (GitLab #97) ─────────────
+#
+# ant-serve listens on loopback, so on a host where other users can log in any
+# of them could send Remote-User / Remote-Groups: admins straight to port 8080.
+# With local_tools_trusted false (the shared-host switch) identity headers count
+# only together with X-Anthive-Proxy (Caddy and ant-browse) or the internal
+# secret (ant-mcp); anything else is a 401. Added last, so it runs before every
+# other middleware (the MCP group refresh would otherwise store forged groups).
+
+from starlette.datastructures import Headers  # noqa: E402
+
+_IDENTITY_GUARD: Dict[str, Any] = {}
+
+
+def _identity_guard_settings() -> Dict[str, Any]:
+    """{'on', 'proxy_secret'}, read once (a config change needs a restart). The proxy secret is resolved
+    only when the guard is on: a container may have no writable state dir and never needs it."""
+    if not _IDENTITY_GUARD:
+        cfg = get_config()
+        on = dataset_access.identity_requires_proxy(cfg)
+        from config import get_proxy_secret  # noqa: PLC0415
+        _IDENTITY_GUARD.update(on=on, proxy_secret=get_proxy_secret(cfg) if on else None)
+    return _IDENTITY_GUARD
+
+
+class _IdentityVoucherGuard:
+    """Pure-ASGI: on a shared host, identity headers without the proxy's or ant-mcp's secret are a 401."""
+
+    def __init__(self, app) -> None:
+        self._app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope['type'] == 'http':
+            settings = _identity_guard_settings()
+            if settings['on']:
+                headers = Headers(scope=scope)
+                if dataset_access.carries_identity(headers) and not dataset_access.identity_is_vouched(
+                        headers, proxy_secret=settings['proxy_secret'], internal_secret=_internal_secret()):
+                    response = JSONResponse({'detail': 'identity headers without proxy credentials'},
+                                            status_code=401)
+                    await response(scope, receive, send)
+                    return
+        await self._app(scope, receive, send)
+
+
+app.add_middleware(_IdentityVoucherGuard)
+
+
 def _resolve_collection_dir(group_id: str) -> Tuple[Optional[Path], Optional[str]]:
     """Locate the data_folder/<group>/ directory that owns this group_id.
 
