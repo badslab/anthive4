@@ -285,7 +285,10 @@ def test_primary_priority_never_evicts_or_overwrites_sidecars_and_shared_files(a
     # sidecar next to layers of another version)
     assert 'G1/a.duckdb' not in pulled and 'G1/a.de.parquet' not in pulled
     assert (store / 'G1' / 'a.duckdb').read_bytes() == b'old'
-    # evict on a primary: the duckdb goes as before, its sidecars stay
+    # evict on a primary: a duckdb with nothing to lose goes as before, its sidecars stay (one with
+    # pending columns or newer than S3 stays: test_a_primary_never_evicts_a_duckdb_with_pending_columns)
+    _real_duckdb(store / 'G1' / 'a.duckdb', pending=False)
+    os.utime(store / 'G1' / 'a.duckdb', (MTIME - 100, MTIME - 100))
     client.writes.clear()
     _patch(ant_sync, monkeypatch, client, store, max_local_gb=80 / 1024 ** 3)
     monkeypatch.setattr(ant_sync, 'is_slave', lambda cfg=None: False)
@@ -433,3 +436,26 @@ def test_a_slave_still_pulls_over_a_newer_local_file(ant_sync, monkeypatch, tmp_
     os.utime(store / 'G1' / 'a.duckdb', (MTIME + 500, MTIME + 500))
     ant_sync.cmd_pull(_args(dry_run=False, include_duckdb=True), {'bucket': 'bk'}, store)
     assert (store / 'G1' / 'a.duckdb').read_bytes() == S3_OBJECTS['G1/a.duckdb']
+
+
+@pytest.mark.parametrize('pending', [True, False])
+def test_a_primary_never_evicts_a_duckdb_with_pending_columns(ant_sync, tmp_path, pending):
+    """GitLab #36 follow-up: a dataset below the budget cutoff is evicted on a slave, but a primary keeps a
+    local duckdb whose __pending_cols has rows (they exist nowhere else)."""
+    import os
+    store = tmp_path / 'store'
+    (store / 'G').mkdir(parents=True)
+    local = store / 'G' / 'a.duckdb'
+    _real_duckdb(local, pending=pending)
+    os.utime(local, (MTIME - 100, MTIME - 100))                    # older than S3: only pending can keep it
+    local_size = local.stat().st_size
+    s3_meta = {'G/a.duckdb': (local_size, MTIME), 'G/b.duckdb': (500, MTIME)}
+    policy = {'mode': 'priority', 'max_local_bytes': None, 'min_free_bytes': 100, 'priority_default': 50}
+    priorities = {'G/b.duckdb': 90, 'G/a.duckdb': 10}
+    slave_rows, _ = ant_sync._build_priority_plan(s3_meta, priorities, store, policy, 100, {})
+    primary_rows, _ = ant_sync._build_priority_plan(s3_meta, priorities, store, policy, 100, {}, primary=True)
+    assert [row['status'] for row in slave_rows] == ['PULL', 'EVICT']
+    assert primary_rows[1]['status'] == ('KEEP' if pending else 'EVICT')
+    if pending:
+        assert 'pending obs column' in primary_rows[1]['reason']
+        assert primary_rows[1]['cumulative'] == primary_rows[0]['cumulative'] + local_size

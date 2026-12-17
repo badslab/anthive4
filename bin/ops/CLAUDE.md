@@ -73,7 +73,7 @@ same-size files newer on S3 are re-pulled (`CHEAP_REPULL_BYTES`). Only an exact 
 (`_sidecar_stem`; `foo.sub.de.parquet` without `foo.sub.duckdb` is left alone). On a primary (`is_slave` false) the plan
 (`_build_priority_plan(primary=True)`, `_global_plan(primary=True)`) turns every overwrite, mtime re-stamp and eviction
 of a sidecar or shared file into KEEP (they may be unpushed work), leaves their bytes out of the budget, and keeps a
-dataset with a KEEP sidecar whole in its local version (row status KEEP). A primary also keeps (KEEP, reported, never overwritten) a local `.duckdb` or `.h5ad` that is newer than its S3 copy or a duckdb with `__pending_cols` rows or one it cannot read (`_primary_keep_reason`, GitLab #36), in priority and in the generic pull. min_free is
+dataset with a KEEP sidecar whole in its local version (row status KEEP). A primary also keeps (KEEP, reported, never overwritten) a local `.duckdb` or `.h5ad` that is newer than its S3 copy or a duckdb with `__pending_cols` rows or one it cannot read (`_primary_keep_reason`, GitLab #36), in priority and in the generic pull, and never evicts such a duckdb when it falls below the budget cutoff (it stays in the budget). min_free is
 checked against the real free space before every download, `--evict` or not. Downloads run in try/finally so a released duckdb is always restored
 and the catalog rescanned, also after a failed download. A generic pull that overwrites a `.duckdb`
 releases it first and rescans after. The ant-serve URL is `config.get_api_url` (`ANTHIVE_API_URL` / `api_url`);

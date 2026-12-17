@@ -1145,6 +1145,13 @@ def _build_priority_plan(
             in_target = False
             status = 'EVICT' if is_local else 'SKIP'
             reason = 'does not fit: ' + ' and '.join(limits)
+            keep = _primary_keep_reason(data_folder / rel, mtime) if primary and is_local else None
+            if keep:
+                # a primary never evicts a duckdb holding unpushed work or pending columns (GitLab #36);
+                # it stays and takes its local size from the budget of the datasets after it
+                status, reason = 'KEEP', f'{keep}; kept although it does not fit'
+                bundle_size = local_size or 0
+                cumulative += bundle_size
             for side_rel, (side_size, side_mtime) in sorted(sidecar_meta.items()):
                 local_side = local_meta.get(side_rel)
                 side_status = ('KEEP' if primary else 'EVICT') if local_side else 'SKIP'
@@ -1217,7 +1224,7 @@ def _print_priority_plan(rows: list, policy: dict, free_now: int,
     print(f"  HERE  {_count({'HERE'})} already current  "
           f"+  TOUCH {_count({'TOUCH'})} realign mtime only (no download)")
     if _count({'KEEP'}):
-        print(f"  KEEP  {_count({'KEEP'})} kept in their local version (primary: local sidecars differ from S3)")
+        print(f"  KEEP  {_count({'KEEP'})} kept in their local version (primary: unpushed work, pending columns or local sidecars that differ from S3)")
     print(f"  EVICT {_count({'EVICT'})} ({_fmt_size(_sum_bytes({'EVICT'}, 'local_size'))})")
     print(f"  SKIP  {_count({'SKIP'})} stay on S3")
     if rows:
