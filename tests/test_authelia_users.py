@@ -435,3 +435,40 @@ def test_yaml_boolean_and_null_words_are_reserved_logins(word):
 def test_login_derivation_skips_yaml_words():
     assert au.candidate_logins('yes@example.org')[0] == 'yes2'
     assert au.candidate_logins('nina.olsen@example.org')[0] == 'nolsen'     # the initials would be "no"
+
+
+INVISIBLE = ['‪', '‫', '‬', '‭', '‮', '⁦', '⁧', '⁨', '⁩',
+             '​', '‌', '‍', '‎', '‏', '﻿']
+
+
+@pytest.mark.parametrize('char', INVISIBLE)
+def test_display_names_refuse_bidi_and_zero_width_characters(char):
+    # "Jane ‮eod" shows as "Jane doe" reversed; a zero-width space makes two names look the same.
+    for name in (f"Jane{char} Doe", f"{char}Jane Doe", f"Jane Doe{char}x"):
+        with pytest.raises(AccountError) as caught:
+            au.validate_display_name(name)
+        assert caught.value.word == 'invalid_displayname'
+    users = _users()
+    with pytest.raises(AccountError):
+        au.set_profile(users, 'jd', displayname=f"Jane{char} Doe")
+    with pytest.raises(AccountError):
+        au.add_user(users, 'kim', 'kim@example.org', f"Kim{char}", None, FAKE_HASH)
+    with pytest.raises(AccountError):
+        au.validate_email(f"kim{char}@example.org")
+
+
+@pytest.mark.parametrize('value', [
+    'a,b@example.org', 'a@example.org,b@evil.org', '<a@example.org>', 'Jane <jd@example.org>',
+    '"a"@example.org', 'a@exa"mple.org', 'a b@example.org', 'a@example.org b', 'a\t@example.org',
+    'a@example .org', 'a@example.org>',
+])
+def test_emails_refuse_commas_brackets_quotes_and_whitespace(value):
+    with pytest.raises(AccountError) as caught:
+        au.validate_email(value)
+    assert caught.value.word == 'invalid_email'
+
+
+def test_ordinary_names_and_addresses_still_pass():
+    assert au.validate_display_name('  Zoë Ångström-Dupont (lab) ') == 'Zoë Ångström-Dupont (lab)'
+    assert au.validate_display_name('محمد') == 'محمد'
+    assert au.validate_email(' first.last+tag@sub.example.org ') == 'first.last+tag@sub.example.org'

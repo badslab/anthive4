@@ -58,7 +58,10 @@ from artefacts import SYSTEM_OWNERS
 
 # ── rules ─────────────────────────────────────────────────────────────────────
 
-EMAIL_RE = re.compile(r"^[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+\.[^@\s\x00-\x1f\x7f]+$")
+#: An address part holds no @, whitespace, control character, comma, angle bracket or double quote:
+#: those would turn one address into a list or a display-name form in a mail header.
+_EMAIL_PART = r'[^@\s\x00-\x1f\x7f,<>"]+'
+EMAIL_RE = re.compile(rf"^{_EMAIL_PART}@{_EMAIL_PART}\.{_EMAIL_PART}$")
 LOGIN_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 LOGIN_MAX = 32
 TEXT_MAX = 200
@@ -87,6 +90,9 @@ CHANGE_ATTEMPTS = 3
 LOCK_TIMEOUT_SECONDS = 15.0
 AUDIT_SOURCES = ('web', 'cli', 'ant-stack')
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
+#: Bidi controls (U+202A to U+202E, U+2066 to U+2069) and zero-width characters (U+200B to U+200F,
+#: U+FEFF): they make a name or an address read differently from what it holds.
+_INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 
 
 class AccountError(Exception):
@@ -120,19 +126,21 @@ def validate_email(email: Any) -> str:
     if not isinstance(email, str):
         raise AccountError(422, 'invalid_email', "the e-mail address must be text")
     email = email.strip()
-    if len(email) > TEXT_MAX or not EMAIL_RE.fullmatch(email) or _CONTROL_RE.search(email):
+    if (len(email) > TEXT_MAX or not EMAIL_RE.fullmatch(email) or _CONTROL_RE.search(email)
+            or _INVISIBLE_RE.search(email)):
         raise AccountError(422, 'invalid_email', f"not a valid e-mail address (at most {TEXT_MAX} characters)")
     return email
 
 
 def validate_display_name(name: Any) -> str:
-    """The display name, trimmed: no control characters, 1 to 200 characters."""
+    """The display name, trimmed: 1 to 200 characters, no control, bidi or zero-width characters."""
     if not isinstance(name, str):
         raise AccountError(422, 'invalid_displayname', "the display name must be text")
     name = name.strip()
-    if not name or len(name) > TEXT_MAX or _CONTROL_RE.search(name):
+    if not name or len(name) > TEXT_MAX or _CONTROL_RE.search(name) or _INVISIBLE_RE.search(name):
         raise AccountError(422, 'invalid_displayname',
-                           f"the display name must be 1 to {TEXT_MAX} characters without control characters")
+                           f"the display name must be 1 to {TEXT_MAX} characters without control, "
+                           f"direction or zero-width characters")
     return name
 
 
