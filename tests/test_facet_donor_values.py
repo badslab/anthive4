@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import facet_donor_values as dv  # noqa: E402
 import facet_results as fr  # noqa: E402
 import plotting  # noqa: E402
+from anthive_db import AnthiveDB  # noqa: E402
 from test_facet_results import (  # noqa: E402,F401  (fixtures shared with the base facet tests)
     DATASETS, GENES, MCP_PATH, _gene_manifest, _gene_rows, _unit, build_serve, results)
 from test_facet_views_api import _module_frame, views  # noqa: E402,F401
@@ -94,6 +95,10 @@ def make_pooled_db(count_rows_by_db: Dict[str, pd.DataFrame]):
             @staticmethod
             def _layer_source_for_gene_filter(layer: str) -> str:
                 return 'counts_layer'
+
+            @staticmethod
+            def resolve_gene_id(name: str) -> Optional[int]:
+                return AnthiveDB.resolve_gene_id(Database, name)   # the real rule, on this connection
 
         yield Database
 

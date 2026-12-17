@@ -15071,21 +15071,20 @@ def _gene_count_fetcher(db_id: str, layer: str):
     seen: Dict[Tuple[int, str], Optional[pd.DataFrame]] = {}
 
     def fetch(file_index: int, gene: str) -> Optional[pd.DataFrame]:
-        key = (file_index, gene.upper())
+        # Keyed on the name as typed: 'Apoe' and 'APOE' are two genes in a xenograft dataset (GitLab #22).
+        key = (file_index, gene)
         if key in seen:
             return seen[key]
         result: Optional[pd.DataFrame] = None
         if file_index < len(members) and members[file_index] in registry.databases:
             with _pooled_db(members[file_index]) as db:
-                source = db._layer_source_for_gene_filter(layer)
                 try:
-                    frame = db._conn.execute(
-                        f'SELECT cell_id, value FROM {source} WHERE gene_id IN ('
-                        f'SELECT gene_id FROM __genes WHERE upper(gene_name) = upper(?))', [gene]).df()
-                    if frame.empty:
-                        frame = db._conn.execute(
-                            f'SELECT cell_id, value FROM {source} WHERE gene_id IN ('
-                            f'SELECT gene_id FROM __varcat WHERE upper(feature_name) = upper(?))', [gene]).df()
+                    # One gene, exact case first: matching every case variant returned the rows of APOE and
+                    # Apoe together (two values per cell) for either name.
+                    gene_id = db.resolve_gene_id(gene)
+                    frame = pd.DataFrame() if gene_id is None else db._conn.execute(
+                        f'SELECT cell_id, value FROM {db._layer_source_for_gene_filter(layer)} WHERE gene_id = ?',
+                        [gene_id]).df()
                 except duckdb.Error:
                     frame = pd.DataFrame()
                 if not frame.empty:

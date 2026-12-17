@@ -1348,6 +1348,33 @@ class AnthiveDB:
         result = self._conn.execute(sql, [param, query]).fetchall()
         return [row[0] for row in result]
 
+    def resolve_gene_id(self, name: str) -> Optional[int]:
+        """The one ``gene_id`` a gene name means in this dataset, ignoring case only when needed.
+
+        An exact-case match wins, else the first case-insensitive match in name order (then ``gene_id``),
+        as ``search_genes`` does. In a xenograft dataset holding human ``APOE`` and mouse ``Apoe`` each name
+        resolves to its own gene, and ``apoe`` to ``APOE`` (GitLab #22). When ``__genes`` has no match the
+        same rule runs on ``__varcat.feature_name`` (datasets indexed by Ensembl id), where one symbol can
+        belong to several ids; one is chosen, never several.
+
+        Args:
+            name: Gene name or symbol as the caller typed it.
+
+        Returns:
+            The gene_id, or None when neither table knows the name.
+        """
+        for table, column in (('__genes', 'gene_name'), ('__varcat', 'feature_name')):
+            try:
+                row = self._conn.execute(
+                    f"SELECT gene_id FROM {safe_ident(table)} WHERE lower({safe_ident(column)}) = lower(?) "
+                    f"ORDER BY ({safe_ident(column)} = ?) DESC, {safe_ident(column)}, gene_id LIMIT 1",
+                    [name, name]).fetchone()
+            except duckdb.CatalogException:
+                continue          # no __varcat, or no feature_name column in it
+            if row is not None:
+                return int(row[0])
+        return None
+
     def get_gene_info(self, gene_name: str) -> Dict[str, Any]:
         """
         Get information about a specific gene
