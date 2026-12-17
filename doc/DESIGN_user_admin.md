@@ -616,18 +616,12 @@ names in the CLI tools) and can be released before the rest.
 
 1. ~~Basic mode: absent or a read-only list?~~ Decided 2026-12-17: absent.
    Basic sites are data release sites with shared logins, not user accounts.
-2. **Two factors only for `/admin/users`, or for every admin browser
-   session?** I recommend only the users page for now. Every admin browser
-   path (not `/api`) would also protect the metadata editors, but it makes
-   each admin enrol before doing anything, and without SMTP each enrolment
-   goes through the operator.
-3. **On by default for existing authelia sites?** I recommend yes, with
-   `auth.user_admin: two_factor` as the default. Nothing changes for anyone
-   until an admin opens the page, and then they enrol once. The alternative
-   is `off` by default, which means no site gets the page without editing
-   `site.yaml`.
-4. **Moving the users file to `<state_dir>/authelia/users/`?** I recommend
-   yes. It is what keeps Authelia's secrets out of the accounts container and
-   keeps the door open for option (a) later. The cost is a one-time
-   migration in `ant-stack up` and updating every doc line that names the old
-   path.
+2. ~~Two factors only for `/admin/users`, or for every admin browser
+   session?~~ Decided 2026-12-17: only the users page (`/admin/users` and
+   `/api/admin/users`). Admins' scripts keep using name and password.
+3. ~~On by default for existing authelia sites?~~ Decided 2026-12-17: yes,
+   `auth.user_admin: two_factor` is the default, with a `site.yaml` switch to
+   turn it off.
+4. ~~Moving the users file to `<state_dir>/authelia/users/`?~~ Decided
+   2026-12-17: yes, a one-time migration in `ant-stack up`; the CLIs and the
+   docs follow the new path.
