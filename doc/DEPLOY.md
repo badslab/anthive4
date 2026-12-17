@@ -331,7 +331,9 @@ host set `local_tools_trusted: false` in `anthive.yaml` (or
 - ant-serve and ant-browse accept identity headers only together with
   `X-Anthive-Proxy` (the proxy secret, `<state_dir>/secrets/proxy_secret`,
   which ant-supervisor hands to Caddy and Caddy adds to every request it
-  forwards) or the internal secret (ant-mcp). Anything else is a 401, so a
+  forwards; ant-browse gets it from `ANTHIVE_BROWSE_PROXY_SECRET`, which
+  ant-supervisor sets only with `local_tools_trusted: false`, so on other hosts
+  ant-browse never sees it) or the internal secret (ant-mcp). Anything else is a 401, so a
   local user can no longer claim `Remote-Groups: admins` on 8080 or 8081;
 - the prod layout with nginx in front stays open on Caddy's port 8500:
   `caddy-auth.prod` believes the `Remote-*` headers of any local process

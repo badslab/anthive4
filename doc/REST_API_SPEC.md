@@ -513,6 +513,14 @@ Force rescan of data folder and reload metadata cache.
 }
 ```
 
+#### `/admin/users` (web UI only, not public API)
+`GET /admin/users`, `GET /admin/users/groups`, `POST /admin/users`, `PATCH /admin/users/{login}` and
+`POST /admin/users/{login}/password` back the admin page for local Authelia accounts
+(`doc/DESIGN_user_admin.md`). They exist only on `auth.mode: authelia` sites with `accounts_url` set, are left
+out of `/openapi.json` (tag `admin-users`), need a named admin (and, by default, a second factor through
+Authelia, which HTTP basic cannot give), and are not part of the client contract: vark, pyvark and the MCP
+never call them, and they may change without an API version step.
+
 ## Authentication
 
 Authentication is handled by the reverse proxy (nginx, caddy, etc.) using HTTP Basic Authentication. The API itself does not implement authentication - it assumes requests reaching it are already authenticated.

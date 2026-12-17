@@ -1,0 +1,280 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#   "fastapi>=0.141.1",
+#   "uvicorn>=0.27.0",
+#   "pyyaml>=6.0",
+#   "ruamel.yaml",
+#   "bcrypt>=4.1",
+# ]
+# ///
+"""ant-accounts: the small service behind the admin page for local Authelia accounts.
+
+Design: doc/DESIGN_user_admin.md, option (b) of section 4. It is the only app
+process that may write Authelia's users file. ant-serve reaches it over a
+compose network that only the two of them join and forwards the admin page's
+calls; it has no route in Caddy and no published port.
+
+Every request except ``GET /health`` needs
+
+  X-Anthive-Accounts: <accounts secret>   compared in constant time
+  X-Anthive-Actor:    <the admin's login>  set by ant-serve from Remote-User
+
+Routes (JSON in and out, errors as ``{"error": word, "detail": text}``):
+
+  GET   /users                     every account without its hash, the assignable groups
+  GET   /groups                    the assignable groups
+  POST  /users                     {email, login?, displayname?, groups?}: a new account with a
+                                   generated password, returned once in this response
+  PATCH /users/{login}             {groups?, disabled?, displayname?, email?}
+  POST  /users/{login}/password    a new generated password, returned once
+  GET   /health                    no secret; for the compose health check
+
+The actor must be an enabled member of ``admins`` in the users file itself:
+each write checks it on the fresh parse under the lock, and the listing on its
+read (403 ``not_admin``). Authelia sends the groups it cached at login, so an
+admin who was disabled or removed from admins would otherwise keep the page
+until Authelia's refresh interval.
+
+The rules live in lib/authelia_users.py: the last enabled admin stays, an
+admin neither removes admins from their own login nor disables it, only known
+groups are added, reserved logins and taken e-mail addresses are refused. Every
+change is one line in <state_dir>/accounts/audit.log. Per actor at most 30
+changes a minute and 10 generated passwords an hour. Passwords are never
+logged; answers that carry one are ``Cache-Control: no-store``.
+
+After each write the service reads the file again ``--verify-delay`` seconds
+later (default 2) and answers ``verified: false`` when the change is gone
+(Authelia can write its in-memory copy over ours before it has reloaded it).
+
+Inputs: the config (ANTHIVE_CONFIG): ``authelia_users_file`` (required),
+``state_dir`` (the audit log), the group settings; the secret from
+ANTHIVE_ACCOUNTS_SECRET or <state_dir>/secrets/accounts_secret.
+
+Usage: ant-accounts [--host 127.0.0.1] [--port 8095] [--verify-delay 2]
+"""
+
+import argparse
+import hmac
+import logging
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR.parent.parent / 'lib'))
+
+import authelia_users as au  # noqa: E402
+from authelia_users import AccountError  # noqa: E402
+
+log = logging.getLogger('ant-accounts')
+
+DEFAULT_PORT = 8095
+SECRET_HEADER = 'X-Anthive-Accounts'
+ACTOR_HEADER = 'X-Anthive-Actor'
+CHANGES_PER_MINUTE = 30
+PASSWORDS_PER_HOUR = 10
+NO_STORE = {'Cache-Control': 'no-store', 'Pragma': 'no-cache'}
+
+
+def _valid_actor(value: str) -> bool:
+    return bool(value) and len(value) <= au.LOGIN_MAX * 2 and not au._CONTROL_RE.search(value) \
+        and value.isprintable() and ',' not in value
+
+
+def create_app(users_file: au.UsersFile, secret: str, known_groups: List[str], verify_delay: float = 2.0,
+               clock: Callable[[], float] = time.monotonic):
+    """The FastAPI app. ``secret`` must be non-empty; ``known_groups`` are the assignable groups."""
+    from fastapi import FastAPI, Request  # noqa: PLC0415
+    from fastapi.exceptions import RequestValidationError  # noqa: PLC0415
+    from fastapi.responses import JSONResponse  # noqa: PLC0415
+    from pydantic import BaseModel, ConfigDict, Field  # noqa: PLC0415
+
+    if not secret:
+        raise ValueError("the accounts secret is empty")
+    secret_bytes = secret.encode()
+    changes = au.RateLimiter(CHANGES_PER_MINUTE, 60, 'account changes', clock=clock)
+    passwords = au.RateLimiter(PASSWORDS_PER_HOUR, 3600, 'generated passwords', clock=clock)
+    app = FastAPI(title='ant-accounts', docs_url=None, redoc_url=None, openapi_url=None)
+
+    class NewUser(BaseModel):
+        model_config = ConfigDict(extra='forbid')
+        email: str = Field(..., max_length=au.TEXT_MAX)
+        login: Optional[str] = Field(None, max_length=au.LOGIN_MAX)
+        displayname: Optional[str] = Field(None, max_length=au.TEXT_MAX)
+        groups: Optional[List[str]] = Field(None, max_length=50)
+
+    class UserChange(BaseModel):
+        model_config = ConfigDict(extra='forbid')
+        groups: Optional[List[str]] = Field(None, max_length=50)
+        disabled: Optional[bool] = None
+        displayname: Optional[str] = Field(None, max_length=au.TEXT_MAX)
+        email: Optional[str] = Field(None, max_length=au.TEXT_MAX)
+
+    @app.middleware('http')
+    async def guard(request: Request, call_next):
+        if request.url.path == '/health' and request.method == 'GET':
+            return await call_next(request)
+        presented = request.headers.get(SECRET_HEADER, '')
+        try:
+            presented_bytes = presented.encode('latin-1')
+        except UnicodeEncodeError:
+            presented_bytes = b''
+        if not presented_bytes or not hmac.compare_digest(presented_bytes, secret_bytes):
+            return JSONResponse({'error': 'unauthorized', 'detail': 'the accounts secret is missing or wrong'},
+                                status_code=401)
+        actor = request.headers.get(ACTOR_HEADER, '').strip()
+        if not _valid_actor(actor) or actor.lower() in au.ACTOR_LABELS:
+            return JSONResponse({'error': 'no_actor', 'detail': 'every call names the admin who makes it'},
+                                status_code=403)
+        request.state.actor = actor
+        return await call_next(request)
+
+    @app.exception_handler(AccountError)
+    async def account_error(_request: Request, error: AccountError):
+        status = error.status if 400 <= error.status < 600 else 500
+        return JSONResponse(error.body(), status_code=status)
+
+    @app.exception_handler(RequestValidationError)
+    async def bad_request(_request: Request, error: RequestValidationError):
+        fields = sorted({'.'.join(str(part) for part in item.get('loc', ())[1:]) or 'body'
+                         for item in error.errors()})
+        return JSONResponse({'error': 'invalid_request', 'detail': f"invalid field(s): {', '.join(fields)}"},
+                            status_code=422)
+
+    @app.exception_handler(Exception)
+    async def unexpected(_request: Request, error: Exception):
+        log.error("unexpected error: %s", type(error).__name__)
+        return JSONResponse({'error': 'internal', 'detail': 'the accounts service failed; see its log'},
+                            status_code=500)
+
+    def verified(check: Callable[[], bool]) -> bool:
+        if verify_delay > 0:
+            time.sleep(verify_delay)
+        return check()
+
+    @app.get('/health')
+    def health():
+        return {'status': 'ok', 'users_file': users_file.exists()}
+
+    @app.get('/groups')
+    def groups():
+        return {'groups': known_groups}
+
+    @app.get('/users')
+    def list_users(request: Request):
+        records = users_file.read()
+        au.require_enabled_admin({record['login']: record for record in records}, request.state.actor)
+        log.info("list actor=%s users=%d", request.state.actor, len(records))
+        return {'users': records, 'groups': known_groups, 'enabled_admins': sum(
+            1 for record in records if not record['disabled']
+            and 'admins' in {group.lower() for group in record['groups']})}
+
+    @app.post('/users', status_code=201)
+    def add_user(body: NewUser, request: Request):
+        actor = request.state.actor
+        changes.check(actor)
+        email = au.validate_email(body.email)
+        login = body.login.strip() if body.login and body.login.strip() else None
+        if login is None:
+            login = au.candidate_logins(email)[0]
+        au.validate_login(login)
+        passwords.check(actor)
+        password = au.generate_password()
+        digest = au.hash_password(password)
+        def apply_add(users):
+            au.require_enabled_admin(users, actor)
+            return au.add_user(users, login, email, body.displayname, body.groups, digest, known=known_groups)
+
+        users_file.change(apply_add, actor, 'web')
+        record = users_file.get(login)
+        log.info("add actor=%s target=%s", actor, login)
+        ok = verified(lambda: users_file.has_hash(login, digest))
+        return JSONResponse({'user': record, 'password': password, 'verified': ok}, status_code=201,
+                            headers=NO_STORE)
+
+    @app.patch('/users/{login}')
+    def change_user(login: str, body: UserChange, request: Request):
+        actor = request.state.actor
+        wanted = body.model_dump(exclude_unset=True)
+        if not wanted or all(value is None for value in wanted.values()):
+            raise AccountError(422, 'nothing_to_change', "name at least one of groups, disabled, displayname, email")
+        changes.check(actor)
+
+        def apply(users):
+            au.require_enabled_admin(users, actor)
+            merged: Dict[str, Any] = {}
+            actions: List[str] = []
+            steps = []
+            if body.displayname is not None or body.email is not None:
+                steps.append(lambda: au.set_profile(users, login, displayname=body.displayname, email=body.email))
+            if body.groups is not None:
+                steps.append(lambda: au.set_groups(users, login, body.groups, actor=actor, known=known_groups))
+            if body.disabled is not None:
+                steps.append(lambda: au.set_disabled(users, login, body.disabled, actor=actor))
+            for step in steps:
+                result = step()
+                if result['changes']:
+                    actions.append(result['action'])
+                    merged.update(result['changes'])
+            return {'action': '+'.join(actions) or 'edit', 'target': login, 'changes': merged}
+
+        result = users_file.change(apply, actor, 'web')
+        record = users_file.get(login)
+        log.info("change actor=%s target=%s fields=%s", actor, login, ','.join(sorted(result['changes'])))
+        expected = {key: record[key] for key in ('groups', 'disabled', 'displayname', 'email')
+                    if key in result['changes']}
+        ok = verified(lambda: users_file.verify(login, expected)) if expected else True
+        return {'user': record, 'changes': result['changes'], 'verified': ok}
+
+    @app.post('/users/{login}/password')
+    def new_password(login: str, request: Request):
+        actor = request.state.actor
+        users_file.get(login)            # 404 before anything is counted
+        changes.check(actor)
+        passwords.check(actor)
+        password = au.generate_password()
+        digest = au.hash_password(password)
+        def apply_password(users):
+            au.require_enabled_admin(users, actor)
+            return au.set_password_hash(users, login, digest)
+
+        users_file.change(apply_password, actor, 'web')
+        log.info("password actor=%s target=%s", actor, login)
+        ok = verified(lambda: users_file.has_hash(login, digest))
+        return JSONResponse({'user': users_file.get(login), 'password': password, 'verified': ok},
+                            headers=NO_STORE)
+
+    return app
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog='ant-accounts', description=__doc__.split('\n\n')[0])
+    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--port', type=int, default=DEFAULT_PORT)
+    parser.add_argument('--verify-delay', type=float, default=2.0,
+                        help='seconds after a write before the change is read back (default 2)')
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+    import config  # noqa: PLC0415
+    config.set_unknown_keys_lenient()
+    cfg = config.load_config()
+    users_path = config.get_authelia_users_file(cfg)
+    if users_path is None:
+        print("ant-accounts: authelia_users_file is not set; nothing to manage", file=sys.stderr)
+        return 2
+    state_dir = config.get_state_dir(cfg, create=False)
+    secret = config.get_or_create_secret('accounts_secret', None, 'ANTHIVE_ACCOUNTS_SECRET', cfg)
+    users_file = au.UsersFile(users_path, audit_log=state_dir / 'accounts' / 'audit.log')
+    groups = au.known_groups(cfg)
+    log.info("managing %s; assignable groups: %s", users_path, ', '.join(groups))
+    import uvicorn  # noqa: PLC0415
+    uvicorn.run(create_app(users_file, secret, groups, verify_delay=args.verify_delay),
+                host=args.host, port=args.port, log_level='info', access_log=False)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

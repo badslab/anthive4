@@ -120,6 +120,7 @@ VIEW_REGISTRY: Dict[str, str] = {
     'browse-celltype': 'Browse by cell type: dataset counts per cell type and the dataset list of one cell type',
     'journal': 'Dataset page, Journal tab: notes, reports, events and download counts of the dataset',
     'journal-open': 'Open reports: data errors, annotation concerns and data requests across the site',
+    'user-admin': 'Users: the admin page for local Authelia accounts (add, groups, disable, new password)',
 }
 APPROVED_VIEWS = frozenset({
     'datasets', 'genes', 'genesets', 'gene-expression', 'geneset-expression',
@@ -3053,6 +3054,46 @@ def _is_admin(request: Request) -> bool:
     return auth['mode'] == 'basic' and not raw_groups and bool(user) and user in auth['admins']
 
 
+# The admin page for local Authelia accounts (doc/DESIGN_user_admin.md): on only with auth.mode authelia
+# (or undeclared, a host install) and accounts_url set, the same rule ant-serve registers its routes by.
+# Read once; tests set _user_admin_cfg. A config that cannot be read turns the page off.
+_user_admin_cfg: List[Dict[str, Any]] = []
+
+
+def _user_admin_settings() -> Dict[str, Any]:
+    if not _user_admin_cfg:
+        try:
+            from config import get_user_admin_settings  # noqa: PLC0415
+            _user_admin_cfg.append(get_user_admin_settings())
+        except Exception as error:  # noqa: BLE001
+            print(f"WARNING: user admin settings unreadable, the Users page is off: {error}", file=sys.stderr)
+            _user_admin_cfg.append({'enabled': False, 'accounts_url': '', 'mode': 'off', 'reset_by_mail': False})
+    return _user_admin_cfg[0]
+
+
+def _user_admin_on() -> bool:
+    """Whether this site has the Users page at all (independent of who asks)."""
+    return bool(_user_admin_settings().get('enabled')) and _auth_settings()['mode'] in ('authelia', None)
+
+
+def _user_admin_link(request: Request) -> bool:
+    """The Users entry in the user menu: admins only, and only where the page exists."""
+    return _user_admin_on() and _is_admin(request)
+
+
+def _require_user_admin(request: Request) -> None:
+    """Route dependency of /admin/users: 404 where the page does not exist, 403 for anyone but an admin.
+    ant-serve's routes are the authoritative gate; this only decides whether the page is served."""
+    from fastapi import HTTPException  # noqa: PLC0415
+    if not _user_admin_on():
+        raise HTTPException(status_code=404, detail='not found')
+    if not _is_admin(request) or not (request.headers.get('remote-user') or '').strip():
+        raise HTTPException(status_code=403, detail='Only admins can manage user accounts.')
+
+
+templates.env.globals['user_admin_link'] = _user_admin_link
+
+
 # Files hidden from any downloads listing across the site — internal artifacts
 # users shouldn't reach for. Kept in one place so filter logic can't drift.
 _DOWNLOAD_HIDE_SUFFIXES = ('.duckdb', '.h5ad.mus', '.md', '.inactive')
@@ -4404,6 +4445,11 @@ def help_view(request: Request):
         "n_genesets": n_genesets,
         # auth.mode none (a public mirror): the help does not tell visitors to sign in
         "auth_mode": _api_guide_site_settings()['mode'],
+        # local Authelia accounts: the password item for everyone, the Users page item for admins
+        "local_accounts": _api_guide_site_settings()['mode'] == 'authelia' or _user_admin_on(),
+        "user_admin_help": _user_admin_link(request),
+        "user_admin_two_factor": _user_admin_settings().get('mode') == 'two_factor',
+        "reset_by_mail": bool(_user_admin_settings().get('reset_by_mail')),
     })
 
 
@@ -4631,6 +4677,19 @@ def account_mcp_view(request: Request):
          "mcp_connection_name": connection_name,
          "mcp_setup_prompt": setup_prompt,
          "mcp_prompt_placeholder": MCP_PROMPT_LINK_PLACEHOLDER})
+
+
+@router.get("/admin/users", response_class=HTMLResponse, dependencies=[Depends(_require_user_admin)])
+def admin_users_view(request: Request):
+    """The admin page for local accounts. Everything comes client-side from the same-origin
+    /api/admin/users routes; the page holds no account data and never a password."""
+    settings = _user_admin_settings()
+    return templates.TemplateResponse(request, "admin_users.html", {
+        "actor": (request.headers.get('remote-user') or '').strip(),
+        "two_factor": settings.get('mode') == 'two_factor',
+        "reset_by_mail": bool(settings.get('reset_by_mail')),
+        "site_url": _site_base_url(request, _api_guide_site_settings()['public_base_url']),
+    })
 
 
 @router.get("/admin/mcp-links", dependencies=[Depends(_require_ui('mcp'))])

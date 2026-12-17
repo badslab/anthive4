@@ -51,6 +51,9 @@ def _all_facets_visible(monkeypatch):
     monkeypatch.setattr(browser, "_caveats_mode_cfg", ["all"])
     monkeypatch.setattr(browser, "_home_collection_cfg", [""])   # "/" is the front door unless a test says so
     monkeypatch.setattr(browser, "_auth_settings_cfg", [{"mode": None, "admins": set()}])
+    # the Users page off unless a test turns it on (a local anthive.yaml must not change the results)
+    monkeypatch.setattr(browser, "_user_admin_cfg", [{"enabled": False, "accounts_url": "", "mode": "two_factor",
+                                                      "reset_by_mail": False}])
 
 
 # ── unit tests: _as_list ───────────────────────────────────────────────────────
@@ -9226,3 +9229,100 @@ def test_switch_falls_back_to_trusted_when_config_unreadable(monkeypatch):
     monkeypatch.setattr(config, "load_config", _broken)
     monkeypatch.delenv("ANTHIVE_LOCAL_TOOLS_TRUSTED", raising=False)
     assert browser._identity_requires_proxy() is False
+
+
+# ── the Users page for local Authelia accounts (doc/DESIGN_user_admin.md) ─────
+
+_ADMIN = {"Remote-User": "boss", "Remote-Groups": "admins,users"}
+_USER = {"Remote-User": "jo", "Remote-Groups": "users"}
+
+
+def _user_admin(monkeypatch, enabled=True, mode="authelia", factor="two_factor", reset_by_mail=False):
+    monkeypatch.setattr(browser, "_auth_settings_cfg", [{"mode": mode, "admins": set()}])
+    monkeypatch.setattr(browser, "_user_admin_cfg", [{
+        "enabled": enabled, "accounts_url": "http://accounts:8095" if enabled else "", "mode": factor,
+        "reset_by_mail": reset_by_mail}])
+
+
+def test_user_admin_page_for_an_admin(client, monkeypatch):
+    _user_admin(monkeypatch)
+    resp = client.get("/admin/users", headers=_ADMIN)
+    assert resp.status_code == 200
+    text = resp.text
+    assert 'id="ua-table"' in text and 'id="ua-add-form"' in text and 'id="ua-pw-dialog"' in text
+    assert "/api/admin/users" in text                                  # data comes client-side from the API
+    assert 'data-view="user-admin"' in text                            # preview banner until Mark approves it
+    assert "a second factor" in text                                   # two_factor: the about box says so
+    assert "/authelia/?rd=" in text                                    # a 401 goes back through the portal
+    assert 'id="user-admin-menu-link"' in text and "preview" in text
+    assert "no-store" in text                                          # the page fetches without caching
+
+
+def test_user_admin_page_refuses_non_admins(client, monkeypatch):
+    _user_admin(monkeypatch)
+    assert client.get("/admin/users", headers=_USER).status_code == 403
+    assert client.get("/admin/users").status_code == 403
+    # a forged legacy header is not an identity
+    assert client.get("/admin/users", headers={"Remote-User": "jo", "X-Remote-Groups": "admins"}).status_code == 403
+    # admins group without a user name: no actor for the audit log
+    assert client.get("/admin/users", headers={"Remote-Groups": "admins"}).status_code == 403
+
+
+@pytest.mark.parametrize("mode", ["none", "basic", "trusted-proxy"])
+def test_user_admin_page_absent_in_other_modes(client, monkeypatch, mode):
+    _user_admin(monkeypatch, enabled=True, mode=mode)
+    assert client.get("/admin/users", headers=_ADMIN).status_code == 404
+    assert 'id="user-admin-menu-link"' not in client.get("/collections", headers=_ADMIN).text
+
+
+def test_user_admin_page_absent_when_off(client, monkeypatch):
+    _user_admin(monkeypatch, enabled=False)
+    assert client.get("/admin/users", headers=_ADMIN).status_code == 404
+    assert 'id="user-admin-menu-link"' not in client.get("/collections", headers=_ADMIN).text
+
+
+def test_user_admin_menu_link_only_for_admins(client, monkeypatch):
+    _user_admin(monkeypatch)
+    assert 'id="user-admin-menu-link"' in client.get("/collections", headers=_ADMIN).text
+    assert 'id="user-admin-menu-link"' not in client.get("/collections", headers=_USER).text
+    assert 'id="user-admin-menu-link"' not in client.get("/collections").text
+
+
+def test_user_admin_settings_off_when_config_unreadable(monkeypatch):
+    import config
+
+    def _broken(cfg=None):
+        raise RuntimeError("no config")
+
+    monkeypatch.setattr(browser, "_user_admin_cfg", [])
+    monkeypatch.setattr(config, "get_user_admin_settings", _broken)
+    assert browser._user_admin_settings()["enabled"] is False
+
+
+def test_user_admin_page_text_and_escaping():
+    template = (_WEB_DIR / "templates" / "admin_users.html").read_text()
+    assert "—" not in template and "honest" not in template.lower()
+    # account data reaches the DOM through textContent only
+    assert "innerHTML" not in template and "insertAdjacentHTML" not in template
+    # the password leaves the page when the dialog closes
+    assert "$('ua-pw-value').textContent = ''" in template and "$('ua-pw-mail').value = ''" in template
+    # the e-mail text matches ant-adduser's
+    adduser = (_WEB_DIR.parent / "bin" / "ops" / "ant-adduser").read_text()
+    for line in ("This password stays valid until you change it. Please sign in and set",
+                 "Keep these credentials private; do not forward this email."):
+        assert line in adduser and line in template
+
+
+def test_help_account_items(client, monkeypatch):
+    _user_admin(monkeypatch, reset_by_mail=True)
+    monkeypatch.setattr(browser, "_api_guide_site_settings", lambda: {
+        "mode": "authelia", "admins": set(), "public_base_url": "", "upload_groups": [], "max_pdf_mb": 25})
+    for headers, admin_item in ((_ADMIN, True), (_USER, False)):
+        text = client.get("/help", headers=headers).text
+        assert 'id="help-account-password"' in text and "/authelia/settings" in text
+        assert ('id="help-user-admin"' in text) is admin_item
+    _user_admin(monkeypatch, enabled=False, mode="none")
+    monkeypatch.setattr(browser, "_api_guide_site_settings", lambda: {
+        "mode": "none", "admins": set(), "public_base_url": "", "upload_groups": [], "max_pdf_mb": 25})
+    text = client.get("/help", headers=_ADMIN).text
+    assert 'id="help-account-password"' not in text and 'id="help-user-admin"' not in text

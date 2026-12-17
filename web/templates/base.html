@@ -729,6 +729,8 @@
                        deployment without MCP links shows no affordance. The
                        label becomes "MCP links" once the user has any. #}
                     {% if ui.mcp %}<a href="/account/mcp" id="mcp-menu-link" style="display:none">Connect an MCP client</a>{% endif %}
+                    {# The account page: admins only, only on sites with local Authelia accounts and the page on. #}
+                    {% if user_admin_link(request) %}<a href="/admin/users" id="user-admin-menu-link" class="{{ view_class('user-admin') }}" title="{{ view_tip('user-admin', 'Add users, change their groups, disable accounts, set a new password') }}">Users{% if not view_approved('user-admin') %}<small class="exp-badge">preview</small>{% endif %}</a>{% endif %}
                     {# Hidden until GET /api/journal/status reports the journal on with notes (preview view journal-open). #}
                     <a href="/journal/open" id="journal-open-menu-link" class="{{ view_class('journal-open') }}" title="{{ view_tip('journal-open', 'Data errors, annotation concerns and data requests that are still open, across the site') }}" style="display:none">Open reports{% if not view_approved('journal-open') %}<small class="exp-badge">preview</small>{% endif %}</a>
                     {% set _issue_url = issue_tracker_url() %}

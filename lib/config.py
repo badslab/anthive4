@@ -1360,6 +1360,45 @@ def get_auth_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     return {'mode': mode, 'admins': admins}
 
 
+def get_authelia_users_file(cfg: Optional[Dict[str, Any]] = None) -> Optional[Path]:
+    """The Authelia users file the account tools manage (doc/DESIGN_user_admin.md), or None.
+
+    env ANTHIVE_AUTHELIA_USERS_FILE > ``authelia_users_file`` > None (not managed here).
+    """
+    value = _setting(cfg, 'authelia_users_file', 'ANTHIVE_AUTHELIA_USERS_FILE', None)
+    return resolve_path(value) if value else None
+
+
+USER_ADMIN_MODES = ('two_factor', 'one_factor', 'off')
+
+
+def get_user_admin_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The admin page for local Authelia accounts (doc/DESIGN_user_admin.md).
+
+    Returns ``{enabled, accounts_url, mode, reset_by_mail}``. ``enabled`` is
+    true only when ``accounts_url`` (env ANTHIVE_ACCOUNTS_URL) is set,
+    ``auth.mode`` is authelia (or undeclared, the legacy host install) and
+    ``auth.user_admin`` is not off. ``mode`` is two_factor, one_factor or off.
+
+    Raises:
+        ConfigError: an unknown ``auth.user_admin`` value.
+    """
+    cfg = cfg if cfg is not None else load_config()
+    block = cfg.get('auth') or {}
+    raw = block.get('user_admin', 'two_factor')
+    if raw is False:            # YAML 1.1 reads a bare `off` as false
+        raw = 'off'
+    mode = str(raw if raw not in (None, '') else 'two_factor').strip().lower()
+    if mode not in USER_ADMIN_MODES:
+        raise ConfigError(f"ERROR: [Config] Invalid auth.user_admin {raw!r}; "
+                          f"expected one of {', '.join(USER_ADMIN_MODES)}")
+    url = str(_setting(cfg, 'accounts_url', 'ANTHIVE_ACCOUNTS_URL', '') or '').strip().rstrip('/')
+    auth_mode = get_auth_settings(cfg)['mode']
+    enabled = bool(url) and auth_mode in ('authelia', None) and mode != 'off'
+    return {'enabled': enabled, 'accounts_url': url if enabled else '', 'mode': mode,
+            'reset_by_mail': bool(block.get('reset_by_mail'))}
+
+
 def get_internal_requires_auth(cfg: Optional[Dict[str, Any]] = None) -> bool:
     """Whether access=internal datasets need an authenticated caller.
 
@@ -1487,6 +1526,23 @@ def get_proxy_secret(cfg: Optional[Dict[str, Any]] = None) -> str:
     (created once, mode 0600). Only a shared host (``local_tools_trusted: false``) checks it."""
     cfg = cfg if cfg is not None else load_config()
     return get_or_create_secret('proxy_secret', cfg.get('proxy_secret'), 'ANTHIVE_PROXY_SECRET', cfg)
+
+
+def read_proxy_secret(cfg: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """The proxy secret if one exists (``proxy_secret`` in config, env ``ANTHIVE_PROXY_SECRET``, or a
+    non-empty ``<state_dir>/secrets/proxy_secret``), else None. Unlike ``get_proxy_secret`` it never creates
+    the file: ant-serve uses it for the user admin routes, where a secret of its own would not match the
+    one Caddy sends (in a container ant-serve's secrets/ folder is an empty tmpfs plus the bound files)."""
+    cfg = cfg if cfg is not None else load_config()
+    if cfg.get('proxy_secret'):
+        return str(cfg['proxy_secret'])
+    if os.environ.get('ANTHIVE_PROXY_SECRET'):
+        return os.environ['ANTHIVE_PROXY_SECRET']
+    try:
+        value = (get_state_dir(cfg, create=False) / 'secrets' / 'proxy_secret').read_text().strip()
+    except OSError:
+        return None
+    return value or None
 
 
 def internal_auth_headers() -> Dict[str, str]:

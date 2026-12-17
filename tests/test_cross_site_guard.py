@@ -147,3 +147,23 @@ def test_the_nginx_configs_forward_the_host_with_its_port():
         text = (repo / name).read_text()
         assert not re.search(r'proxy_set_header\s+(Host|X-Forwarded-Host)\s+\$host\b', text), name
         assert re.search(r'proxy_set_header\s+Host\s+\$http_host;', text), name
+
+
+@pytest.mark.parametrize('method, path', [('POST', '/admin/users'), ('PATCH', '/admin/users/jd'),
+                                          ('POST', '/admin/users/jd/password')])
+def test_cross_site_user_admin_writes_are_refused(method, path):
+    """The account routes (doc/DESIGN_user_admin.md) rely on this guard like every unsafe method."""
+    app = FastAPI()
+    app.add_api_route('/admin/users', lambda: {'ok': True}, methods=['POST'])
+    app.add_api_route('/admin/users/{login}', lambda login: {'ok': True}, methods=['PATCH'])
+    app.add_api_route('/admin/users/{login}/password', lambda login: {'ok': True}, methods=['POST'])
+    namespace = _guard_namespace({'mcp': {'public_base_url': 'https://anthive.example.org'}})
+    app.add_middleware(namespace['_CrossSiteGuard'])
+    client = TestClient(app, base_url='https://anthive.example.org')
+    refused = client.request(method, path, json={'disabled': True}, headers={'Origin': 'https://evil.example'})
+    assert refused.status_code == 403 and refused.json()['status'] == 'cross_site'
+    form = client.request(method, path, content=b'disabled=true',
+                          headers={'Content-Type': 'application/x-www-form-urlencoded'})
+    assert form.status_code == 415
+    same = client.request(method, path, json={'disabled': True}, headers={'Origin': 'https://anthive.example.org'})
+    assert same.status_code == 200

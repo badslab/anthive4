@@ -2,6 +2,9 @@
 # entrypoint.sh: role dispatcher for the anthive-app / anthive-ingest images.
 #
 #   api | web | mcp        run one service in the foreground (compose)
+#   accounts               the accounts service behind the admin page for
+#                          local Authelia accounts (bin/api/ant-accounts;
+#                          auth.mode authelia only, doc/DESIGN_user_admin.md)
 #   static                 copy the image's static bundles into the shared
 #                          volumes (/srv/webapp, /srv/caddy-config), exit 0
 #   all                    legacy single-container mode: api + web + caddy
@@ -33,7 +36,7 @@ _log()  { printf '[anthive:%s] %s\n' "${ROLE:-init}" "$*" >&2; }
 _die()  {
     printf '[anthive:%s] FATAL: %s\n' "${ROLE:-init}" "$*" >&2
     case "${ROLE:-}" in
-        api|web|mcp)
+        api|web|mcp|accounts)
             local backoff="${ANTHIVE_FATAL_BACKOFF:-60}"
             if [[ "$backoff" =~ ^[0-9]+$ ]] && (( backoff > 0 )); then
                 printf '[anthive:%s] waiting %ss before exiting (ANTHIVE_FATAL_BACKOFF), so the restart policy retries slowly\n' \
@@ -94,6 +97,11 @@ case "$ROLE" in
         _require_config
         _log "ant-mcp on :8090 -> $API_URL"
         exec python bin/api/ant-mcp --api-url "$API_URL" --host 0.0.0.0 --port 8090
+        ;;
+    accounts)
+        _require_config
+        _log "ant-accounts on :8095"
+        exec python bin/api/ant-accounts --host 0.0.0.0 --port 8095
         ;;
     static)
         # Refresh the image-owned parts of the shared volumes on every `up`

@@ -75,6 +75,7 @@ shebangs all keep working without uv or network access in the image.
 | `api` | `ant-serve --data-folder $ANTHIVE_H5ADSTORE --host 0.0.0.0 --port 8080` |
 | `web` | `ant-browse --api-url $ANTHIVE_API_URL` on 8081 |
 | `mcp` | `ant-mcp --api-url $ANTHIVE_API_URL` on 8090 |
+| `accounts` | `ant-accounts` on 8095: the writer of the Authelia users file behind the Users page (needs `authelia_users_file` in its config) |
 | `static` | copies JupyterLite, the 404 page and `config/` into the shared volumes, exits |
 | `all` | `docker/standalone.sh`: api + web + caddy under ant-supervisor |
 | anything else | exec'd as a command (`ant convert ...`, `bash`) |
@@ -84,7 +85,7 @@ store mounts exist and are readable by the container's uid, and links them
 under `/tmp/anthive-links/` so the repo-relative defaults
 (`data/h5adstore`) resolve too. A missing mount or config prints one
 `FATAL` line and exits with code 64. compose restarts api, web and mcp
-(`restart: unless-stopped`), which is what lets a store that comes back
+(`restart: unless-stopped`; accounts too), which is what lets a store that comes back
 later heal by itself, so these roles first wait `ANTHIVE_FATAL_BACKOFF`
 seconds (default 60). The restarts are then slow, the healthcheck marks the
 service unhealthy, and `docker compose logs <service>` shows the reason.

@@ -465,13 +465,16 @@ def test_reserved_logins_agree_everywhere(tmp_path):
     import importlib.machinery
     import importlib.util
     repo = Path(__file__).resolve().parent.parent
-    source = (repo / 'bin' / 'ops' / 'ant-adduser').read_text()
-    assert 'RESERVED_LOGINS = frozenset({"migration"})' in source
+    import authelia_users
+    for tool in ('ant-adduser', 'ant-edituser'):
+        source = (repo / 'bin' / 'ops' / tool).read_text()
+        assert 'import authelia_users as au' in source and 'RESERVED_LOGINS =' not in source, tool
+    assert artefacts.SYSTEM_OWNERS <= authelia_users.RESERVED_LOGINS
     loader = importlib.machinery.SourceFileLoader('ant_stack_reserved', str(repo / 'bin' / 'ops' / 'ant-stack'))
     spec = importlib.util.spec_from_loader('ant_stack_reserved', loader)
     ant_stack = importlib.util.module_from_spec(spec)
     loader.exec_module(ant_stack)
-    assert ant_stack.RESERVED_LOGINS == artefacts.SYSTEM_OWNERS
+    assert ant_stack.RESERVED_LOGINS == authelia_users.RESERVED_LOGINS
     import yaml
     (tmp_path / 'store').mkdir()
     site = {'site': {'name': 'unit', 'public_url': 'https://anthive.example.org'},

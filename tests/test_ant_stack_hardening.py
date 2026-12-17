@@ -164,12 +164,15 @@ def test_containers_mount_only_the_secrets_they_need(tmp_path, ant_stack):
         return next(m['source'] for m in services[service]['volumes'] if m['target'] == ant_stack.C_CONFIG)
 
     # api: state_dir for caches and MCP links, with secrets/, authelia/ and
-    # stack/ hidden; only its two secrets come back, read-only
+    # stack/ hidden; only its own secrets come back, read-only (the accounts and proxy secrets because
+    # this authelia site has the account page, tests/test_ant_stack_user_admin.py)
     api = sources('api')
     assert str(state) in api
     secret_binds = {s for s in api if s.startswith(str(state / 'secrets'))}
     assert secret_binds == {str(state / 'secrets' / 'internal_secret'),
-                            str(state / 'secrets' / 'mcp_token_secret')}
+                            str(state / 'secrets' / 'mcp_token_secret'),
+                            str(state / 'secrets' / 'accounts_secret'),
+                            str(state / 'secrets' / 'proxy_secret')}
     assert all(api[s]['read_only'] for s in secret_binds)
     hidden = {entry.split(':', 1)[0] for entry in services['api']['tmpfs']}
     assert hidden == {f"{c_state}/secrets", f"{c_state}/authelia", f"{c_state}/stack"}

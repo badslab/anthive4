@@ -15,6 +15,8 @@
 #   mcp       ant-mcp          (profile `mcp`)
 #   caddy     reverse proxy, TLS, auth split (official caddy image)
 #   authelia  SSO portal       (profile `authelia`, only in auth.mode authelia)
+#   accounts  ant-accounts     (profile `accounts`, authelia with the admin
+#                               page on: the only writer of the users file)
 #   ingest    one-off CLI runs (profile `ingest`, `ant-stack ingest -- ...`)
 #
 # Data never enters an image: every store is a bind mount at the SAME absolute
@@ -84,6 +86,21 @@ services:
       interval: 15s
       timeout: 6s
       start_period: 60s
+      retries: 5
+
+  # The admin page's account writer (profile `accounts`: auth.mode authelia
+  # with auth.user_admin not off). ant-stack mounts the users folder, its
+  # audit folder, the serve config and the accounts secret, and puts it on an
+  # internal network it shares with the api only.
+  accounts:
+    <<: *app
+    profiles: ["accounts"]
+    command: ["accounts"]
+    healthcheck:
+      test: ["CMD", "anthive-healthcheck", "http://localhost:8095/health"]
+      interval: 15s
+      timeout: 6s
+      start_period: 30s
       retries: 5
 
   caddy:

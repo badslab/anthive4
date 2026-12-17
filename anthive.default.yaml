@@ -446,6 +446,26 @@ auth:
   mode: null
   # Users treated as admins when the proxy sends no Remote-Groups (basic mode).
   admins: []
+  # The admin page for local Authelia accounts (/admin/users,
+  # doc/DESIGN_user_admin.md), only on auth.mode authelia with accounts_url
+  # set: two_factor (Authelia asks a second factor for the page; ant-stack
+  # renders that rule), one_factor, or off (no page, no routes).
+  user_admin: two_factor
+  # Whether Authelia can mail a password reset link (auth.smtp in site.yaml).
+  # The page then points to "Forgot password" before it offers a password.
+  reset_by_mail: false
+
+# Local Authelia accounts (doc/DESIGN_user_admin.md). The users file that
+# ant-adduser, ant-edituser and the accounts service (bin/api/ant-accounts)
+# change; null = not managed here (the tools then need -f). The container
+# stack renders <state_dir>/authelia/users/users_database.yml into the
+# accounts service's config. Env: ANTHIVE_AUTHELIA_USERS_FILE.
+authelia_users_file: null
+# URL of the accounts service (bin/api/ant-accounts) ant-serve forwards the
+# admin page's calls to, e.g. http://accounts:8095 in the container stack;
+# null = no user admin page. The secret is <state_dir>/secrets/accounts_secret
+# (env ANTHIVE_ACCOUNTS_SECRET). Env: ANTHIVE_ACCOUNTS_URL.
+accounts_url: null
 
 # Datasets whose annotation is not `access: public` (internal, or no access
 # value at all) are served only to callers with an authenticated identity
@@ -522,7 +542,8 @@ internal_secret: null
 local_tools_trusted: true
 
 # Secret Caddy sends as X-Anthive-Proxy to vouch for the identity headers.
-# Checked only when local_tools_trusted is false. null = env
+# Checked when local_tools_trusted is false, and by ant-serve's account page
+# (/admin/users) on every site. null = env
 # ANTHIVE_PROXY_SECRET, else <state_dir>/secrets/proxy_secret (auto-created,
 # mode 0600; ant-supervisor passes it to Caddy).
 proxy_secret: null

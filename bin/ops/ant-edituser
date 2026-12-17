@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["ruamel.yaml"]
+# dependencies = ["ruamel.yaml", "bcrypt>=4.1", "pyyaml>=6.0"]
 # ///
 """ant-edituser — edit (or inspect) an existing Authelia user.
 
@@ -13,7 +13,8 @@ second; no restart needed.
 OPERATIONS
 
   --name "Display Name"   Change displayname.
-  --email new@addr        Change the registered email.
+  --email new@addr        Change the registered email (validated; an
+                          address another account has is refused).
   --add-group GROUP       Add the user to a group. Repeatable: pass
                           --add-group multiple times.
   --remove-group GROUP    Remove the user from a group. Repeatable.
@@ -23,14 +24,28 @@ OPERATIONS
                           group; the all-or-nothing replacement is the
                           point of this flag.
   --admin                 Shorthand for `--add-group admins`.
-  --reset-password        Generate a new random password (printed once
-                          like ant-adduser does) and replace the hash.
+  --reset-password        Generate a new random password (20 characters,
+                          printed once like ant-adduser does) and replace
+                          the hash (bcrypt; no Authelia binary needed).
+  --disable / --enable    Disable or enable the account. A disabled user
+                          cannot log in; nothing they own is deleted.
+                          There is no delete.
+
+The last enabled admin cannot lose `admins` or be disabled. The rules and
+the locked, re-checked write are those of lib/authelia_users.py, shared
+with ant-adduser, `ant-stack passwd` and the admin page. Each change is one
+line in <state_dir>/accounts/audit.log.
 
 INSPECTION (read-only)
 
-  --list                  List all users with their groups + email.
+  --list                  List all users with their groups, email and
+                          whether they are disabled.
   --show                  Just show the user's current record. Default
                           when no edit flags are passed.
+
+Which file: -f PATH, else `authelia_users_file` in anthive.yaml (env
+ANTHIVE_AUTHELIA_USERS_FILE), else the dev box's
+config/authelia/users_database.yml.
 
 USAGE
 
@@ -41,28 +56,28 @@ USAGE
   ant-edituser <login_or_email> --name "Mark Fiers"
   ant-edituser <login_or_email> --email mark@new.org
   ant-edituser <login_or_email> --reset-password
+  ant-edituser <login_or_email> --disable
   ant-edituser --list                                    # bulk view
 
 Renaming the login itself is NOT supported here — that would invalidate
-any access_control rules / session cookies tied to the old login.
-Workaround: ant-adduser the new login, ant-edituser the old to drop
-groups, then delete the old entry by hand.
+any access_control rules / session cookies tied to the old login, and
+deposits, artefacts, MCP links and journal entries belong to the login.
 """
 
 from __future__ import annotations
 
 import argparse
-import os
-import subprocess
 import sys
 from pathlib import Path
 
-from ruamel.yaml import YAML
-
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
-AUTHELIA_BIN = REPO_ROOT / "envs" / "authelia" / "authelia"
-DEFAULT_USERS_FILE = REPO_ROOT / "config" / "authelia" / "users_database.yml"
+sys.path.insert(0, str(REPO_ROOT / 'lib'))
+
+import authelia_users as au  # noqa: E402
+from authelia_users import AccountError  # noqa: E402
+
+LEGACY_USERS_FILE = REPO_ROOT / "config" / "authelia" / "users_database.yml"
 
 
 def die(message: str) -> int:
@@ -71,68 +86,50 @@ def die(message: str) -> int:
     return 1
 
 
-def load_users(users_path: Path) -> tuple[YAML, dict, dict]:
-    """Round-trip-parse users_database.yml and return (yaml, data, users_map)."""
-    yaml = YAML()
-    yaml.preserve_quotes = True
-    data = yaml.load(users_path) or {}
-    users = data.get("users")
-    if users is None:
-        die(f"{users_path} has no top-level 'users:' mapping")
-        raise SystemExit(1)
-    return yaml, data, users
-
-
-def resolve_login(users: dict, identifier: str) -> str:
-    """Find the login key matching ``identifier`` either by exact login or by email."""
-    if identifier in users:
+def resolve_login(records: list[dict], identifier: str) -> str:
+    """Find the login matching ``identifier`` either by exact login or by email."""
+    logins = {record["login"] for record in records}
+    if identifier in logins:
         return identifier
-    matches = [
-        login for login, entry in users.items()
-        if ((entry or {}).get("email") or "").lower() == identifier.lower()
-    ]
+    matches = [record["login"] for record in records
+               if (record["email"] or "").lower() == identifier.lower()]
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1:
-        die(f"{identifier!r} matches {len(matches)} users by email: "
-            f"{', '.join(matches)} — pass the explicit login instead")
-        raise SystemExit(1)
-    die(f"no user found with login or email {identifier!r}")
-    raise SystemExit(1)
+        raise AccountError(1, 'ambiguous', f"{identifier!r} matches {len(matches)} users by email: "
+                                           f"{', '.join(matches)} — pass the explicit login instead")
+    raise AccountError(1, 'not_found', f"no user found with login or email {identifier!r}")
 
 
-def format_groups(entry: dict) -> str:
-    groups = entry.get("groups") or []
-    return ", ".join(groups) if groups else "—"
+def format_groups(record: dict) -> str:
+    return ", ".join(record["groups"]) if record["groups"] else "—"
 
 
-def print_record(login: str, entry: dict) -> None:
-    print(f"  login        : {login}")
-    print(f"  display name : {entry.get('displayname') or '—'}")
-    print(f"  email        : {entry.get('email') or '—'}")
-    print(f"  groups       : {format_groups(entry)}")
+def print_record(record: dict) -> None:
+    print(f"  login        : {record['login']}")
+    print(f"  display name : {record['displayname'] or '—'}")
+    print(f"  email        : {record['email'] or '—'}")
+    print(f"  groups       : {format_groups(record)}")
+    print(f"  disabled     : {'yes' if record['disabled'] else 'no'}")
 
 
-def cmd_list(users: dict) -> int:
-    if not users:
+def cmd_list(records: list[dict]) -> int:
+    if not records:
         print("  (no users)")
         return 0
-    width_login = max(len(login) for login in users)
-    width_name = max(len((entry or {}).get("displayname") or "") for entry in users.values())
-    width_email = max(len((entry or {}).get("email") or "") for entry in users.values())
-    width_login = max(width_login, len("login"))
-    width_name = max(width_name, len("display name"))
-    width_email = max(width_email, len("email"))
+    width_login = max([len(r["login"]) for r in records] + [len("login")])
+    width_name = max([len(r["displayname"]) for r in records] + [len("display name")])
+    width_email = max([len(r["email"]) for r in records] + [len("email")])
     print(f"  {'login':<{width_login}}  {'display name':<{width_name}}  "
-          f"{'email':<{width_email}}  groups")
+          f"{'email':<{width_email}}  {'disabled':<8}  groups")
     print(f"  {'-' * width_login}  {'-' * width_name}  "
-          f"{'-' * width_email}  {'-' * 6}")
-    for login in sorted(users):
-        entry = users[login] or {}
-        print(f"  {login:<{width_login}}  "
-              f"{(entry.get('displayname') or ''):<{width_name}}  "
-              f"{(entry.get('email') or ''):<{width_email}}  "
-              f"{format_groups(entry)}")
+          f"{'-' * width_email}  {'-' * 8}  {'-' * 6}")
+    for record in records:
+        print(f"  {record['login']:<{width_login}}  "
+              f"{record['displayname']:<{width_name}}  "
+              f"{record['email']:<{width_email}}  "
+              f"{'yes' if record['disabled'] else '':<8}  "
+              f"{format_groups(record)}")
     return 0
 
 
@@ -143,34 +140,12 @@ def collect_set_groups(raw_values: list[str] | None) -> list[str]:
     (and combinations). Preserves insertion order, dedupes.
     """
     out: list[str] = []
-    if not raw_values:
-        return out
-    for raw in raw_values:
+    for raw in raw_values or []:
         for token in raw.split(","):
             name = token.strip()
             if name and name not in out:
                 out.append(name)
     return out
-
-
-def generate_password_and_hash() -> tuple[str, str]:
-    """Run the Authelia crypto helper to mint a random password + argon2 digest."""
-    result = subprocess.run(
-        [str(AUTHELIA_BIN), "crypto", "hash", "generate", "argon2",
-         "--random", "--random.length", "12", "--random.charset", "alphanumeric",
-         "--no-confirm"],
-        capture_output=True, text=True, check=True,
-    )
-    password = digest = None
-    for line in result.stdout.splitlines():
-        if line.startswith("Random Password: "):
-            password = line[len("Random Password: "):].strip()
-        elif line.startswith("Digest: "):
-            digest = line[len("Digest: "):].strip()
-    if not password or not digest:
-        die("could not parse password/hash from authelia output:\n" + result.stdout)
-        raise SystemExit(1)
-    return password, digest
 
 
 def main() -> int:
@@ -180,8 +155,10 @@ def main() -> int:
     )
     parser.add_argument("identifier", nargs="?", default=None,
                         help="login OR email of an existing user")
-    parser.add_argument("-f", "--file", default=str(DEFAULT_USERS_FILE),
-                        help="users database path (default: this instance's)")
+    parser.add_argument("-f", "--file", default="",
+                        help="users database path (default: authelia_users_file in anthive.yaml)")
+    parser.add_argument("--audit-log", default="",
+                        help="audit log (default: <state_dir>/accounts/audit.log)")
 
     # Field edits
     parser.add_argument("--name", default=None, help="set displayname")
@@ -199,6 +176,9 @@ def main() -> int:
     parser.add_argument("--reset-password", action="store_true",
                         help="generate + assign a new random password "
                              "(printed once like ant-adduser)")
+    state = parser.add_mutually_exclusive_group()
+    state.add_argument("--disable", action="store_true", help="disable the account (no delete exists)")
+    state.add_argument("--enable", action="store_true", help="enable a disabled account")
 
     # Read-only modes
     parser.add_argument("--list", action="store_true",
@@ -209,30 +189,37 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    users_path = Path(args.file)
+    try:
+        users_path, audit_log, note = au.cli_paths(args.file, LEGACY_USERS_FILE, args.audit_log)
+    except AccountError as error:
+        return die(error.message)
+    if note:
+        print(note, file=sys.stderr)
     if not users_path.is_file():
         return die(f"users database not found at {users_path}")
-    yaml, data, users = load_users(users_path)
+    users_file = au.UsersFile(users_path, audit_log=audit_log)
+    try:
+        records = users_file.read()
+    except AccountError as error:
+        return die(error.message)
 
     if args.list:
-        return cmd_list(users)
+        return cmd_list(records)
 
     if not args.identifier:
         return die("must give a login or email (or use --list)")
 
-    login = resolve_login(users, args.identifier)
-    entry = users[login] or {}
+    try:
+        login = resolve_login(records, args.identifier)
+    except AccountError as error:
+        return die(error.message)
+    record = users_file.get(login)
 
-    # Determine if there's anything to do
     set_groups_input = collect_set_groups(args.set_groups)
-    add_groups = [
-        g.strip() for g in (args.add_group or [])
-        for g in g.split(",")
-        if g.strip()
-    ]
+    add_groups = [g.strip() for value in (args.add_group or []) for g in value.split(",") if g.strip()]
     if args.admin and "admins" not in add_groups:
         add_groups.append("admins")
-    remove_groups = [g.strip() for g in (args.remove_group or []) if g.strip()]
+    remove_groups = [g.strip() for value in (args.remove_group or []) for g in value.split(",") if g.strip()]
     has_edit = (
         args.name is not None
         or args.email is not None
@@ -240,85 +227,86 @@ def main() -> int:
         or remove_groups
         or set_groups_input
         or args.reset_password
+        or args.disable
+        or args.enable
     )
 
-    # Reject incompatible group operations
     if set_groups_input and (add_groups or remove_groups):
         return die("--set-groups cannot be combined with --add-group / "
                    "--remove-group (it replaces the entire list)")
 
     if not has_edit or args.show:
-        print_record(login, entry)
+        print_record(record)
         return 0
 
-    changes: list[str] = []
-
-    if args.name is not None:
-        old = entry.get("displayname") or "—"
-        entry["displayname"] = args.name
-        changes.append(f"displayname: {old!r} → {args.name!r}")
-
-    if args.email is not None:
-        old = entry.get("email") or "—"
-        entry["email"] = args.email
-        changes.append(f"email: {old!r} → {args.email!r}")
-
-    # Group mutations
-    current_groups = list(entry.get("groups") or [])
+    notes: list[str] = []
     if set_groups_input:
-        before = list(current_groups)
-        entry["groups"] = list(set_groups_input)
-        changes.append(f"groups: {before} → {entry['groups']}")
+        new_groups = list(set_groups_input)
     else:
-        new_groups = list(current_groups)
+        new_groups = list(record["groups"])
+        lowered = {group.lower() for group in new_groups}
         for group in add_groups:
-            if group not in new_groups:
+            if group.lower() not in lowered:
                 new_groups.append(group)
-                changes.append(f"added group {group!r}")
+                lowered.add(group.lower())
         for group in remove_groups:
-            if group in new_groups:
-                new_groups.remove(group)
-                changes.append(f"removed group {group!r}")
-            else:
-                # Noisy on a no-op — but the user asked for it, so flag it.
-                changes.append(f"(noop) {login} was not in group {group!r}")
-        if new_groups != current_groups:
-            entry["groups"] = new_groups
+            kept = [g for g in new_groups if g.lower() != group.lower()]
+            if len(kept) == len(new_groups):
+                notes.append(f"(noop) {login} was not in group {group!r}")
+            new_groups = kept
 
     plaintext_password: str | None = None
+    digest = None
     if args.reset_password:
-        if not AUTHELIA_BIN.is_file():
-            return die(f"authelia binary not found at {AUTHELIA_BIN}")
-        plaintext_password, digest = generate_password_and_hash()
-        entry["password"] = digest
-        changes.append("password: regenerated")
+        plaintext_password = au.generate_password()
+        digest = au.hash_password(plaintext_password)
 
-    # temp file + rename: Authelia watches the folder and must never reload a half-written file (GitLab #78)
-    tmp = users_path.with_name(f".{users_path.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    def apply(users):
+        changes: dict = {}
+        actions: list[str] = []
+        steps = []
+        if args.name is not None or args.email is not None:
+            steps.append(lambda: au.set_profile(users, login, displayname=args.name, email=args.email))
+        if new_groups != record["groups"]:
+            steps.append(lambda: au.set_groups(users, login, new_groups))
+        if args.disable or args.enable:
+            steps.append(lambda: au.set_disabled(users, login, bool(args.disable)))
+        if digest:
+            steps.append(lambda: au.set_password_hash(users, login, digest))
+        for step in steps:
+            result = step()
+            if result["changes"]:
+                actions.append(result["action"])
+                changes.update(result["changes"])
+        return {"action": "+".join(actions) or "edit", "target": login, "changes": changes}
+
     try:
-        with os.fdopen(fd, "w") as handle:
-            yaml.dump(data, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, users_path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+        result = users_file.change(apply, au.operator_name(), 'cli')
+        final = users_file.get(login)
+    except AccountError as error:
+        return die(error.message)
 
     print("================================================================")
     print(f"  Authelia user updated  ({login})")
     print("----------------------------------------------------------------")
-    for change in changes:
-        print(f"  - {change}")
+    for field, change in result["changes"].items():
+        if field == "password":
+            print("  - password: regenerated")
+        else:
+            print(f"  - {field}: {change[0]!r} → {change[1]!r}")
+    for line in notes:
+        print(f"  - {line}")
+    if not result["changes"]:
+        print("  - nothing changed")
     print("----------------------------------------------------------------")
     print("  current record:")
-    print_record(login, entry)
+    print_record(final)
     print(f"  file: {users_path}")
     if plaintext_password:
         print("----------------------------------------------------------------")
         print(f"  NEW PASSWORD (printed ONCE):  {plaintext_password}")
-        print("  Share it over a secure channel; it is not stored.")
+        print("  Share it over a secure channel; it is not stored and stays")
+        print("  valid until the user changes it.")
     print("================================================================")
     return 0
 

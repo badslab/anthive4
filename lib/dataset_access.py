@@ -27,6 +27,14 @@ internal secret. ``identity_is_vouched`` is that check; ant-serve and
 ant-browse refuse identity headers that fail it, so a local user cannot claim
 ``Remote-Groups: admins`` by calling port 8080 or 8081 directly.
 
+ant-serve's account page (``/admin/users``) checks Caddy's voucher on every
+site, whatever ``local_tools_trusted`` says. Caddy takes the voucher for
+ant-serve from ``ANTHIVE_PROXY_SECRET`` and the one for ant-browse from
+``ANTHIVE_BROWSE_PROXY_SECRET`` (config/Caddyfile, ``anthive_api_upstream`` and
+``anthive_browse_upstream``). The second is set, to the same value, only on a
+shared host, so elsewhere ant-browse receives ``unset`` and never learns the
+secret that opens the account page.
+
 A request that carries ``X-Anthive-Anonymous`` is anonymous whatever else it
 says: ant-browse and ant-mcp send it when they act for a visitor who is not
 signed in, so a proxied anonymous request never passes for a local tool. The

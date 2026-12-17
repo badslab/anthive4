@@ -534,9 +534,10 @@ Run these from `/srv/anthive/anthive4`.
 
 | I want to... | Do this |
 | --- | --- |
-| add a person | add them under `auth.users` in `site.yaml`, run `bin/ops/ant-stack init` (prints their password), give it to them. Authelia mode: works without a restart; basic mode: then `restart caddy`. See "Users and groups". |
-| reset a password | `bin/ops/ant-stack passwd <name>` (basic mode: then `restart caddy`) |
-| make someone admin | see "Users and groups": a new user gets `groups: [admins]` in `site.yaml`; an existing one is changed in the Authelia user file |
+| add a person | Authelia mode: **Users** in the menu under your name (`/admin/users`), "Add a user"; it shows a password and a ready e-mail once. Basic mode: add them under `auth.users` in `site.yaml`, run `bin/ops/ant-stack init` (prints their password), then `restart caddy`. See "Users and groups". |
+| reset a password | Authelia mode: **Users**, "New password" (or the user's own *Forgot password* when the site sends mail). Basic mode, or the users from `site.yaml`: `bin/ops/ant-stack passwd <name>` (basic mode: then `restart caddy`) |
+| make someone admin, change groups | Authelia mode: **Users**, "Edit", tick `admins`. Basic mode: `auth.admins` in `site.yaml` |
+| lock someone out | Authelia mode: **Users**, "Disable" (their MCP links are revoked at once). Basic mode: remove them from `auth.users`, `init`, `restart caddy` |
 | get new datasets | `cd ../h5adstore && git pull && cd ../anthive4`, then `bin/ops/ant-stack ingest -- ant sync pull --include-duckdb 'Collection/*'` (a `sync_policy.mode: priority` site: `ant sync pull` without a filter or `--include-duckdb`); the pull asks the api to rescan, else `bin/ops/ant-stack restart api` |
 | see what runs | `bin/ops/ant-stack ps` |
 | read logs | `bin/ops/ant-stack logs api` (or `web`, `mcp`, `caddy`, `authelia`) |
@@ -549,7 +550,72 @@ Run these from `/srv/anthive/anthive4`.
 
 ### Users and groups
 
-People and their groups are listed under `auth.users` in `site.yaml`:
+**Authelia mode: the Users page.** An admin manages the site's accounts in
+the browser: **Users** in the menu under their name opens `/admin/users`.
+It lists every account, adds one from an e-mail address (the page makes a
+20-character password, shows it once with a Copy button and a ready e-mail,
+and keeps only its hash), changes groups with tick boxes, edits the name and
+e-mail, makes a new password, and disables or enables an account. There is
+no delete: a login owns deposits, artefacts, MCP links and journal entries.
+You cannot remove `admins` from your own account or disable yourself, and
+the last enabled admin stays. Every change is logged with the admin's name
+in `<state_dir>/accounts/audit.log` (no passwords).
+
+- **Disabling** stops password checks at once (also HTTP basic on `/api`),
+  revokes the user's MCP links at once, and ends an open browser session at
+  Authelia's next profile refresh (about five minutes). An admin who is
+  disabled or loses `admins` cannot use the Users page from that moment:
+  the accounts service checks every call against the users file, not
+  against the groups of the session. Enabling does not bring the MCP links
+  back; the user makes new ones.
+- **A password from an admin stays valid until the user changes it**:
+  Authelia cannot force a change at the next sign-in. The e-mail text asks
+  the user to change it at once in their account settings
+  (`/authelia/settings`). With `auth.smtp` a user who forgot their password
+  can use *Forgot password* on the login page instead.
+- **Second factor.** By default (`auth.user_admin: two_factor`) the Users
+  page asks for a second factor: an authenticator app (TOTP) or a security
+  key. On their first visit an admin registers one. Authelia first sends an
+  identity check code through its notifier. With `auth.smtp` that code
+  arrives by mail. Without SMTP Authelia writes it to
+  `<state_dir>/authelia/notification.txt`: read the last message there
+  (`tail -n 20 /srv/anthive/state/authelia/notification.txt`) and pass the
+  code to the admin. HTTP basic on `/api` is one factor only, so scripts
+  cannot reach `/api/admin/users`; everything else works as before.
+  `auth.user_admin: one_factor` drops the second factor for the page,
+  `off` removes the page and its service (see the site.yaml keys below).
+- The page writes through a small `accounts` container, the only app
+  container that sees the users file; the api reaches it on an internal
+  network with its own secret, `<state_dir>/secrets/accounts_secret`
+  (made by `ant-stack init` and `up`). `bin/ops/ant-stack logs accounts`
+  shows its log.
+- The api accepts account changes only from requests that carry Caddy's
+  voucher, the `X-Anthive-Proxy` header with the secret in
+  `<state_dir>/secrets/proxy_secret` (made by `init` and `up` on sites
+  with the page). Without it any process that can reach the api on the
+  compose network could claim to be an admin by sending the login headers
+  itself; Caddy drops a copy sent by a browser. Caddy gets the secret
+  through `<state_dir>/stack/.env`, which is then readable by the site
+  user only, and sends it to the api only: the web container gets the
+  placeholder `unset` instead. When the secret is missing the page answers 503 and `check`
+  reports a PROBLEM.
+
+The users file is `<state_dir>/authelia/users/users_database.yml` (since
+the release that added the Users page; before, it was directly in
+`authelia/`, and `ant-stack up` moves it once, leaving a link at the old
+place). The command-line tools still work and use the same lock and audit
+log as the page:
+
+```sh
+bin/ops/ant-adduser -f /srv/anthive/state/authelia/users/users_database.yml jane.doe@mylab.org
+bin/ops/ant-edituser -f /srv/anthive/state/authelia/users/users_database.yml jdoe --add-group curators
+bin/ops/ant-edituser -f /srv/anthive/state/authelia/users/users_database.yml jdoe --disable
+bin/ops/ant-edituser -f /srv/anthive/state/authelia/users/users_database.yml --list
+```
+
+**The users of `site.yaml`.** People can also be listed under `auth.users`
+in `site.yaml`; that is the only way in basic mode, and it is how the first
+admin of an authelia site is made:
 
 ```yaml
 auth:
@@ -568,18 +634,20 @@ yourself, then delete that file; change a password later with
 `bin/ops/ant-stack passwd <name>`.
 
 - `auth.mode: authelia`: `init` adds the new user, with the groups from
-  `site.yaml`, to Authelia's user file `<state_dir>/authelia/users_database.yml`.
+  `site.yaml`, to Authelia's user file `<state_dir>/authelia/users/users_database.yml`.
   Authelia reloads that file by itself; no restart.
 - `auth.mode: basic`: run `bin/ops/ant-stack restart caddy` after `init`, so
   Caddy reads the new password list.
 
 **Change the groups of someone who already exists** (authelia mode).
 `init` writes a user to Authelia's file only once, when the user is new;
-after that the file belongs to Authelia, and editing `groups:` in
-`site.yaml` for an existing user changes nothing. Edit the file instead:
+after that the file belongs to Authelia and the Users page, and editing
+`groups:` in `site.yaml` for an existing user changes nothing. Use the Users
+page or `ant-edituser`. Editing the file by hand still works, but it takes
+no lock, so do not do it while someone uses the page:
 
 ```sh
-nano /srv/anthive/state/authelia/users_database.yml
+nano /srv/anthive/state/authelia/users/users_database.yml
 ```
 
 ```yaml
@@ -594,9 +662,10 @@ users:
     disabled: false
 ```
 
-Keep `site.yaml` in step with it, so the two do not drift apart. Authelia
-picks up the change within a few minutes, at the next login at the latest.
-To lock someone out, set `disabled: true` there.
+Authelia picks up the change within a few minutes, at the next login at
+the latest. To lock someone out, use "Disable" on the Users page (it also
+revokes their MCP links); `disabled: true` in the file locks the login but
+leaves their MCP links working.
 
 **The groups that mean something**:
 
@@ -673,7 +742,7 @@ library:
 
 Then `bin/ops/ant-stack init` and `bin/ops/ant-stack up`. `init` writes
 the group to Authelia's user file only for a user who is new; for someone who
-already exists, add the group in `<state_dir>/authelia/users_database.yml`
+already exists, add the group on the Users page or with `ant-edituser`
 (see "Users and groups"). Authelia picks up the new group within a few
 minutes, at the next login at the latest. In `auth.mode: basic` there are no
 groups: only `auth.admins` can upload.
@@ -843,8 +912,8 @@ s3:
    prefix are enough). The api HEADs each file against its manifest and signs a GET for that one key. Without
    the pair the api uses its own S3 keys (`s3.api_access: read`), and with neither only files with a local copy
    (figures and files up to 2 MB, which the watcher keeps in the store) can be downloaded; `check` says which.
-3. Put the depositors in the `analysts` group (`auth.users[].groups` before `init`, or
-   `authelia/users_database.yml`). Basic mode has no groups: only `auth.admins` can deposit.
+3. Put the depositors in the `analysts` group (`auth.users[].groups` before `init`, or the Users page /
+   `ant-edituser`). Basic mode has no groups: only `auth.admins` can deposit.
 4. Make the h5adstore's `.gitignore` track manifests and ignore artefact files, and commit it. The watcher
    commits each head record and manifest by path with `git add -f`, so publishing works either way; the
    `.gitignore` matters for a hand `git add -A` and for anyone reading the store repository. The h5adstore's
@@ -1216,6 +1285,7 @@ Read every entry between your current version (top-right of the site, or
 | **2.47.2** | (1) A site with `datasets.central_watcher` deposits datasets and artefacts with only the ingestion key pair (`secrets/s3_ingest_*`): `s3.enabled` can stay `false` and `check` no longer asks for the read-write data-bucket pair; artefact deposits on such a site are checked against the ingestion pair. (2) `ant sync pull` never fetches `artefact.md` or `v<N>/manifest.json` (the h5adstore repository tracks them; an untracked copy blocks `git pull --ff-only`). (3) `ant-stack check` and `ant-stack pull` warn when the docker root has less free space than twice the images to pull (about 6.3 GB per release); `pull` lists the old anthive image tags and prints the `docker rmi` command, and removes nothing. | `ant-stack pull`, `ant-stack up`. Nothing to change in site.yaml. On a host where an earlier `ant sync pull` left untracked `artefact.md` or `manifest.json` files in the h5adstore, remove them (the repository's status lists them) before `git pull --ff-only`. |
 | **2.48.0** | New logo and favicons. New front page: one search box under the logo, with browse links and, after a minute without activity, two example questions; the collection list moved to `/collections`, the front page is also at `/home`. A search button in the top bar of every page except the front page. Search also finds papers by their full text and datasets by author names. New optional `site.home_collection` opens one collection's page at `/` instead of the front page (see "Open one collection at /"). | none required. Optional: `site.home_collection`, then `ant-stack check` and `ant-stack up` |
 | **2.49.0** | Ops fixes. (1) `auth.smtp` with a `username` now really reaches Authelia: the password in `<state_dir>/authelia/secrets/smtp` is passed as `AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE` (before, password-reset mail failed to log in). (2) `ant-stack check` warns while `secrets/initial-passwords.txt` is older than a week; secrets and the Authelia user database are written to a temporary file and renamed into place. (3) The containers drop all Linux capabilities (Caddy keeps only `NET_BIND_SERVICE`) and run with `no-new-privileges`; `ant-stack check` refuses a site whose containers would run as root (uid 0, e.g. `sudo ant-stack up` without `run_as`). | with `auth.smtp.username` set: put the SMTP password in `<state_dir>/authelia/secrets/smtp`, `ant-stack check`, `ant-stack up`. Delete `secrets/initial-passwords.txt` once your users have logged in |
+| **next release** | **Users page** for local accounts (authelia mode): admins add users, change groups, disable accounts and make new passwords at `/admin/users` (see "Users and groups"). (1) `up` moves the users file from `<state_dir>/authelia/users_database.yml` to `<state_dir>/authelia/users/users_database.yml` once, leaves a link at the old place and restarts Authelia; `check` reports the move as pending until then. (2) A new `accounts` container (profile `accounts`) and `secrets/accounts_secret` (made by `up`). (3) By default the page needs a second factor; each admin registers an authenticator app or security key on the first visit, with a code from `notification.txt` when the site has no SMTP. Nothing else asks for a second factor. (4) `ant-adduser` and `ant-edituser` take a lock, write an audit line and no longer need the Authelia binary; `ant-edituser --disable/--enable`. (5) `secrets/proxy_secret` (made by `up`): the api takes account changes only with Caddy's voucher, and `stack/.env` becomes readable by the site user only. Basic, trusted-proxy and none sites render exactly as before. | `ant-stack check` (it says where enrolment codes go), `ant-stack pull`, `ant-stack up`. Tell your admins about the second factor, or set `auth.user_admin: one_factor` (or `off`) in `site.yaml` first. Scripts that wrote `authelia/users_database.yml` should use `ant-edituser -f <state_dir>/authelia/users/users_database.yml`. |
 | **2.50.0** | The in-app chat assistant is removed; AI use goes through the MCP server and the personal MCP links. The `/api/chat*` routes answer 404 (they already did on every site, where the assistant was off). `services.chat` in `site.yaml` and a `chat:` block in `anthive.yaml` are ignored with one warning; `secrets/chat_api_key` is no longer read. | none required. Delete `services.chat` from `site.yaml`, and `secrets/chat_api_key` if you have one. `<state_dir>/chat_history.db` holds the old conversations, if any; delete it when you no longer need them |
 
 #### Upgrading to 2.41.0
@@ -1334,8 +1404,11 @@ catalogue from git.
 | `trusted-proxy` | your institute's web server already does the login (e.g. university SSO in front) | the upstream proxy; the site must only listen on 127.0.0.1 (`check` enforces it) and use `tls.mode: off` |
 | `none` | a public read-only mirror | nobody logs in; admin features are switched off and only `access: public` datasets are served |
 
-Only the Authelia container is extra; it only starts in `authelia` mode.
-Personal MCP links work the same in every mode.
+Only the Authelia container (and, with the Users page on, the small
+`accounts` container) is extra; they only start in `authelia` mode.
+Personal MCP links work the same in every mode. The Users page exists only
+in `authelia` mode: basic sites keep their logins in `site.yaml`,
+`trusted-proxy` sites in the upstream login, and `none` sites have none.
 
 Password-reset mail (`authelia` mode): without `auth.smtp` Authelia writes
 the reset links to `<state_dir>/authelia/notification.txt`. With `auth.smtp`
@@ -1476,6 +1549,7 @@ build time (`docker/check-image`).
  AI client       │         ├── /mcp*     ──▶ mcp   (ant-mcp)
                  │         ├── /authelia ──▶ authelia (login, optional) ── state_dir
                  │         └── everything else ─▶ web (ant-browse)
+                 │  api ── internal network ──▶ accounts (ant-accounts, Users page) ── authelia/users
                  │  ingest: one-off `ant-stack ingest -- ...` ── h5adstore, scratch
                  └────────────────────────────────────────┘
 ```
@@ -1508,6 +1582,7 @@ resolve inside the containers.
 | `scratch_dir` | disk for temporary DuckDB files and conversions (default: a docker volume) |
 | `auth.smtp` | Authelia mode only: `address`, `username`, `sender` for password-reset mail; with a `username` the password goes in `<state_dir>/authelia/secrets/smtp` (see "Login modes") |
 | `auth.internal_requires_auth` | whether datasets that are not `access: public` need a signed-in caller (default `true`; see "Internal datasets") |
+| `auth.user_admin` | Authelia mode only: the Users page for admins. `two_factor` (default: the page needs a second factor), `one_factor`, or `off` (no page, no `accounts` container; use `ant-adduser` / `ant-edituser`). See "Users and groups" |
 | `auth.*`, `tls.*`, `ports.*` | see above |
 | `run_as.uid`, `run_as.gid` | the user and group id the containers run as (default: the user and group running ant-stack); uid 0 is refused by `check` |
 | `data.starcatstore` | optional starCAT reference catalog folder, mounted read-only (null: none) |
@@ -1544,10 +1619,12 @@ Who sees which secret:
 
 | Container | Config | From `state_dir` |
 | --- | --- | --- |
-| api | `stack/anthive-api.yaml` (S3 keys only as `s3.api_access` allows, the presigning pair with `services.dataset_deposit` or `artefacts.enabled`, the artefact read pair) | read-write, but `secrets/`, `authelia/` and `stack/` are hidden; only `internal_secret` and `mcp_token_secret` come back, read-only |
+| api | `stack/anthive-api.yaml` (S3 keys only as `s3.api_access` allows, the presigning pair with `services.dataset_deposit` or `artefacts.enabled`, the artefact read pair) | read-write, but `secrets/`, `authelia/` and `stack/` are hidden; only `internal_secret`, `mcp_token_secret` and (Users page on) `accounts_secret` and `proxy_secret` come back, read-only |
+| caddy | its snippets in `stack/caddy/` | nothing; with the Users page on it gets the proxy secret as `ANTHIVE_PROXY_SECRET` from `stack/.env` (mode 0600 on those sites) |
+| accounts | `stack/anthive.yaml` (no keys) | `authelia/users/` and `accounts/` read-write, `secrets/accounts_secret` read-only; nothing else |
 | mcp | `stack/anthive.yaml` (no keys) | only `secrets/internal_secret`, read-only |
 | web | `stack/anthive.yaml` (no keys) | nothing |
-| authelia | its own `authelia/` folder | nothing else |
+| authelia | its own `authelia/` folder (with `users/`) | nothing else |
 | ingest | `stack/anthive-ingest.yaml` (full S3 keys) | all of it (it is the operator's tool) |
 
 `bin/ops/ant-stack config-path --role ingest` prints the config with the

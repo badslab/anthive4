@@ -181,8 +181,6 @@ def test_ingest_check_names(regex_name, good):
 
 @pytest.mark.parametrize('script, name, good', [
     ('bin/api/ant-serve', '_NOTEBOOK_FILENAME_RE', 'TREM2_violin'),
-    ('bin/ops/ant-adduser', 'LOGIN_RE', 'alice'),
-    ('bin/ops/ant-adduser', 'EMAIL_RE', 'a@b.org'),
     ('bin/ops/ant_s3', 'GROUP_NAME_RE', 'Smith2024'),
 ])
 def test_script_validators(script, name, good):
@@ -192,12 +190,25 @@ def test_script_validators(script, name, good):
         assert regex.fullmatch(bad) is None, repr(bad)
 
 
+@pytest.mark.parametrize('name, good', [('LOGIN_RE', 'alice'), ('EMAIL_RE', 'a@b.org'), ('GROUP_RE', 'curators')])
+def test_account_validators(name, good):
+    import authelia_users
+    regex = getattr(authelia_users, name)
+    assert regex.fullmatch(good)
+    for bad in _variants(good):
+        assert regex.fullmatch(bad) is None, repr(bad)
+    if name == 'LOGIN_RE':
+        for bad in _variants(good):
+            with pytest.raises(authelia_users.AccountError):
+                authelia_users.validate_login(bad)
+
+
 # ── guard: validators are never applied with .match / .search ────────────────
 
 VALIDATORS = ('SEGMENT_RE', 'NEW_GROUP_RE', 'BASENAME_RE', 'RESERVED_BASENAME_RE', 'SHA256_RE', 'DEPOSIT_ID_RE',
               'DB_ID_RE', 'USER_RE', '_TOKEN_RE', 'CITEKEY_RE', '_EMAIL_RE', '_NAME_RE', '_SPDX_LIKE', '_NAME_PART',
               '_SAFE_IDENT_RE', '_LAYER_KEY_RE', '_SIDECAR_BASENAME_RE', '_SIDECAR_NAME_RE', '_ANNO_COL_RE',
-              '_VERSION_RE', '_DONOR_GROUP_RE', '_SESSION_ID_RE', 'EMAIL_RE', 'LOGIN_RE', 'GROUP_NAME_RE',
+              '_VERSION_RE', '_DONOR_GROUP_RE', '_SESSION_ID_RE', 'EMAIL_RE', 'LOGIN_RE', 'GROUP_NAME_RE', 'GROUP_RE',
               '_NOTEBOOK_FILENAME_RE')
 
 
