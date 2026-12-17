@@ -199,7 +199,8 @@ import and self-registration are out of scope.
 | `none` | absent (404) | never |
 | `null` (legacy host install) | absent unless `accounts_url` is set in anthive.yaml | only then |
 
-**Basic mode.** I recommend absent, not a read-only list. In basic mode the
+**Basic mode.** Absent (decided by Mark, 2026-12-17: basic sites are data
+release sites with one or a few shared logins, not individual users). In basic mode the
 users live in `site.yaml` and their hashes in `<state_dir>/secrets/users.yaml`,
 which no app container sees. A read-only list would need a new rendered file
 for the api, and the operator already has `site.yaml` open. Basic mode has no
@@ -613,9 +614,8 @@ names in the CLI tools) and can be released before the rest.
 
 ## 9. Open questions for Mark
 
-1. **Basic mode: absent or a read-only list?** I recommend absent. The list
-   would need new plumbing for data the operator already has in `site.yaml`,
-   and basic mode has no groups to manage.
+1. ~~Basic mode: absent or a read-only list?~~ Decided 2026-12-17: absent.
+   Basic sites are data release sites with shared logins, not user accounts.
 2. **Two factors only for `/admin/users`, or for every admin browser
    session?** I recommend only the users page for now. Every admin browser
    path (not `/api`) would also protect the metadata editors, but it makes

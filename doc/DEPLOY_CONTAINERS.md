@@ -1330,7 +1330,7 @@ catalogue from git.
 | Mode | Use it when | How people log in |
 | --- | --- | --- |
 | `authelia` (default) | a normal site | a login page; scripts and vark/pyvark use the same name and password over HTTP basic on `/api` |
-| `basic` | a small group or automation only | the browser's own password popup; logging out means closing the browser |
+| `basic` | a data release site: one or a few shared logins (for example for reviewers or a consortium), no individual user accounts | the browser's own password popup; logging out means closing the browser |
 | `trusted-proxy` | your institute's web server already does the login (e.g. university SSO in front) | the upstream proxy; the site must only listen on 127.0.0.1 (`check` enforces it) and use `tls.mode: off` |
 | `none` | a public read-only mirror | nobody logs in; admin features are switched off and only `access: public` datasets are served |
 
