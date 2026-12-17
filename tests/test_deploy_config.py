@@ -254,12 +254,12 @@ def test_render_authelia_mode(tmp_path, ant_stack):
     ant_stack.ensure_secrets(site)
     stack = ant_stack.render(site, quiet=True)
     assert 'caddy-auth.dev' in (stack / 'caddy' / 'auth.caddy').read_text()
-    assert 'COMPOSE_PROFILES="mcp,authelia"' in (stack / '.env').read_text()
+    assert 'COMPOSE_PROFILES="mcp,authelia,accounts"' in (stack / '.env').read_text()
     authelia = yaml.safe_load((tmp_path / 'state' / 'authelia' / 'configuration.yml').read_text())
     cookie = authelia['session']['cookies'][0]
     assert cookie['domain'] == 'anthive.example.org'
     assert cookie['authelia_url'] == 'https://anthive.example.org:8443/authelia/'
-    users = yaml.safe_load((tmp_path / 'state' / 'authelia' / 'users_database.yml').read_text())
+    users = yaml.safe_load((tmp_path / 'state' / 'authelia' / 'users' / 'users_database.yml').read_text())
     assert users['users']['boss']['groups'] == ['admins']
     assert users['users']['boss']['password'].startswith('$2')
 

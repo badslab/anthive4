@@ -80,6 +80,10 @@ try:
     _UI = _anthive_config_module.get_ui_settings(_CFG)
     _MCP_UI = _UI['mcp']
     _JUPYTER_UI = _UI['jupyter']
+    # The admin page for local Authelia accounts (doc/DESIGN_user_admin.md): ant-accounts runs only when
+    # anthive.yaml names both its URL and the users file it manages.
+    _USER_ADMIN = _anthive_config_module.get_user_admin_settings(_CFG)
+    _ACCOUNTS_USERS_FILE = _anthive_config_module.get_authelia_users_file(_CFG)
 except (_ConfigError, OSError, ValueError, TypeError, KeyError) as _config_exc:
     print(f"ant-supervisor: cannot load the anthive config, nothing started:\n{_config_exc}",
           file=sys.stderr)
@@ -109,6 +113,12 @@ SERVICES: dict = {
         # Binds 127.0.0.1 (mcp.host); Caddy's /mcp route is the public path.
         'cmd': ['./bin/api/ant-mcp', '--api-url', _API_INTERNAL_URL],
         'color': MAGENTA,
+    },
+    'accounts': {
+        # The only writer of the Authelia users file for the admin page; ant-serve calls it with the
+        # accounts secret. Host and port come from accounts_url (accounts_service_args).
+        'cmd': ['./bin/api/ant-accounts'],
+        'color': RED,
     },
     'caddy': {
         # Use our custom-built Caddy (with the replace_response module)
@@ -147,6 +157,16 @@ SERVICES: dict = {
 # the interactive plot UI now. `/streamlit` on the reverse proxy returns
 # 410 for anyone with a bookmark.
 DEFAULT_SERVICES = ['api', 'browse', 'mcp', 'authelia']
+
+
+def accounts_service_args(user_admin: dict, users_file) -> list[str] | None:
+    """``--host``/``--port`` for ant-accounts from ``accounts_url``, or None when it must not run
+    (the page is off, or no users file is configured)."""
+    from urllib.parse import urlsplit  # noqa: PLC0415
+    if not user_admin.get('enabled') or users_file is None:
+        return None
+    url = urlsplit(user_admin['accounts_url'])
+    return ['--host', url.hostname or '127.0.0.1', '--port', str(url.port or 8095)]
 
 
 def _caddy_env_for_mode(prod: bool) -> dict[str, str]:
@@ -502,6 +522,13 @@ async def _main() -> None:
     if not _MCP_UI and 'mcp' in base_services:
         base_services = [name for name in base_services if name != 'mcp']
         print("supervisor: ui.mcp is false in anthive.yaml, not starting mcp", flush=True)
+    accounts_args = accounts_service_args(_USER_ADMIN, _ACCOUNTS_USERS_FILE)
+    if accounts_args is None:
+        base_services = [name for name in base_services if name != 'accounts']
+    else:
+        SERVICES['accounts']['cmd'] = SERVICES['accounts']['cmd'][:1] + accounts_args
+        if 'accounts' not in base_services:
+            base_services = base_services + ['accounts']
     active_services = base_services + (['caddy'] if args.caddy else [])
     label_width = max(len(name) for name in active_services + ['supervisor'])
     sup_prefix, _ = _make_prefix('supervisor', DIM, label_width)

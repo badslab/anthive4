@@ -38,7 +38,7 @@ def test_defaults_render_every_part_on(tmp_path, ant_stack):
         rendered = _rendered(stack, name)
         assert rendered['ui'] == {'facets': True, 'caveats': True, 'api': True, 'mcp': True, 'jupyter': True}
         assert rendered['mcp']['enabled'] is True
-    assert 'COMPOSE_PROFILES="mcp,authelia"' in (stack / '.env').read_text()
+    assert 'COMPOSE_PROFILES="mcp,authelia,accounts"' in (stack / '.env').read_text()
     compose = _rendered(stack, 'compose.site.yaml')
     assert compose['services']['caddy']['environment']['ANTHIVE_MCP_SNIPPET'] == f"{ant_stack.C_CADDY_SNIPPETS}/mcp.caddy"
     assert 'reverse_proxy' in (stack / 'caddy' / 'mcp.caddy').read_text()

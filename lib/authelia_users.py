@@ -564,7 +564,9 @@ class UsersFile:
 
     def __init__(self, path: Path, audit_log: Optional[Path] = None,
                  lock_timeout: float = LOCK_TIMEOUT_SECONDS) -> None:
-        self.path = Path(path)
+        # A symlink is followed once, here: the file is replaced by rename, and renaming onto the link would
+        # turn it into a second, separate file (ant-stack leaves the old path as a link after the move).
+        self.path = Path(os.path.realpath(path)) if Path(path).is_symlink() else Path(path)
         self.audit_log = Path(audit_log) if audit_log else None
         self.lock_path = self.path.with_name(self.path.name + '.lock')
         self.lock_timeout = float(lock_timeout)

@@ -53,9 +53,16 @@ put it in place):
     stack/anthive-watcher.yaml  config for the host-side deposit watcher (full S3
                                 keys, host paths, api via 127.0.0.1:<ports.tools>)
     stack/caddy/{auth,tls,servers}.caddy
-    authelia/configuration.yml  (+ users_database.yml seeded once, secrets/)
+    authelia/configuration.yml  (+ secrets/; with auth.user_admin not off, the
+                                two-factor rule for /admin/users)
+    authelia/users/users_database.yml
+                                seeded from auth.users; mounted read-write only
+                                into authelia and the accounts service (moved
+                                there from authelia/ by init/up/render)
+    accounts/audit.log          one line per account change
     secrets/                    internal_secret, mcp_token_secret, users.yaml,
-                                initial-passwords.txt, optional s3 keys
+                                initial-passwords.txt, accounts_secret (api +
+                                accounts only), optional s3 keys
                                 (containers see only the files they need)
 """
 
@@ -130,6 +137,18 @@ C_CONFIG = '/etc/anthive/anthive.yaml'
 C_CADDY_SNIPPETS = '/etc/anthive-caddy'
 C_CADDY_CONFIG = '/srv/caddy-config/config'
 PORT_TLS_INTERNAL = 8443
+# The admin page for local Authelia accounts (doc/DESIGN_user_admin.md), auth.user_admin. The accounts
+# service is the only app container that mounts the users folder; the api reaches it with its own secret
+# on the internal `accounts` network.
+USER_ADMIN_MODES = ('two_factor', 'one_factor', 'off')
+ACCOUNTS_PORT = 8095
+ACCOUNTS_SECRET_FILE = 'accounts_secret'
+C_AUTHELIA_USERS = f"{C_STATE}/authelia/users"
+C_ACCOUNTS = f"{C_STATE}/accounts"
+# Authelia's own view of the users file (state_dir/authelia is its /config).
+AUTHELIA_USERS_IN_AUTHELIA = '/config/users/users_database.yml'
+# The paths the two-factor rule covers: the page (web) and its routes on the api (/api is stripped by Caddy).
+USER_ADMIN_RESOURCES = ('^/admin/users([/?].*)?$', '^/api/admin/users([/?].*)?$')
 PORT_PLAIN = 8500
 
 
@@ -155,8 +174,9 @@ class Problem(str):
         return obj
 
 
-# Scopes that do not stop `up` / `init` (they only matter to `check` and `ingest`).
-NON_BLOCKING_FOR_UP = frozenset({'ingest_image'})
+# Scopes that do not stop `up` / `init` (they only matter to `check` and `ingest`). ``users_file_move``:
+# the Authelia users file is still in its old place, which `up` and `init` fix themselves.
+NON_BLOCKING_FOR_UP = frozenset({'ingest_image', 'users_file_move'})
 
 
 def problem_scope(problem: str) -> str:
@@ -326,6 +346,15 @@ def validate_site(site: dict, path: Path) -> dict:
                         f"an actor label in the logs); choose another login")
     if not isinstance(site['auth'].get('internal_requires_auth', True), bool):
         raise SiteError("auth.internal_requires_auth must be true or false")
+    user_admin = site['auth'].get('user_admin', 'two_factor')
+    if user_admin is False:        # YAML 1.1 reads a bare `off` as false
+        user_admin = 'off'
+    if user_admin is None:
+        user_admin = 'two_factor'
+    if user_admin not in USER_ADMIN_MODES:
+        raise SiteError(f"auth.user_admin must be one of {', '.join(USER_ADMIN_MODES)} "
+                        f"(it only matters with auth.mode authelia)")
+    site['auth']['user_admin'] = user_admin
     facets_visible = site['site'].get('facets_visible')
     if facets_visible is not None and (
             not isinstance(facets_visible, list)
@@ -552,6 +581,9 @@ def ensure_secrets(site: dict) -> list[str]:
         # the site secret that signs deposit records (design section 24): made here on the host, bound
         # read-only into the api, so it survives restarts and is the file the watcher host gets a copy of
         generated[state / 'secrets' / DEPOSIT_SITE_SECRET_FILE] = secrets.token_hex(32)
+    if user_admin_enabled(site):
+        # the api calls the accounts service with it; bound read-only into those two containers only
+        generated[state / 'secrets' / ACCOUNTS_SECRET_FILE] = secrets.token_hex(32)
     for path, value in generated.items():
         if _write_secret(path, value):
             created.append(str(path.relative_to(state)))
@@ -686,6 +718,18 @@ def caveats_mode(site: dict) -> str:
 def mcp_enabled(site: dict) -> bool:
     """Whether the mcp service runs and Caddy routes /mcp: services.mcp and ui.mcp."""
     return bool((site.get('services') or {}).get('mcp')) and ui_settings(site)['mcp']
+
+
+def user_admin_mode(site: dict) -> str:
+    """auth.user_admin as validated: two_factor (default), one_factor or off."""
+    return site['auth'].get('user_admin') or 'two_factor'
+
+
+def user_admin_enabled(site: dict) -> bool:
+    """The admin page for local accounts: auth.mode authelia and auth.user_admin not off. Every other
+    mode renders nothing for it (no service, no secret, no config key)."""
+    auth = site.get('auth') or {}
+    return auth.get('mode') == 'authelia' and (auth.get('user_admin') or 'two_factor') != 'off'
 
 
 def _can_presign(site: dict) -> bool:
@@ -910,6 +954,16 @@ def render_anthive_yaml(site: dict, role: str = 'api') -> dict:
     cfg['journal'] = {key: journal_block[key] for key in JOURNAL_SITE_KEYS if journal_block.get(key) is not None}
     if site['_starcatstore']:
         cfg['starcat_store'] = str(site['_starcatstore'])
+    if site['auth']['mode'] == 'authelia':
+        cfg['auth']['user_admin'] = user_admin_mode(site)
+        # the page says whether Authelia's "reset password" link sends mail (else notification.txt)
+        cfg['auth']['reset_by_mail'] = bool(site['auth'].get('smtp'))
+    if user_admin_enabled(site) and role in ('api', 'serve'):
+        # api: forwards the page's calls; serve: web shows the page, the accounts container reads the
+        # users file path and the assignable groups from it. Other modes render neither key.
+        cfg['accounts_url'] = f"http://accounts:{ACCOUNTS_PORT}"
+        if role == 'serve':
+            cfg['authelia_users_file'] = f"{C_AUTHELIA_USERS}/users_database.yml"
     s3_block = _s3_block(site, role)
     if s3_block is not None:
         cfg['s3'] = s3_block
@@ -1133,7 +1187,7 @@ def render_authelia(site: dict) -> str:
         },
         'log': {'level': 'info', 'format': 'text'},
         'authentication_backend': {'file': {
-            'path': '/config/users_database.yml', 'watch': True,
+            'path': AUTHELIA_USERS_IN_AUTHELIA, 'watch': True,
             'password': {'algorithm': 'argon2'}}},
         'access_control': {'default_policy': 'one_factor'},
         'session': {
@@ -1148,6 +1202,15 @@ def render_authelia(site: dict) -> str:
         'storage': {'local': {'path': '/config/db.sqlite3'}},
         'notifier': notifier,
     }
+    if user_admin_enabled(site):
+        # The authenticator app shows this name next to the code (Authelia's default is authelia.com).
+        config['totp'] = {'issuer': public.hostname}
+        if user_admin_mode(site) == 'two_factor':
+            # The account page and its routes need a second factor. HTTP basic on /api is one factor only,
+            # so scripts cannot reach /api/admin/users at all. ant-serve cannot see the factor: this rule is
+            # the only guard, and `check` verifies it is rendered (user_admin_rule_findings).
+            config['access_control']['rules'] = [{
+                'domain': _hostnames(site), 'resources': list(USER_ADMIN_RESOURCES), 'policy': 'two_factor'}]
     return ("# Rendered by bin/ops/ant-stack from site.yaml. Do not edit; edit site.yaml.\n"
             + yaml.safe_dump(config, sort_keys=False))
 
@@ -1161,8 +1224,90 @@ def _authelia_users():
 
 
 def authelia_users_path(site: dict) -> Path:
-    """The site's Authelia users file on the host."""
+    """The site's Authelia users file on the host, in a folder of its own: that folder is all the accounts
+    service mounts (it never sees Authelia's secrets, database or notification.txt)."""
+    return site['_state'] / 'authelia' / 'users' / 'users_database.yml'
+
+
+def legacy_authelia_users_path(site: dict) -> Path:
+    """Where the users file lived before the admin page: <state_dir>/authelia/users_database.yml."""
     return site['_state'] / 'authelia' / 'users_database.yml'
+
+
+def users_file_move_state(site: dict) -> str:
+    """'none' (no users file yet), 'moved', 'pending' (only the old file) or 'conflict' (two real files).
+    The old path may stay as a symlink into users/ (left by the move); that counts as moved."""
+    old, new = legacy_authelia_users_path(site), authelia_users_path(site)
+    old_real = old.exists() and not old.is_symlink()
+    if old_real and new.exists():
+        return 'conflict'
+    if old_real:
+        return 'pending'
+    return 'moved' if new.exists() else 'none'
+
+
+def migrate_authelia_users_file(site: dict) -> bool:
+    """Move <state_dir>/authelia/users_database.yml into authelia/users/ once (`init` and `up`, under the
+    stack lock and the users file lock). The old path becomes a relative symlink to the new file, so an
+    Authelia container that still runs with the old configuration keeps reading the same file until `up`
+    recreates it. Returns True when it moved the file.
+
+    Raises:
+        SiteError: both places hold a real file (someone wrote the old one after the move).
+    """
+    if site['auth']['mode'] != 'authelia':
+        return False
+    state = users_file_move_state(site)
+    if state == 'conflict':
+        raise SiteError(f"two Authelia users files: {legacy_authelia_users_path(site)} and "
+                        f"{authelia_users_path(site)}. Authelia reads the second one. Merge any account that "
+                        f"is only in the first into the second (ant-adduser -f, ant-edituser -f), then delete "
+                        f"the first and run the command again")
+    if state != 'pending':
+        return False
+    import fcntl  # noqa: PLC0415
+    old, new = legacy_authelia_users_path(site), authelia_users_path(site)
+    new.parent.mkdir(mode=0o700, exist_ok=True)
+    with _stack_lock(site), open(old.parent / f"{old.name}.lock", 'a+') as old_lock, \
+            open(new.parent / f"{new.name}.lock", 'a+') as new_lock:
+        # the locks the account tools of the old and the new layout take (lib/authelia_users.UsersFile)
+        fcntl.flock(old_lock, fcntl.LOCK_EX)
+        fcntl.flock(new_lock, fcntl.LOCK_EX)
+        if users_file_move_state(site) != 'pending':
+            return False
+        os.replace(old, new)
+        link = old.parent / f".{old.name}.{os.getpid()}.link"
+        link.symlink_to(Path('users') / new.name)
+        os.replace(link, old)
+    (old.parent / f"{old.name}.lock").unlink(missing_ok=True)
+    _say(f"moved the Authelia users file to {new} (the old path is a link to it until Authelia restarts)")
+    return True
+
+
+def user_admin_rule_findings(site: dict, configuration: str | None) -> list[str]:
+    """What is wrong with a rendered Authelia configuration.yml for the account page's second factor
+    (none when the page is off or one_factor). ``configuration`` None: the file is missing."""
+    if not user_admin_enabled(site) or user_admin_mode(site) != 'two_factor':
+        return []
+    if configuration is None:
+        return ["authelia/configuration.yml is missing (run `ant-stack render`)"]
+    try:
+        doc = yaml.safe_load(configuration) or {}
+    except yaml.YAMLError as error:
+        return [f"authelia/configuration.yml does not parse: {error}"]
+    rules = ((doc.get('access_control') or {}).get('rules')) or []
+    needed = set(USER_ADMIN_RESOURCES)
+    hosts = set(_hostnames(site))
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.get('policy') != 'two_factor':
+            continue
+        domains = rule.get('domain')
+        domains = {domains} if isinstance(domains, str) else set(domains or [])
+        if needed <= set(rule.get('resources') or []) and hosts <= domains:
+            return []
+    return ["authelia/configuration.yml has no two_factor rule for /admin/users and /api/admin/users "
+            "(auth.user_admin is two_factor): the account page would need only a password. Run "
+            "`ant-stack render`, or set auth.user_admin: one_factor if that is what you want"]
 
 
 def accounts_audit_log(site: dict) -> Path:
@@ -1171,8 +1316,12 @@ def accounts_audit_log(site: dict) -> Path:
 
 
 def _authelia_users_file(site: dict):
+    """The users file to change: the old place while the move is pending (`passwd` before the first `up`
+    of this release must change the file the running Authelia reads)."""
     au = _authelia_users()
-    return au.UsersFile(authelia_users_path(site), audit_log=accounts_audit_log(site))
+    path = legacy_authelia_users_path(site) if users_file_move_state(site) == 'pending' \
+        else authelia_users_path(site)
+    return au.UsersFile(path, audit_log=accounts_audit_log(site))
 
 
 def seed_authelia_users(site: dict) -> None:
@@ -1293,6 +1442,8 @@ def render_compose_site(site: dict, read_from=None) -> dict:
     state_mount = _bind(state, C_STATE)
     api_secrets = ('internal_secret', 'mcp_token_secret') + ((DEPOSIT_SITE_SECRET_FILE,)
                                                              if _central_block(site) is not None else ())
+    if user_admin_enabled(site):
+        api_secrets += (ACCOUNTS_SECRET_FILE,)   # the api calls the accounts service with it
     api_state, api_tmpfs = _state_mounts(site, api_secrets, whole_state=True)
     mcp_state, mcp_tmpfs = _state_mounts(site, ('internal_secret',), whole_state=False)
     scratch = (_bind(site['_scratch'], C_SCRATCH) if site['_scratch']
@@ -1326,9 +1477,26 @@ def render_compose_site(site: dict, read_from=None) -> dict:
         # Only with an SMTP login: the variable alone makes Authelia see an smtp notifier, which next to the
         # filesystem one is a config error (GitLab #37: it was never set, so mail failed to authenticate).
         services['authelia']['environment'] = {'AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE': SMTP_PASSWORD_FILE_IN_AUTHELIA}
-    for name in CONFIG_HASHED_SERVICES:
+    networks: dict[str, Any] = {}
+    if user_admin_enabled(site):
+        # The accounts service: the only app container with the users folder (read-write) and the accounts
+        # secret next to the api. It sits on an internal network shared with the api only (no route out,
+        # and web, mcp and caddy cannot reach it).
+        accounts_secret, accounts_tmpfs = _state_mounts(site, (ACCOUNTS_SECRET_FILE,), whole_state=False)
+        services['accounts'] = {
+            'volumes': [config_mount('serve')] + accounts_secret + [
+                _bind(authelia_users_path(site).parent, C_AUTHELIA_USERS),
+                _bind(accounts_audit_log(site).parent, C_ACCOUNTS)],
+            'tmpfs': accounts_tmpfs,
+            'networks': ['accounts'],
+        }
+        services['api']['networks'] = ['default', 'accounts']
+        networks['accounts'] = {'internal': True}
+    for name in CONFIG_HASHED_SERVICES + (('accounts',) if 'accounts' in services else ()):
         services[name]['environment'] = {'ANTHIVE_CONFIG_SHA': config_digest(services[name]['volumes'], read_from)}
     doc: dict[str, Any] = {'services': services}
+    if networks:
+        doc['networks'] = networks
     if not site['_scratch']:
         doc['volumes'] = {'scratch': {}}
     return doc
@@ -1431,6 +1599,9 @@ def promote(site: dict, only: list[str] | None = None) -> list[str]:
     with _stack_lock(site):
         staging = staging_dir(site)
         changed = [rel for rel in staged_changes(site) if only is None or rel in only]
+        if only is None:
+            # the staged Authelia config reads the users file from users/: move it there first
+            migrate_authelia_users_file(site)
         for rel in _rendered_files(site):
             if only is not None and rel not in only:
                 continue
@@ -1517,6 +1688,10 @@ def _render_locked(site: dict, quiet: bool, apply: bool) -> Path:
     if site['auth']['mode'] == 'authelia':
         (staging / 'authelia').mkdir(exist_ok=True)
         _atomic_write(staging / 'authelia' / 'configuration.yml', render_authelia(site).encode())
+        # bind-mount sources must exist before compose starts (else docker creates them as root)
+        authelia_users_path(site).parent.mkdir(mode=0o700, exist_ok=True)
+        if user_admin_enabled(site):
+            accounts_audit_log(site).parent.mkdir(mode=0o700, exist_ok=True)
 
     def read_from(source: Path) -> Path:
         try:
@@ -1534,6 +1709,9 @@ def _render_locked(site: dict, quiet: bool, apply: bool) -> Path:
         profiles.append('mcp')
     if site['auth']['mode'] == 'authelia':
         profiles.append('authelia')
+    if user_admin_enabled(site):
+        # its own profile, not `authelia`: with auth.user_admin off the service never starts
+        profiles.append('accounts')
     env = {
         'COMPOSE_PROJECT_NAME': site['site']['name'],
         'COMPOSE_PROFILES': ','.join(profiles),
@@ -1577,7 +1755,7 @@ def _validate_rendered_config(path: Path) -> None:
             "    cfg = config.load_config(); config.get_auth_settings(cfg)\n"
             "    config.get_coordinate_mode(cfg); config.get_catalog_scan_mode(cfg)\n"
             "    config.get_facets_visible(cfg); config.get_log_stderr_level(cfg); config.get_ui_settings(cfg)\n"
-            "    config.get_web_home_collection(cfg)\n"
+            "    config.get_web_home_collection(cfg); config.get_user_admin_settings(cfg)\n"
             "except Exception as error:\n"
             "    print(error if isinstance(error, config.ConfigError) else f'{type(error).__name__}: {error}',"
             " file=sys.stderr); sys.exit(3)\n")
@@ -2242,6 +2420,7 @@ def check(site: dict, running: bool = False) -> list[str]:
                                     f"SMTP password in that file, chmod 600)")
                 elif not _readable_by(smtp_file, uid, gid):
                     problems.append(f"{smtp_file} is not readable by uid {uid} (Authelia runs as that uid)")
+            problems += _check_user_admin(site)
     problems += _check_s3(site)
     problems += _check_datasets(site)
     problems += _check_artefacts(site)
@@ -2316,6 +2495,52 @@ def check(site: dict, running: bool = False) -> list[str]:
     _check_home_collection(site)
     if site['auth']['mode'] == 'trusted-proxy' and site['ports']['bind'] not in ('127.0.0.1', '::1'):
         problems.append("auth.mode trusted-proxy trusts identity headers: ports.bind must be 127.0.0.1")
+    return problems
+
+
+def _check_user_admin(site: dict) -> list[str]:
+    """auth.mode authelia: where the users file is, and the account page (auth.user_admin)."""
+    problems: list[str] = []
+    state = site['_state']
+    move = users_file_move_state(site)
+    if move == 'pending':
+        problems.append(Problem(
+            f"the Authelia users file is still at {legacy_authelia_users_path(site)}; this release keeps it in "
+            f"{authelia_users_path(site).parent}/. `ant-stack up` (or `init`) moves it and restarts Authelia",
+            id='users_file_move', scope='users_file_move'))
+    elif move == 'conflict':
+        problems.append(Problem(
+            f"two Authelia users files: {legacy_authelia_users_path(site)} and {authelia_users_path(site)}. "
+            f"Authelia reads the second one; merge what is only in the first into it, then delete the first",
+            id='users_file_conflict'))
+    if not user_admin_enabled(site):
+        _say("auth.user_admin is off: no account page; manage accounts with ant-adduser / ant-edituser")
+        return problems
+    uid, gid = site['_uid'], site['_gid']
+    secret = state / 'secrets' / ACCOUNTS_SECRET_FILE
+    if not secret.is_file():
+        problems.append(f"missing secrets/{ACCOUNTS_SECRET_FILE} (run `ant-stack init`)")
+    elif not _readable_by(secret, uid, gid):
+        problems.append(f"{secret} is not readable by uid {uid} (the api and accounts containers run as that uid)")
+    configuration = state / 'authelia' / 'configuration.yml'
+    staged = staging_dir(site) / 'authelia' / 'configuration.yml'
+    # what `up` will put in place when there is a staged render, else what runs
+    source = staged if staged.is_file() else configuration
+    try:
+        text = source.read_text() if source.is_file() else None
+    except OSError:
+        text = None
+    problems += user_admin_rule_findings(site, text)
+    if user_admin_mode(site) == 'two_factor':
+        if site['auth'].get('smtp'):
+            _say("account page: admins register a second factor (authenticator app or security key) on first "
+                 "visit; Authelia mails them the identity check code")
+        else:
+            _say(f"account page: admins register a second factor on first visit, and without auth.smtp Authelia "
+                 f"writes the identity check code to {state / 'authelia' / 'notification.txt'}: read it there and "
+                 f"pass it on (doc/DEPLOY_CONTAINERS.md, Users and groups)")
+    else:
+        _warn("auth.user_admin is one_factor: the account page needs only a password (two_factor is the default)")
     return problems
 
 
@@ -2472,12 +2697,22 @@ def _admins_summary(site: dict) -> str:
     return f"admins: {', '.join(site['auth'].get('admins') or []) or '-'}"
 
 
+def _user_admin_summary(site: dict) -> str:
+    if site['auth']['mode'] != 'authelia':
+        return f"- (no local accounts with auth.mode {site['auth']['mode']})"
+    if not user_admin_enabled(site):
+        return "off (auth.user_admin: off)"
+    factor = 'second factor required' if user_admin_mode(site) == 'two_factor' else 'password only'
+    return f"/admin/users for admins, {factor}"
+
+
 def print_plan(site: dict) -> None:
     listen, _ports, _ = _listen_and_ports(site)
     print(f"""
   site           {site['site']['name']}  ({site['_path']})
   public_url     {site['site']['public_url']}
   auth           {site['auth']['mode']}   {_admins_summary(site)}
+  account page   {_user_admin_summary(site)}
   tls            {site['tls']['mode']}
   caddy          (in container): {listen}
   trusted proxy  {' '.join(site['_trusted_proxies']) or '-'}
@@ -2496,7 +2731,7 @@ def print_plan(site: dict) -> None:
   images         {image_ref(site, 'app')}
                  {image_ref(site, 'ingest')}
   ui off         {', '.join(k for k, on in ui_settings(site).items() if not on) or '-'}
-  services       api web caddy{' mcp' if mcp_enabled(site) else ''}{' authelia' if site['auth']['mode'] == 'authelia' else ''}
+  services       api web caddy{' mcp' if mcp_enabled(site) else ''}{' authelia' if site['auth']['mode'] == 'authelia' else ''}{' accounts' if user_admin_enabled(site) else ''}
 """)
 
 
@@ -2597,7 +2832,8 @@ def cmd_up(args: argparse.Namespace) -> int:
     # 3. Services whose profile is now off (auth mode or mcp switched) are
     #    not orphans to compose; stop and remove them explicitly.
     active = {'authelia': site['auth']['mode'] == 'authelia',
-              'mcp': mcp_enabled(site)}
+              'mcp': mcp_enabled(site),
+              'accounts': user_admin_enabled(site)}
     for service, is_active in active.items():
         if not is_active:
             run_compose(site, '--profile', service, 'rm', '--stop', '--force', service, check=False)
