@@ -6,6 +6,7 @@ The two **runtime daemons** that expose anthive's data over network protocols.
 | --- | --- |
 | `ant-serve` | FastAPI REST API (port 8080) — `/databases`, `/cells`, `/plot`, `/analytics`, `/admin`. Mounted under `root_path="/api"` so Caddy can proxy `:8501/api/...` to it. |
 | `ant-mcp` | MCP server (port 8090) — exposes search / plot / analytics as MCP tools for LLM clients via the streamable-http transport. |
+| `ant-accounts` | the accounts service (port 8095) behind the admin page for local Authelia accounts (`doc/DESIGN_user_admin.md`): the only app process that writes the users file (`authelia_users_file`), through `lib/authelia_users.UsersFile`. Every call but `GET /health` needs `X-Anthive-Accounts: <accounts_secret>` (compared with `hmac.compare_digest`; 401) and the admin in `X-Anthive-Actor` (403 without one or with an actor label). `GET /users` (no hashes), `GET /groups`, `POST /users` (201, generated password once, `no-store`), `PATCH /users/{login}` (groups, disabled, displayname, email; `extra=forbid`), `POST /users/{login}/password`; guards and errors from `AccountError`; 30 changes a minute and 10 passwords an hour per actor (`RateLimiter`); every write is read back after `--verify-delay` (2 s) and answers `verified`. Audit in `<state_dir>/accounts/audit.log`. No `from __future__ import annotations` (FastAPI must resolve the local models). Container role `accounts` in `docker/entrypoint.sh`; compose profile `accounts`. Tests: `tests/test_accounts_service.py` |
 
 Both are long-running uvicorn/FastMCP processes, started under `ant-supervisor`.
 Both depend on `lib/anthive_db.py` (DuckDB query layer), `lib/plotting.py`
@@ -264,6 +265,17 @@ and `lib/config.py` (anthive.yaml loader).
   `collections_create_groups` where `artefacts_enabled`, so analysts see `my_deposits` / `deposit_status`. No upload
   over MCP. Tests: `tests/test_mcp_artefacts.py`. `GET /collections` (visibility: a dataset collection with a visible
   dataset, an analysis collection by its index.md access) is tested in `tests/test_artefacts_api.py`.
+- **User admin routes** (`doc/DESIGN_user_admin.md`): `GET /admin/users`, `GET /admin/users/groups`,
+  `POST /admin/users`, `PATCH /admin/users/{login}`, `POST /admin/users/{login}/password` (`USER_ADMIN_ROUTES`) are
+  added by `_register_user_admin_routes()` in `main()` only when `config.get_user_admin_settings` is enabled
+  (`accounts_url` set and `auth.mode` authelia or undeclared, `auth.user_admin` not off); elsewhere they do not
+  exist (plain 404, not in `app.routes`). `include_in_schema=False`, tag `admin-users`; admin web UI only, never
+  vark, pyvark or the MCP. Each handler calls `_user_admin_actor` (`_require_admin` plus a `Remote-User`; never
+  `_require_admin_or_local`), forwards to the accounts service with the accounts secret and the actor
+  (`_accounts_call`; unreachable or a refused secret = 503 `accounts_unavailable`), answers `no-store`, and never
+  logs a body. `_mcp_side_effects`: disabling revokes the user's MCP links, a group change is copied onto them.
+  The second factor is an Authelia access_control rule rendered by ant-stack; ant-serve cannot see it. Tests: the
+  user-admin section of `tests/test_api_access.py`, `tests/test_cross_site_guard.py`.
 - **Cross-site guard** (review round 3): `_CrossSiteGuard` (pure ASGI, outermost) refuses POST/PUT/PATCH/DELETE
   with a cross-site `Sec-Fetch-Site` or a foreign `Origin` (403 `cross_site`) and bodies that are not JSON or
   multipart (415). Clients without `Origin` pass. Tests: `tests/test_cross_site_guard.py`. Never add a route that
