@@ -443,8 +443,15 @@ A uv script with a small Starlette or FastAPI app on port 8095.
 `GET /admin/users`, `GET /admin/users/groups`, `POST /admin/users`,
 `PATCH /admin/users/{login}`, `POST /admin/users/{login}/password`.
 
-Each calls `_require_admin` and then requires `Remote-User` (an
-internal-secret caller with no user is refused). It forwards to `accounts_url`
+Each refuses a request with `X-Anthive-Internal` (403), then requires
+Caddy's voucher, a matching `X-Anthive-Proxy` compared in constant time
+(`dataset_access.identity_is_vouched`), on every site, whatever
+`local_tools_trusted` says. Without it the answer is 403 `not_vouched`;
+when the api has no proxy secret at all it is 503 `accounts_unavailable`,
+a fault of the site. The secret is read with `config.read_proxy_secret`,
+which never creates one: a secret made inside the api container would
+live in its tmpfs and never match Caddy's. Then each calls
+`_require_admin` and requires `Remote-User`. It forwards to `accounts_url`
 with the dedicated secret and the actor, and maps the service's errors to the
 same status codes. All carry `include_in_schema=False` and the tag
 `admin-users`, which `tests/test_api_access.py` and the vark/pyvark parity
@@ -483,7 +490,10 @@ check list as excluded, like the metadata editor routes.
   - anonymous gets 401 or 403; a signed-in non-admin gets 403
   - a forged `X-Remote-Groups: admins` gets 403
   - the internal secret without a user gets 403; loopback tools get 403
-  - an admin passes
+  - with `local_tools_trusted` true, admin headers without Caddy's voucher,
+    with a wrong one, or with the voucher plus `X-Anthive-Internal` get 403;
+    no proxy secret on the api gives 503
+  - an admin with the voucher passes
   - the source test asserts the routes use `_require_admin`, not
     `_require_admin_or_local`
 - `test_user_admin_absent_in_mode_none` and the same for `basic` and
@@ -519,6 +529,14 @@ warnings.
   `up`, which `up` already does for authelia. `check` reports a file in the
   old place as a PROBLEM with the fix.
 - Creates `secrets/accounts_secret` in `ensure_secrets`.
+- Creates `secrets/proxy_secret` (0600) in `ensure_secrets` where the page
+  is on, binds it read-only into the api and hands it to Caddy as
+  `ANTHIVE_PROXY_SECRET` through `stack/.env`, which is then written 0600.
+  Caddy runs with every capability dropped and possibly as a remapped
+  root, so it cannot read a 0600 file owned by the site user. web, mcp
+  and accounts do not get it. The ingest container mounts all of
+  `state_dir`, as it does for every other secret. `check` reports a
+  missing or unreadable proxy secret as a PROBLEM.
 - Renders the `accounts` service in compose with profile `authelia`. It
   mounts `<state_dir>/authelia/users/` read-write, `<state_dir>/accounts/`
   read-write, the `serve` config read-only and its secret read-only. It joins
@@ -625,3 +643,9 @@ names in the CLI tools) and can be released before the rest.
 4. ~~Moving the users file to `<state_dir>/authelia/users/`?~~ Decided
    2026-12-17: yes, a one-time migration in `ant-stack up`; the CLIs and the
    docs follow the new path.
+5. ~~Trust identity headers on the users routes where `local_tools_trusted`
+   is true?~~ Decided 2026-12-17 after the review: no. `/admin/users`
+   requires Caddy's voucher on every site where the page is on, so a
+   process on the compose network cannot pose as an admin by sending
+   `Remote-User` and `Remote-Groups` itself. Other routes are unchanged;
+   the wider switch (GitLab #97) is separate.

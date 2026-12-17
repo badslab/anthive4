@@ -404,7 +404,8 @@ def test_proxy_secret_reaches_only_caddy_and_the_api(tmp_path, ant_stack):
     assert f'ANTHIVE_PROXY_SECRET="{value}"' in env_file.read_text()
     assert oct(env_file.stat().st_mode & 0o777) == '0o600'             # docker compose reads it on the host
     assert env_file in ant_stack.secret_files(site)
-    # no rendered config carries the value (the api reads the bound file; web, mcp, ingest never see it)
+    # no rendered config carries the value (the api reads the bound file). The ingest container mounts all of
+    # state_dir, as for every other secret: it is the operator's tool.
     for name in ant_stack._config_roles(site).values():
         text = (stack / name).read_text()
         assert value not in text and 'proxy_secret:' not in text, name

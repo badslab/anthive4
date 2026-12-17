@@ -272,7 +272,11 @@ and `lib/config.py` (anthive.yaml loader).
   exist (plain 404, not in `app.routes`). `include_in_schema=False`, tag `admin-users`; admin web UI only, never
   vark, pyvark or the MCP. Each handler calls `_user_admin_actor` (`_require_admin` plus a `Remote-User`; never
   `_require_admin_or_local`; any request carrying `X-Anthive-Internal` is a 403, since Caddy strips it from
-  browser requests and only ant-mcp or a tool sends it), forwards to the accounts service with the accounts secret and the actor
+  browser requests and only ant-mcp or a tool sends it; then Caddy's voucher, a matching `X-Anthive-Proxy`
+  (`dataset_access.identity_is_vouched`, constant time), on every site whatever `local_tools_trusted` says: missing
+  or wrong = 403 `not_vouched`, no proxy secret on the api = 503 `accounts_unavailable`; the secret comes from
+  `config.read_proxy_secret`, which never creates one, cached once found in `_USER_ADMIN_PROXY_SECRET`;
+  refusals go through `_UserAdminRefused` so the body carries `error`), forwards to the accounts service with the accounts secret and the actor
   (`_accounts_call`; unreachable or a refused secret = 503 `accounts_unavailable`), answers `no-store`, and never
   logs a body. `_mcp_side_effects`: disabling revokes the user's MCP links, a group change is copied onto them.
   The second factor is an Authelia access_control rule rendered by ant-stack; ant-serve cannot see it. Tests: the

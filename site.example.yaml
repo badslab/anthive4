@@ -102,6 +102,8 @@ auth:
   #               key) for that page; they register one on first visit
   #   one_factor  a password is enough
   #   off         no page and no accounts service; use ant-adduser / ant-edituser
+  # With the page on, `ant-stack init` and `up` make <state_dir>/secrets/
+  # accounts_secret and proxy_secret (nothing to set here).
   # Ignored with the other auth modes.
   user_admin: two_factor
   # Authelia only: SMTP for password resets. null = write notifications to
