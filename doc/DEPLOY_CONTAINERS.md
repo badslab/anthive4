@@ -563,8 +563,11 @@ in `<state_dir>/accounts/audit.log` (no passwords).
 
 - **Disabling** stops password checks at once (also HTTP basic on `/api`),
   revokes the user's MCP links at once, and ends an open browser session at
-  Authelia's next profile refresh (about five minutes). Enabling does not
-  bring the MCP links back; the user makes new ones.
+  Authelia's next profile refresh (about five minutes). An admin who is
+  disabled or loses `admins` cannot use the Users page from that moment:
+  the accounts service checks every call against the users file, not
+  against the groups of the session. Enabling does not bring the MCP links
+  back; the user makes new ones.
 - **A password from an admin stays valid until the user changes it**:
   Authelia cannot force a change at the next sign-in. The e-mail text asks
   the user to change it at once in their account settings

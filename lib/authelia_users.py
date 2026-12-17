@@ -249,6 +249,20 @@ def enabled_admins(users: Mapping[str, Any]) -> List[str]:
                   and 'admins' in {group.lower() for group in _groups_of(entry)})
 
 
+def require_enabled_admin(users: Mapping[str, Any], actor: str) -> None:
+    """AccountError 403 ``not_admin`` unless ``actor`` is an enabled member of ``admins`` in ``users``.
+
+    ``users`` is the parsed ``users:`` mapping (or logins mapped to ``public_record``). The accounts service
+    calls this on the file it is about to change, under the lock: Authelia sends the groups it cached at
+    login, so an admin who was disabled or removed from admins keeps them until its refresh interval.
+    The login must match exactly (Authelia's file backend is case sensitive by default).
+    """
+    entry = users.get(actor) if isinstance(actor, str) else None
+    if (not isinstance(entry, Mapping) or _is_disabled(entry)
+            or 'admins' not in {group.lower() for group in _groups_of(entry)}):
+        raise AccountError(403, 'not_admin', "only an enabled member of admins may manage accounts")
+
+
 def _login_for_email(users: Mapping[str, Any], email: str) -> Optional[str]:
     wanted = email.strip().lower()
     for login, entry in users.items():

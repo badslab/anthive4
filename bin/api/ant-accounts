@@ -31,6 +31,12 @@ Routes (JSON in and out, errors as ``{"error": word, "detail": text}``):
   POST  /users/{login}/password    a new generated password, returned once
   GET   /health                    no secret; for the compose health check
 
+The actor must be an enabled member of ``admins`` in the users file itself:
+each write checks it on the fresh parse under the lock, and the listing on its
+read (403 ``not_admin``). Authelia sends the groups it cached at login, so an
+admin who was disabled or removed from admins would otherwise keep the page
+until Authelia's refresh interval.
+
 The rules live in lib/authelia_users.py: the last enabled admin stays, an
 admin neither removes admins from their own login nor disables it, only known
 groups are added, reserved logins and taken e-mail addresses are refused. Every
@@ -160,6 +166,7 @@ def create_app(users_file: au.UsersFile, secret: str, known_groups: List[str], v
     @app.get('/users')
     def list_users(request: Request):
         records = users_file.read()
+        au.require_enabled_admin({record['login']: record for record in records}, request.state.actor)
         log.info("list actor=%s users=%d", request.state.actor, len(records))
         return {'users': records, 'groups': known_groups, 'enabled_admins': sum(
             1 for record in records if not record['disabled']
@@ -177,8 +184,11 @@ def create_app(users_file: au.UsersFile, secret: str, known_groups: List[str], v
         passwords.check(actor)
         password = au.generate_password()
         digest = au.hash_password(password)
-        users_file.change(lambda users: au.add_user(users, login, email, body.displayname, body.groups, digest,
-                                                    known=known_groups), actor, 'web')
+        def apply_add(users):
+            au.require_enabled_admin(users, actor)
+            return au.add_user(users, login, email, body.displayname, body.groups, digest, known=known_groups)
+
+        users_file.change(apply_add, actor, 'web')
         record = users_file.get(login)
         log.info("add actor=%s target=%s", actor, login)
         ok = verified(lambda: users_file.has_hash(login, digest))
@@ -194,6 +204,7 @@ def create_app(users_file: au.UsersFile, secret: str, known_groups: List[str], v
         changes.check(actor)
 
         def apply(users):
+            au.require_enabled_admin(users, actor)
             merged: Dict[str, Any] = {}
             actions: List[str] = []
             steps = []
@@ -226,7 +237,11 @@ def create_app(users_file: au.UsersFile, secret: str, known_groups: List[str], v
         passwords.check(actor)
         password = au.generate_password()
         digest = au.hash_password(password)
-        users_file.change(lambda users: au.set_password_hash(users, login, digest), actor, 'web')
+        def apply_password(users):
+            au.require_enabled_admin(users, actor)
+            return au.set_password_hash(users, login, digest)
+
+        users_file.change(apply_password, actor, 'web')
         log.info("password actor=%s target=%s", actor, login)
         ok = verified(lambda: users_file.has_hash(login, digest))
         return JSONResponse({'user': users_file.get(login), 'password': password, 'verified': ok},

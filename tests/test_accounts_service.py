@@ -147,8 +147,8 @@ def test_patch_guards(setup):
     assert me.status_code == 409 and me.json()['error'] == 'self_lockout'
     me = setup.patch('/users/boss', headers=_h(), json={'disabled': True})
     assert me.status_code == 409 and me.json()['error'] == 'self_lockout'
-    last = setup.patch('/users/boss', headers=_h('jd'), json={'disabled': True})
-    assert last.status_code == 409 and last.json()['error'] == 'last_admin'
+    other = setup.patch('/users/boss', headers=_h('jd'), json={'disabled': True})     # jd is no admin
+    assert other.status_code == 403 and other.json()['error'] == 'not_admin'
     assert setup.patch('/users/jd', headers=_h(), json={}).json()['error'] == 'nothing_to_change'
     assert setup.patch('/users/nobody', headers=_h(), json={'disabled': True}).status_code == 404
     assert setup.patch('/users/jd', headers=_h(), json={'groups': ['users', 'wizards']}).status_code == 422
@@ -183,6 +183,7 @@ def test_password_reset(setup, caplog):
 
 
 def test_rate_limits(setup):
+    setup.users_file.path.write_text(USERS.replace('groups: [users]', 'groups: [admins, users]'))   # jd admin too
     for number in range(30):
         assert setup.patch('/users/jd', headers=_h(), json={'displayname': f"Jane {number}"}).status_code == 200
     limited = setup.patch('/users/jd', headers=_h(), json={'displayname': 'Jane'})
@@ -194,6 +195,54 @@ def test_rate_limits(setup):
     assert setup.post('/users/jd/password', headers=_h()).status_code == 429
     setup.clock[0] += 3601
     assert setup.post('/users/jd/password', headers=_h()).status_code == 200
+
+
+def _make(client, login, **fields):
+    path = client.users_file.path
+    text = path.read_text()
+    import yaml
+    doc = yaml.safe_load(text)
+    doc['users'][login].update(fields)
+    path.write_text(yaml.safe_dump(doc))
+
+
+@pytest.mark.parametrize('demotion', [{'disabled': True}, {'groups': ['users']}, None])
+def test_actor_must_be_an_enabled_admin_in_the_file(setup, demotion):
+    # B (deputy) was an admin when Authelia cached the session; then deputy is disabled, loses admins, or is
+    # removed from the file. Until Authelia refreshes, ant-serve still sends deputy as an admin: every call
+    # that reads or writes the file must refuse it, and nothing may be written.
+    setup.users_file.path.write_text(USERS + '''  deputy:
+    displayname: Deputy
+    password: "$2b$12$deputyhashdeputyhashdeputyhashdeputyhashdeputyhashdepu"
+    email: deputy@example.org
+    groups: [admins]
+''')
+    assert setup.get('/users', headers=_h('deputy')).status_code == 200
+    if demotion is None:
+        import yaml
+        doc = yaml.safe_load(setup.users_file.path.read_text())
+        del doc['users']['deputy']
+        setup.users_file.path.write_text(yaml.safe_dump(doc))
+    else:
+        _make(setup, 'deputy', **demotion)
+    before = setup.users_file.path.read_bytes()
+    calls = [('get', '/users', None),
+             ('post', '/users', {'email': 'b2@example.org', 'login': 'b2', 'groups': ['admins']}),
+             ('patch', '/users/jd', {'groups': ['admins', 'users']}),
+             ('patch', '/users/deputy', {'disabled': False, 'groups': ['admins']}),
+             ('post', '/users/jd/password', None)]
+    for method, path, body in calls:
+        kwargs = {'json': body} if body is not None else {}
+        response = getattr(setup, method)(path, headers=_h('deputy'), **kwargs)
+        if demotion is None and path == '/users/deputy':
+            assert response.status_code in (403, 404), (path, response.status_code)
+            continue
+        assert response.status_code == 403, (method, path, response.status_code, response.text)
+        assert response.json()['error'] == 'not_admin'
+        assert 'password' not in response.json()
+    assert setup.users_file.path.read_bytes() == before                 # nothing written
+    assert not setup.users_file.audit_log.exists()
+    assert setup.post('/users', headers=_h('boss'), json={'email': 'b2@example.org'}).status_code == 201
 
 
 def test_verified_false_when_authelia_writes_over_the_change(tmp_path, service, fast_bcrypt, monkeypatch):
