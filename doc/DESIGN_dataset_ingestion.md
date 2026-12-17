@@ -1701,4 +1701,4 @@ merges the pending columns of each dataset into a new h5ad version:
 
 `ant ingest-watch merge-pending [--now] [--db-id X]` runs the same pass by hand (it takes the watcher lock;
 exit 3 when the watcher holds it). `ant ingest-watch status` lists the datasets with pending columns and the
-last merge (`h5ad_merge` in `--json`). `ant-merge-h5ad` remains the manual, in-place tool.
+last merge (`h5ad_merge` in `--json`). `ant-merge-h5ad` is now a wrapper that makes the same call for one dataset (GitLab #17); the in-place merge is gone.

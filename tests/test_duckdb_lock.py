@@ -87,7 +87,7 @@ def test_every_writer_of_the_duckdb_lock_uses_duckdb_lock():
     from pathlib import Path
     repo = Path(__file__).resolve().parent.parent
     for rel in ('lib/anthive_db.py', 'lib/de_storage.py', 'lib/ingest_pipeline.py', 'bin/annot/ant-annotate',
-                'bin/ingest/ant-merge-h5ad', 'bin/ingest/ant-drop-indexes', 'bin/ingest/ant-convert',
+                'bin/ingest/ant-drop-indexes', 'bin/ingest/ant-convert',
                 'bin/ingest/ant-migrate-to-parquet'):
         source = (repo / rel).read_text()
         assert 'duckdb_lock' in source, rel

@@ -1,509 +1,121 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # dependencies = [
-#   "duckdb>=1.3,<1.6",
-#   "h5py>=3.0,<4",
-#   "numpy>=1.24,<2.5",
-#   "pandas>=2.0.0,<3.0",
 #   "pyyaml>=6.0",
 # ]
 # ///
 """
-ant-merge-h5ad — merge pending duckdb obs columns back into the h5ad.
+ant-merge-h5ad: merge pending duckdb obs columns into the h5ad (versioned).
 
-The "cold path" complement to AnnotationWriter. After annotators have added
-columns to the duckdb (fast path), this tool reflects those columns back
-into the h5ad source-of-truth without rewriting X.
-
-Dual sanity check before writing:
-  1. __pending_cols table in duckdb (audit trail)
-  2. Independent column diff between duckdb obs and h5ad obs
-
-If the diff doesn't match the recorded pending list → refuse (divergent state).
+A thin wrapper around the watcher's merge, ``ant ingest-watch merge-pending
+--now --db-id <id>`` (``lib/h5ad_merge.py``). That merge bumps the dataset
+version, archives the old h5ad under ``_versions/``, updates the sha256 in
+the ``.md``, pushes to S3, clears ``__pending_cols`` and takes the watcher
+lock. The old in-place merge that lived here did none of that and is gone.
 
 Usage:
-  ant-merge-h5ad DATASET.md            # merge one dataset
-  ant-merge-h5ad --all                 # walk h5adstore, merge every dirty
-  ant-merge-h5ad --dry-run DATASET.md  # report what would change
+  ant-merge-h5ad DATASET...   # each: a db_id (S25/PhM), a readable id
+                              # (Study/stem), or a path to a .md/.h5ad/.duckdb
+  ant-merge-h5ad --all        # every dataset with pending columns
+  ant-merge-h5ad --dry-run X  # print the command(s) that would run
 
-The companion .h5ad and .duckdb are inferred from the .md path.
+One ``ant-ingest-watch merge-pending`` call is made per dataset and the first
+non-zero exit code is passed through. The watcher's own refusals (missing
+config, busy lock, failed gates) are shown unchanged; there is no fallback.
 """
 from __future__ import annotations
 
 import argparse
-import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import List, Optional
 
-import duckdb
-import h5py
-import numpy as np
-import pandas as pd
-
 script_dir = Path(__file__).parent.resolve()
-lib_dir = script_dir.parent.parent / 'lib'
-sys.path.insert(0, str(lib_dir))
+sys.path.insert(0, str(script_dir.parent.parent / 'lib'))
 
-import duckdb_lock  # noqa: E402
-from durable_io import durable_replace  # noqa: E402
-from h5ad_merge import clear_pending_rows, pending_snapshot  # noqa: E402
-
-# the copy written next to the h5ad; not '.merge-work' (the watcher's merge
-# removes those leftovers at each run, it could delete a copy in progress)
-LEGACY_WORK_SUFFIX = '.ant-merge-partial'
-
-from anthive_db import (  # noqa: E402
-    _post_ant_serve,
-    pending_state_diagnosis,
-    read_pending_cols,
-    safe_ident,
-)
-
-try:
-    from config import get_config  # type: ignore
-except Exception:
-    get_config = None  # type: ignore
-
-try:
-    from metadata import parse_md_file  # type: ignore
-except Exception:
-    parse_md_file = None  # type: ignore
+WATCHER = script_dir / 'ant-ingest-watch'
 
 
-def _h5_index_dataset_name(h5_obs) -> str:
-    """Return the cell-name index dataset name within obs/."""
-    return str(h5_obs.attrs.get('_index', '_index'))
+def resolve_db_id(target: str, store_root: Path) -> Optional[str]:
+    """Resolve a db_id, readable id or dataset path to the served db_id.
+
+    Args:
+        target: ``S25/PhM``, ``Study/stem`` or a path to a ``.md``, ``.h5ad``
+            or ``.duckdb`` of the store.
+        store_root: The h5adstore root the catalog walk (the same walk and id
+            rule as ant-serve, inactive datasets included) starts from.
+
+    Returns:
+        The canonical ``{group_id}/{file_id}``, or None when nothing matches.
+    """
+    from h5adstore import iter_catalog_entries  # noqa: PLC0415
+
+    wanted_path = None
+    if Path(target).suffix in ('.md', '.h5ad', '.duckdb'):
+        wanted_path = Path(target).with_suffix('.md').resolve()
+    wanted_id = target.strip().strip('/')
+    for entry in iter_catalog_entries(store_root, include_inactive=True):
+        if wanted_path is not None:
+            if entry.md_path.resolve() == wanted_path:
+                return entry.db_id
+        elif wanted_id in (entry.db_id, entry.readable_id):
+            return entry.db_id
+    return None
 
 
-def _h5_cell_names(h5_obs) -> list:
-    name = _h5_index_dataset_name(h5_obs)
-    node = h5_obs[name]
-    if isinstance(node, h5py.Group):
-        # anndata 0.12 'nullable-string-array' index (mask + values)
-        raw = node['values'][:]
-    else:
-        raw = node[:]
-    return [v.decode() if isinstance(v, (bytes, bytearray)) else str(v)
-            for v in raw]
+def build_command(db_id: Optional[str]) -> List[str]:
+    """The watcher command for one dataset (all pending datasets when None)."""
+    command = [str(WATCHER), 'merge-pending', '--now']
+    if db_id is not None:
+        command += ['--db-id', db_id]
+    return command
 
 
-def _h5_column_order(h5_obs) -> List[str]:
-    raw = h5_obs.attrs.get('column-order', None)
-    if raw is None:
-        return []
-    out = []
-    for v in list(raw):
-        if isinstance(v, (bytes, bytearray)):
-            out.append(v.decode())
-        else:
-            out.append(str(v))
-    return out
-
-
-def _pick_int_dtype(n_cats: int) -> np.dtype:
-    """Pick the smallest signed int dtype that can hold n_cats categories
-    plus the -1 sentinel for NaN."""
-    if n_cats <= 127:
-        return np.dtype('int8')
-    if n_cats <= 32767:
-        return np.dtype('int16')
-    return np.dtype('int32')
-
-
-def _write_numerical(h5_obs, col_name: str, arr: np.ndarray) -> None:
-    ds = h5_obs.create_dataset(col_name, data=arr)
-    ds.attrs['encoding-type'] = 'array'
-    ds.attrs['encoding-version'] = '0.2.0'
-
-
-def _write_categorical(
-    h5_obs, col_name: str, categories: List[str], codes: np.ndarray,
-) -> None:
-    grp = h5_obs.create_group(col_name)
-    str_dtype = h5py.string_dtype(encoding='utf-8')
-    grp.create_dataset('categories', data=np.array(categories, dtype=object),
-                       dtype=str_dtype)
-    grp.create_dataset('codes', data=codes)
-    grp.attrs['encoding-type'] = 'categorical'
-    grp.attrs['encoding-version'] = '0.2.0'
-    grp.attrs['ordered'] = False
-
-
-def _resolve_db_id_from_md(md_path: Path) -> Optional[str]:
-    """Build the canonical db_id from sibling .md / index.md."""
-    if parse_md_file is None:
-        return None
-    index_path = md_path.parent / 'index.md'
-    if not index_path.exists():
-        return None
-    try:
-        data_meta, _ = parse_md_file(md_path)
-        index_meta, _ = parse_md_file(index_path)
-    except Exception:
-        return None
-    file_id = str(data_meta.get('id') or '').strip()
-    group_id = str(index_meta.get('group_id') or '').strip()
-    if not file_id or not group_id:
-        return None
-    return f"{group_id}/{file_id}"
-
-
-def _resolve_ant_serve_url(api_url_override: Optional[str],
-                           no_coordinate: bool) -> Optional[str]:
-    if no_coordinate:
-        return None
-    if api_url_override:
-        return api_url_override.rstrip('/')
-    if get_config is None:
-        return None
-    try:
-        cfg = get_config()
-    except Exception:
-        return None
-    from config import get_api_url  # noqa: PLC0415
-    return f"{get_api_url(cfg)}/api/"
-
-
-def _open_duckdb_rw_with_release(duckdb_path: Path,
-                                 db_id: Optional[str],
-                                 ant_serve_url: Optional[str]):
-    """Open the duckdb r/w, coordinating with ant-serve on lock conflict."""
-    try:
-        return duckdb.connect(str(duckdb_path), read_only=False), False
-    except duckdb.IOException as exc:
-        if 'Conflicting lock' not in str(exc):
-            raise
-        if not (ant_serve_url and db_id):
-            raise
-        print(f"  ⚠ DuckDB lock held — asking ant-serve to release {db_id}…")
-        result = _post_ant_serve(
-            ant_serve_url, f'/admin/release/{db_id}', on_failure='raise',
-        )
-        if not (result and result.get('ok')):
-            raise RuntimeError(
-                f"ant-serve release of {db_id!r} did not succeed: {result}"
-            )
-        return duckdb.connect(str(duckdb_path), read_only=False), True
-
-
-def merge_dataset(
-    md_path: Path,
-    dry_run: bool = False,
-    force_divergent: bool = False,
-    db_id: Optional[str] = None,
-    ant_serve_url: Optional[str] = None,
-) -> int:
-    """Merge pending obs columns from duckdb into h5ad. Returns exit code."""
-    h5ad_path = md_path.with_suffix('.h5ad')
-    duckdb_path = md_path.with_suffix('.duckdb')
-
-    if not duckdb_path.exists():
-        print(f"  · {md_path.name}: no duckdb (skipping)")
-        return 0
-    if not h5ad_path.exists():
-        print(f"  ⚠ {md_path.name}: duckdb present but h5ad missing — "
-              f"need to pull first")
-        return 1
-
-    # --- Pre-flight sanity check (reads from h5ad without modifying) ---
-    with h5py.File(h5ad_path, 'r') as f:
-        h5_obs_keys = set(f['obs'].keys())
-        h5_cell_names = _h5_cell_names(f['obs'])
-
-    diag = pending_state_diagnosis(duckdb_path, h5_obs_keys)
-    if diag['clean']:
-        print(f"  · {md_path.name}: clean, nothing to merge")
-        return 0
-
-    pending_df = diag['pending_table']
-    unrecorded = diag['unrecorded']
-    missing_from_duckdb = diag['missing_from_duckdb']
-    already_merged = diag['already_merged']
-    only_in_duckdb = set(diag['only_in_duckdb'])
-
-    if unrecorded or missing_from_duckdb:
-        print(f"  ✗ {md_path.name}: DIVERGENT state")
-        if unrecorded:
-            print(f"    duckdb has obs cols not in __pending_cols: "
-                  f"{unrecorded}")
-        if missing_from_duckdb:
-            print(f"    __pending_cols has rows for cols not in duckdb obs: "
-                  f"{missing_from_duckdb}")
-        if not force_divergent:
-            print(f"    Refusing to merge. Investigate, then use --force "
-                  f"to override.")
-            return 2
-        print(f"    --force given — merging only the recorded intersection.")
-
-    # The set we merge: every row in __pending_cols whose column the duckdb
-    # holds. A pending column that is ALREADY in the h5ad is written again
-    # with the duckdb's values: either a previous merge died before clearing
-    # __pending_cols (the values are the same), or an annotator overwrote the
-    # column (on_conflict='overwrite', a replace deposit) and the h5ad still
-    # has the old values. The duckdb is the truth for pending columns; before
-    # 2.47 these rows were dropped without writing, which lost replacements.
-    in_duckdb = only_in_duckdb | (set(already_merged) & set(diag['duck_obs_cols']))
-    mergeable = pending_df[pending_df['col_name'].isin(in_duckdb)].copy()
-    # rows for a column the h5ad has but the duckdb lost (--force only): nothing to write, the row goes
-    stale = sorted(set(already_merged) - set(diag['duck_obs_cols']))
-    rewritten = sorted(set(already_merged) & set(mergeable['col_name']))
-    if rewritten:
-        print(f"  ↺ {md_path.name}: {len(rewritten)} pending columns already in the h5ad — "
-              f"written again with the duckdb values")
-        for c in rewritten:
-            print(f"    ~ {c} (rewrite)")
-
-    if mergeable.empty and not stale:
-        print(f"  · {md_path.name}: nothing mergeable")
-        return 0
-
-    # --- Cell-name alignment ---
-    con = duckdb.connect(str(duckdb_path), read_only=True)
-    try:
-        cell_rows = con.execute(
-            "SELECT cell_id, cell_name FROM __cells"
-        ).fetchall()
-    finally:
-        con.close()
-
-    duck_names_ordered_by_id = [row[1] for row in
-                                sorted(cell_rows, key=lambda r: r[0])]
-    duck_names_set = {row[1] for row in cell_rows}
-    h5_names_set = set(h5_cell_names)
-
-    if duck_names_set != h5_names_set:
-        only_h5 = h5_names_set - duck_names_set
-        only_duck = duck_names_set - h5_names_set
-        print(f"  ✗ {md_path.name}: cell-name mismatch")
-        if only_h5:
-            print(f"    {len(only_h5):,} cells in h5ad not in duckdb "
-                  f"(sample: {sorted(only_h5)[:3]})")
-        if only_duck:
-            print(f"    {len(only_duck):,} cells in duckdb not in h5ad "
-                  f"(sample: {sorted(only_duck)[:3]})")
-        print(f"    Cannot merge. Probably need ant-convert rebuild.")
-        return 3
-
-    h5_idx_of = {name: i for i, name in enumerate(h5_cell_names)}
-
-    # --- Show the plan ---
-    print(f"  {md_path.name}: {len(mergeable)} columns to merge")
-    for _, row in mergeable.iterrows():
-        print(f"    + {row['col_name']:<45s} [{row['kind']}] "
-              f"by {row['annotator']} (run {row['run_id']})")
-
-    if dry_run:
-        print(f"  (dry-run; no changes written)")
-        return 0
-
-    # --- Fetch values from duckdb ---
-    con = duckdb.connect(str(duckdb_path), read_only=True)
-    new_arrays = {}        # numerical: col -> np.ndarray (float64)
-    new_categoricals = {}  # categorical: col -> (categories, codes)
-    try:
-        for _, row in mergeable.iterrows():
-            col = row['col_name']
-            target = row['target_table']    # obsnum | obscat
-            kind = row['kind']
-
-            df = con.execute(
-                f"SELECT c.cell_name, t.{safe_ident(col)} AS val "
-                f"FROM __cells c LEFT JOIN __{target} t "
-                f"ON c.cell_id = t.cell_id"
-            ).fetchdf()
-
-            if kind == 'num':
-                arr = np.full(len(h5_cell_names), np.nan, dtype='f8')
-                for cn, val in zip(df['cell_name'], df['val']):
-                    if pd.notna(val):
-                        arr[h5_idx_of[cn]] = float(val)
-                new_arrays[col] = arr
-            else:
-                non_null = df[df['val'].notna()]
-                cats = sorted(non_null['val'].astype(str).unique())
-                cat_map = {v: i for i, v in enumerate(cats)}
-                codes = np.full(len(h5_cell_names), -1,
-                                dtype=_pick_int_dtype(len(cats)))
-                for cn, val in zip(df['cell_name'], df['val']):
-                    if pd.notna(val):
-                        codes[h5_idx_of[cn]] = cat_map[str(val)]
-                new_categoricals[col] = (cats, codes)
-    finally:
-        con.close()
-
-    # The identity (run_id, added_at) of each pending row whose values were
-    # just read: only rows still identical are cleared at the end, so a
-    # column overwritten by ant-score / ant-annotate while the h5ad copy is
-    # written stays pending (GitLab #16).
-    snapshot = pending_snapshot(mergeable.to_dict('records'))
-
-    # --- Write a copy of the h5ad, then rename it over the served file ---
-    # Never h5py 'r+' on the served h5ad (GitLab #17, #86): a crash mid-write
-    # would corrupt the only copy, and the inode may be hard-linked into
-    # _versions/ (an archived version would change with it).
-    work = h5ad_path.with_name(f'.{h5ad_path.name}{LEGACY_WORK_SUFFIX}')
-    size = h5ad_path.stat().st_size
-    if shutil.disk_usage(h5ad_path.parent).free < size * 1.1 + 1024 ** 3:
-        print(f"  ✗ {md_path.name}: not enough free disk next to the h5ad for a "
-              f"copy of {size / 1024 ** 3:.1f} GB")
-        return 5
-    work.unlink(missing_ok=True)
-    try:
-        shutil.copyfile(h5ad_path, work)
-        with h5py.File(work, 'r+') as f:
-            obs = f['obs']
-            existing_order = _h5_column_order(obs)
-
-            for col in list(new_arrays) + list(new_categoricals):
-                if col in obs:                 # a pending column already there: replaced
-                    del obs[col]
-            for col, arr in new_arrays.items():
-                _write_numerical(obs, col, arr)
-            for col, (cats, codes) in new_categoricals.items():
-                _write_categorical(obs, col, cats, codes)
-
-            new_cols = list(new_arrays.keys()) + list(new_categoricals.keys())
-            # Preserve insertion order: existing first, then new
-            new_order = existing_order + [c for c in new_cols
-                                          if c not in existing_order]
-            obs.attrs['column-order'] = np.array(new_order, dtype=object)
-        durable_replace(work, h5ad_path)
-    finally:
-        work.unlink(missing_ok=True)
-
-    # --- Clear the __pending_cols rows we just merged, under the writer lock ---
-    # duckdb_lock: removed on release, never removed when another writer holds it
-    lock_path = duckdb_lock.lock_path_for(duckdb_path)
-    try:
-        lock_fd = duckdb_lock.acquire(lock_path, timeout=600)
-    except duckdb_lock.LockBusy:
-        print(f"  ⚠ {md_path.name}: the h5ad holds the merged columns, but the "
-              f"write lock stayed busy; __pending_cols is not cleared (the "
-              f"next merge writes the same values again)")
-        return 4
-    kept: List[str] = []
-    try:
-        if snapshot or stale:
-            con_rw, released_db = _open_duckdb_rw_with_release(
-                duckdb_path, db_id, ant_serve_url,
-            )
-            try:
-                kept = clear_pending_rows(con_rw, snapshot)
-                if stale:
-                    placeholders = ','.join(['?'] * len(stale))
-                    con_rw.execute(
-                        f"DELETE FROM __pending_cols WHERE col_name IN ({placeholders})",
-                        stale,
-                    )
-            finally:
-                con_rw.close()
-                if released_db and db_id and ant_serve_url:
-                    _post_ant_serve(
-                        ant_serve_url, f'/admin/restore/{db_id}',
-                        on_failure='warn',
-                    )
-    finally:
-        duckdb_lock.release(lock_fd, lock_path)
-
-    merged_names = [name for name in list(mergeable['col_name']) + stale if name not in kept]
-    if kept:
-        print(f"  ⚠ {md_path.name}: {', '.join(kept)} changed in the duckdb while "
-              f"the merge ran; they stay pending for the next merge")
-    print(f"  ✓ {md_path.name}: merged {len(merged_names)} columns")
-    print(f"  ⚠ {md_path.name}: the .md sha256 and the S3 catalog copy were not "
-          f"updated; prefer 'ant ingest-watch merge-pending', which versions the "
-          f"h5ad, archives the old one and pushes it")
-    return 0
-
-
-def find_dirty_datasets(h5adstore_root: Path) -> List[Path]:
-    """Walk the h5adstore and return .md paths whose duckdb has pending cols."""
-    out = []
-    for md in h5adstore_root.rglob('*.md'):
-        # Skip _-prefixed staging dirs (project convention)
-        if any(part.startswith('_') for part in md.relative_to(h5adstore_root).parts):
-            continue
-        if md.name == 'index.md':
-            continue
-        duckdb_path = md.with_suffix('.duckdb')
-        if not duckdb_path.exists():
-            continue
-        try:
-            pending = read_pending_cols(duckdb_path)
-        except Exception:
-            continue
-        if not pending.empty:
-            out.append(md)
-    return out
-
-
-def find_h5adstore_root() -> Optional[Path]:
-    try:
-        from config import get_data_folder  # noqa: PLC0415
-        candidate = get_data_folder()
-    except Exception:
-        candidate = Path(__file__).resolve().parent.parent.parent / 'data' / 'h5adstore'
-    return candidate if candidate.exists() else None
-
-
-def main() -> int:
+def main(argv: Optional[List[str]] = None) -> int:
+    """Run the versioned merge for each target; return the first non-zero exit code."""
     parser = argparse.ArgumentParser(
         prog='ant-merge-h5ad',
-        description='Merge pending duckdb obs columns into the h5ad source-of-truth.',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description='Merge pending duckdb obs columns into the h5ad via the '
+                    'watcher\'s versioned merge (ant ingest-watch merge-pending).',
     )
-    parser.add_argument('paths', nargs='*',
-                        help='.md file(s) to merge. Use --all to walk h5adstore.')
+    parser.add_argument('targets', nargs='*',
+                        help='db_id, readable id, or path to a .md/.h5ad/.duckdb')
     parser.add_argument('--all', action='store_true',
-                        help='Walk the h5adstore and merge every dirty dataset.')
+                        help='merge every dataset with pending columns')
     parser.add_argument('--dry-run', action='store_true',
-                        help='Report what would change without writing.')
-    parser.add_argument('--force', action='store_true',
-                        help='Merge even in divergent state (only the recorded '
-                             'pending intersection).')
-    parser.add_argument('--api-url', default=None,
-                        help='Override ant-serve URL (default: from anthive.yaml)')
-    parser.add_argument('--no-coordinate', action='store_true',
-                        help='Do not negotiate the DuckDB lock with ant-serve.')
-    args = parser.parse_args()
+                        help='print the command(s) that would run, run nothing')
+    args = parser.parse_args(argv)
 
-    ant_serve_url = _resolve_ant_serve_url(args.api_url, args.no_coordinate)
-
-    if args.all and args.paths:
-        print("ERROR: cannot combine --all with explicit paths", file=sys.stderr)
-        return 2
-    if not args.all and not args.paths:
-        parser.print_help()
+    if args.all == bool(args.targets):
+        print('ERROR: give dataset(s) or --all, not both and not neither', file=sys.stderr)
         return 2
 
     if args.all:
-        root = find_h5adstore_root()
-        if root is None:
-            print("ERROR: could not locate data/h5adstore/", file=sys.stderr)
-            return 3
-        targets = find_dirty_datasets(root)
-        print(f"Found {len(targets)} dirty datasets under {root}")
+        db_ids: List[Optional[str]] = [None]
     else:
-        targets = [Path(p).resolve() for p in args.paths]
-        for p in targets:
-            if not p.exists():
-                print(f"ERROR: not found: {p}", file=sys.stderr)
-                return 3
-            if p.suffix != '.md':
-                print(f"ERROR: expected .md path: {p}", file=sys.stderr)
-                return 2
+        from config import get_data_folder  # noqa: PLC0415
 
-    overall = 0
-    for md in targets:
-        db_id = _resolve_db_id_from_md(md) if ant_serve_url else None
-        rc = merge_dataset(
-            md, dry_run=args.dry_run, force_divergent=args.force,
-            db_id=db_id, ant_serve_url=ant_serve_url if db_id else None,
-        )
-        if rc != 0:
-            overall = rc
-    return overall
+        store_root = Path(get_data_folder())
+        db_ids = []
+        for target in args.targets:
+            db_id = resolve_db_id(target, store_root)
+            if db_id is None:
+                print(f'ERROR: no dataset in the catalog matches: {target}', file=sys.stderr)
+                return 3
+            db_ids.append(db_id)
+
+    print('ant-merge-h5ad now runs the versioned merge (ant ingest-watch merge-pending --now).')
+    exit_code = 0
+    for db_id in db_ids:
+        command = build_command(db_id)
+        if args.dry_run:
+            print('would run: ' + ' '.join(command))
+            continue
+        returncode = subprocess.run(command).returncode
+        if returncode != 0 and exit_code == 0:
+            exit_code = returncode
+    return exit_code
 
 
 if __name__ == '__main__':

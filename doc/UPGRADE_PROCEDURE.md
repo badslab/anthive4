@@ -255,13 +255,16 @@ they haven't been merged back to the h5ad, `ant convert` will refuse to
 rebuild (would silently lose them). Fix:
 
 ```bash
-./bin/ant merge-h5ad data/h5adstore/<group>/<file>.md
+./bin/ant ingest-watch merge-pending --now --db-id <group_id>/<file_id>
 # then retry the convert
 ```
 
-`ant merge-h5ad` reads `__pending_cols` from the DuckDB, writes those obs
-columns into the h5ad, and clears the audit trail. Runs against a
-released copy of the DuckDB — no ant-serve outage.
+The versioned merge reads `__pending_cols` from the DuckDB, writes those obs
+columns into a new h5ad version (the old one is archived under `_versions/`,
+the `.md` sha256 is updated and the files are pushed to S3), and clears the
+audit trail. It needs the watcher's config and lock, so it refuses while the
+watcher holds the lock. `ant merge-h5ad <path>.md` still works as a wrapper
+that resolves the dataset and makes the same call.
 
 ### Gotcha: `ant check` sometimes drops the `id:` line
 
@@ -336,7 +339,7 @@ shows one as untracked, you have a `.gitignore` gap somewhere.
 - `journalctl -u ant-serve` or the supervisor log for parse errors.
 
 **Symptom**: `ant convert` refuses with "pending obs columns".
-- Run `ant merge-h5ad <path>.md` first, then re-convert.
+- Run `ant ingest-watch merge-pending --now --db-id <id>` first, then re-convert.
 
 **Symptom**: obs column renamed via `api.obs_rename` doesn't show up.
 - The source column must exist in `__obscat` / `__obsnum` — an obs_rename

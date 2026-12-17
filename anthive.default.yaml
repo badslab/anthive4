@@ -664,7 +664,7 @@ mcp:
 #   primary  → normal full-control deployment (default). Pushes to S3,
 #              annotation writes allowed, priority edits allowed.
 #   slave    → read-only mirror. NEVER pushes. Annotation writes
-#              (ant-score, ant-starcat, ant-annotate, ant-merge-h5ad,
+#              (ant-score, ant-starcat, ant-annotate, ant ingest-watch merge-pending,
 #              ant-de-ingest, ant-convert, make ingest) refuse with a
 #              clear error. ant-priority set refuses. sync-pull
 #              force-overwrites any local drift — incoming always wins.

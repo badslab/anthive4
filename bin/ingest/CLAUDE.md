@@ -6,7 +6,7 @@ The conversion + maintenance tools that turn `.h5ad` files into the
 | Tool | Role |
 | --- | --- |
 | `ant-convert` | Full rebuild of a `.duckdb` from a `.h5ad`. Refuses if `__pending_cols` is non-empty (`--force-discard-pending` to override), checked again under the duckdb writer lock right before the served file is unlinked (in-place) or replaced (staged) (`_replace_served_duckdb`). Always stores the obs columns the `api:` section reads (`add_api_source_columns`, `obs_derive_forms.api_source_columns`), whatever the include lists say, and prints them. `--group-id` fills `{group_id}` when the folder has no `index.md` (the watcher passes it). Reads obs, var and obsm into memory but X and the layers from disk, one melt chunk at a time (`LayerReader`: CSR as an anndata sparse dataset, dense as h5py; CSC and pre-0.7 files are loaded whole), so peak memory is DuckDB's `duckdb_memory_limit` plus a chunk, not the matrix size. |
-| `ant-merge-h5ad` | Legacy cold-path merge of pending duckdb obs columns back into the h5ad without rewriting X. Self-heals half-completed merges. Writes a copy (`.<name>.h5ad.ant-merge-partial`) and renames it over the h5ad (never `'r+'` on the served file, whose inode may be linked into `_versions/`); clears only the `__pending_cols` rows whose `run_id` and `added_at` are unchanged since it read them. It does not version the h5ad, update the `.md` sha256 or push to S3: prefer `ant ingest-watch merge-pending`. |
+| `ant-merge-h5ad` | Thin wrapper around the watcher's versioned merge, `ant ingest-watch merge-pending --now --db-id <id>` (one call per dataset, `--all` for every pending one, `--dry-run` prints the command). Takes a db_id, a readable id or a path to a `.md`, `.h5ad` or `.duckdb` and resolves it through the catalog walk `h5adstore.iter_catalog_entries`. The exit code is the watcher's; its refusals (no config, busy lock, failed gates) show unchanged and there is no in-place fallback. The old in-place merge is gone (it never bumped the version, archived, updated the sha256, pushed or took the watcher lock). |
 | `ant-restore-obs` | Writes the obs columns an `.md` lists (`obscat_include` / `obsnum_include`) but the `.duckdb` lacks, reading the `.h5ad` **obs only** (h5py, no X). For datasets converted with empty include lists, where a full `ant-convert` would need the whole h5ad in RAM (over 100 GB for Gabitto2024 ExN). Goes through `AnnotationWriter(verbatim_names=True)` with `record_pending=False`: author column names with spaces are accepted and nothing lands in `__pending_cols` (the columns are already in the h5ad). `plan` / `apply`; afterwards run `ant-rebuild-obs-views --only <db_id>`. |
 | `ant-build-all` | Walk the whole h5adstore, rebuild stale `.duckdb` (h5ad newer than duckdb), refresh `.md` (sha256/n_obs/layer_stats). Parallel-friendly. |
 | `ant-h5ad-check` | Validate one `.h5ad` against the ingestion contract — log-norm in `.X`, raw counts in `layers['counts']`, embedding present, etc. |
@@ -46,7 +46,7 @@ These tools rely on `lib/h5ad_utils.py` (load_h5ad, dtype inspection),
 
 ## Coordination with ant-serve
 
-`ant-convert` and `ant-merge-h5ad` need **read-write** access to the
+`ant-convert` needs **read-write** access to the
 duckdb, but `ant-serve` holds it **read-only**. The `AnnotationWriter` context
 manager (in `lib/anthive_db.py`) handles the dance:
 
@@ -60,11 +60,12 @@ manager (in `lib/anthive_db.py`) handles the dance:
 
 `__pending_cols` is the audit trail for obs columns added incrementally by
 `bin/annot/ant-score`, `ant-starcat`, `ant-annotate`. `ant-convert` refuses
-to rebuild if anything is pending (you'd lose those columns); use
-`ant-merge-h5ad` first to push them back into the .h5ad.
+to rebuild if anything is pending (you'd lose those columns); run
+`ant ingest-watch merge-pending --now --db-id <id>` (or its wrapper `ant-merge-h5ad <id>`) first to push
+them back into the .h5ad as a new version.
 
 `pending_state_diagnosis()` in `lib/anthive_db.py` is the shared truth used
-by both `ant-convert`'s guard and `ant-merge-h5ad`: returns `clean`,
+by `ant-convert`'s guard and `lib/h5ad_merge.py`: returns `clean`,
 `only_in_duckdb`, `already_merged`, `unrecorded`, `missing_from_duckdb`.
 
 ## Required-h5ad-contract

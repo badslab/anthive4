@@ -14,7 +14,6 @@ REPO = Path(__file__).resolve().parent.parent
 
 #: file -> why its in-place write is safe
 IN_PLACE_ALLOWED = {
-    'bin/ingest/ant-merge-h5ad': "h5py 'r+' on its own .ant-merge-partial copy, renamed over the h5ad",
     'lib/h5ad_merge.py': "h5py 'r+' on the .merge-work copy",
     'lib/ingest_pipeline.py': 'pwrite into a resume cache file after unlinking it when st_nlink > 1',
 }

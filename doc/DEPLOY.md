@@ -608,7 +608,7 @@ and go to section 8.
 ## 5. Build the `anthive-data` micromamba env (only if ingesting)
 
 The serve-only path does NOT need this. It's for tools that touch h5ad or
-run scoring: `ant-convert`, `ant-merge-h5ad`, `ant-score`, `ant-starcat`,
+run scoring: `ant-convert`, `ant-score`, `ant-starcat`,
 `ant-module-variability`, the DE ingest scripts, and anything that runs
 R + Seurat for `.rds` import.
 
@@ -972,7 +972,7 @@ derivative: /data/anthive-microglia/anthive4/data/h5adstore/Group/foo.duckdb
             (foo.h5ad intentionally absent)
 ```
 
-Anything that requires the h5ad (mainly `ant-merge-h5ad`, `ant-convert`,
+Anything that requires the h5ad (mainly the versioned merge `ant ingest-watch merge-pending`, `ant-convert`,
 and full re-scoring) MUST NOT run on the derivative. Set
 `sync_policy.role: slave` in the derivative's `anthive.yaml` and the
 annotation writers will refuse.

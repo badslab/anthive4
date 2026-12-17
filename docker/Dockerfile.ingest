@@ -2,7 +2,7 @@
 # convert Seurat .rds objects to .h5ad (the `anthive-data` env of a dev
 # checkout, envs/anthive-data.yml).
 #
-# The Python ingest tools (ant-convert, ant-merge-h5ad, ant-score, ...) are
+# The Python ingest tools (ant-convert, ant-score, ...) are
 # already in anthive-app's venv; this image adds only the R side, at
 # /opt/rdata, activated with `rdata <cmd>` (e.g. `rdata Rscript convert.R`).
 #
