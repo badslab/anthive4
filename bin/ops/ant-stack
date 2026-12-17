@@ -144,6 +144,10 @@ PORT_TLS_INTERNAL = 8443
 USER_ADMIN_MODES = ('two_factor', 'one_factor', 'off')
 ACCOUNTS_PORT = 8095
 ACCOUNTS_SECRET_FILE = 'accounts_secret'
+#: Caddy's voucher for the identity headers (X-Anthive-Proxy). The account page needs it on every site where
+#: the page is on (Mark, after the review): Caddy gets it as ANTHIVE_PROXY_SECRET through stack/.env (0600),
+#: the api as this file, bound read-only (config.read_proxy_secret). No other container gets it.
+PROXY_SECRET_FILE = 'proxy_secret'
 C_AUTHELIA_USERS = f"{C_STATE}/authelia/users"
 C_ACCOUNTS = f"{C_STATE}/accounts"
 # Authelia's own view of the users file (state_dir/authelia is its /config).
@@ -585,6 +589,8 @@ def ensure_secrets(site: dict) -> list[str]:
     if user_admin_enabled(site):
         # the api calls the accounts service with it; bound read-only into those two containers only
         generated[state / 'secrets' / ACCOUNTS_SECRET_FILE] = secrets.token_hex(32)
+        # Caddy's voucher, checked by the api on /admin/users (hex: it goes into a Caddyfile env placeholder)
+        generated[state / 'secrets' / PROXY_SECRET_FILE] = secrets.token_hex(32)
     for path, value in generated.items():
         if _write_secret(path, value):
             created.append(str(path.relative_to(state)))
@@ -1449,6 +1455,7 @@ def render_compose_site(site: dict, read_from=None) -> dict:
                                                              if _central_block(site) is not None else ())
     if user_admin_enabled(site):
         api_secrets += (ACCOUNTS_SECRET_FILE,)   # the api calls the accounts service with it
+        api_secrets += (PROXY_SECRET_FILE,)      # and checks Caddy's voucher on /admin/users with this one
     api_state, api_tmpfs = _state_mounts(site, api_secrets, whole_state=True)
     mcp_state, mcp_tmpfs = _state_mounts(site, ('internal_secret',), whole_state=False)
     scratch = (_bind(site['_scratch'], C_SCRATCH) if site['_scratch']
@@ -1497,6 +1504,10 @@ def render_compose_site(site: dict, read_from=None) -> dict:
         }
         services['api']['networks'] = ['default', 'accounts']
         networks['accounts'] = {'internal': True}
+        # Caddy sends it as X-Anthive-Proxy (config/Caddyfile, anthive_upstream). The value is in stack/.env
+        # (0600 on these sites): Caddy runs with every capability dropped, so it could not read a 0600 file
+        # of the site uid.
+        services['caddy']['environment']['ANTHIVE_PROXY_SECRET'] = '${ANTHIVE_PROXY_SECRET}'
     for name in CONFIG_HASHED_SERVICES + (('accounts',) if 'accounts' in services else ()):
         services[name]['environment'] = {'ANTHIVE_CONFIG_SHA': config_digest(services[name]['volumes'], read_from)}
     doc: dict[str, Any] = {'services': services}
@@ -1613,7 +1624,9 @@ def promote(site: dict, only: list[str] | None = None) -> list[str]:
             staged, live = staging / rel, _live_path(site, rel)
             if not staged.exists():
                 continue
-            _atomic_write(live, staged.read_bytes(), 0o600 if rel in CONFIG_ROLES.values() else CADDY_FILE_MODE)
+            mode = (0o600 if rel in CONFIG_ROLES.values() else _env_file_mode(site) if rel == '.env'
+                    else CADDY_FILE_MODE)
+            _atomic_write(live, staged.read_bytes(), mode)
         if only is None:
             for role, name in CONFIG_ROLES.items():
                 if role not in _config_roles(site) and (stack_dir(site) / name).exists():
@@ -1734,11 +1747,14 @@ def _render_locked(site: dict, quiet: bool, apply: bool) -> Path:
         'ANTHIVE_DEFAULT_SNI': (f"default_sni {site['_public'].hostname}"
                                 if site['tls']['mode'] in ('internal', 'acme') else ''),
     }
+    if user_admin_enabled(site):
+        # Caddy's voucher for /admin/users (PROXY_SECRET_FILE); empty when init has not made it (check says so)
+        env['ANTHIVE_PROXY_SECRET'] = _read_secret(site['_state'] / 'secrets' / PROXY_SECRET_FILE) or ''
     lines = ["# Rendered by bin/ops/ant-stack from site.yaml. Do not edit."]
     for key, value in env.items():
         escaped = value.replace('\\', '\\\\').replace('"', '\\"')
         lines.append(f'{key}="{escaped}"')
-    _atomic_write(staging / '.env', ('\n'.join(lines) + '\n').encode())
+    _atomic_write(staging / '.env', ('\n'.join(lines) + '\n').encode(), _env_file_mode(site))
     for name in _config_roles(site).values():
         _validate_rendered_config(staging / name)
     if apply or not (stack / '.env').exists():
@@ -1750,6 +1766,12 @@ def _render_locked(site: dict, quiet: bool, apply: bool) -> Path:
         if pending and not quiet:
             _say(f"staged in {staging} (not applied; `ant-stack up` applies it): {', '.join(pending)}")
     return stack
+
+
+def _env_file_mode(site: dict) -> int:
+    """stack/.env is read by docker compose on the host only. It holds the proxy secret where the account
+    page is on (0600 then); elsewhere it keeps the mode it always had."""
+    return 0o600 if user_admin_enabled(site) else CADDY_FILE_MODE
 
 
 def _validate_rendered_config(path: Path) -> None:
@@ -2198,6 +2220,8 @@ def secret_files(site: dict) -> list[Path]:
             files += sorted(p for p in folder.iterdir() if p.is_file())
     files.append(authelia_users_path(site))
     files += [config_file(site, role) for role in CONFIG_ROLES]      # missing ones are dropped below
+    if user_admin_enabled(site):
+        files.append(stack_dir(site) / '.env')                       # holds the proxy secret for Caddy
     if site.get('_deploy_key'):
         files.append(site['_deploy_key'])
     return [p for p in files if p.exists()]
@@ -2527,6 +2551,16 @@ def _check_user_admin(site: dict) -> list[str]:
         problems.append(f"missing secrets/{ACCOUNTS_SECRET_FILE} (run `ant-stack init`)")
     elif not _readable_by(secret, uid, gid):
         problems.append(f"{secret} is not readable by uid {uid} (the api and accounts containers run as that uid)")
+    proxy = state / 'secrets' / PROXY_SECRET_FILE
+    try:
+        proxy_value = _read_secret(proxy) if proxy.is_file() else None
+    except OSError:
+        proxy_value = None
+    if not proxy.is_file() or not proxy_value:
+        problems.append(f"missing or empty secrets/{PROXY_SECRET_FILE} (run `ant-stack init`): without Caddy's "
+                        f"voucher the account page answers 503")
+    elif not _readable_by(proxy, uid, gid):
+        problems.append(f"{proxy} is not readable by uid {uid} (the api container runs as that uid)")
     configuration = state / 'authelia' / 'configuration.yml'
     staged = staging_dir(site) / 'authelia' / 'configuration.yml'
     # what `up` will put in place when there is a staged render, else what runs

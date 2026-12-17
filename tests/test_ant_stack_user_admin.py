@@ -376,3 +376,85 @@ def test_the_move_flushes_both_folders_after_the_rename_and_after_the_link(tmp_p
     assert {str(new.parent), str(old.parent)} <= after_move           # the file is in exactly one folder
     assert ('fsync', str(old.parent)) in events[linked + 1:]           # and the link is on disk
     assert old.is_symlink() and new.is_file()
+
+
+# ── Caddy's proxy voucher for /admin/users (Mark, after the review) ───────────
+
+def test_proxy_secret_reaches_only_caddy_and_the_api(tmp_path, ant_stack):
+    site = _site(ant_stack, tmp_path)
+    stack = _render(ant_stack, site)
+    secret_path = tmp_path / 'state' / 'secrets' / 'proxy_secret'
+    assert secret_path.is_file() and oct(secret_path.stat().st_mode & 0o777) == '0o600'
+    value = secret_path.read_text().strip()
+    assert len(value) == 64 and all(char in '0123456789abcdef' for char in value)   # safe in a Caddyfile
+    compose = _rendered(stack, 'compose.site.yaml')
+    services = compose['services']
+    target = '/var/lib/anthive/secrets/proxy_secret'
+    assert _mounts(services['api'])[target] == {'type': 'bind', 'source': str(secret_path), 'target': target,
+                                                'read_only': True}
+    assert services['caddy']['environment']['ANTHIVE_PROXY_SECRET'] == '${ANTHIVE_PROXY_SECRET}'
+    for name, service in services.items():
+        if name != 'api':
+            assert target not in _mounts(service), name
+            sources = {mount.get('source') for mount in service.get('volumes') or []}
+            assert str(secret_path) not in sources, name
+        if name != 'caddy':
+            assert 'ANTHIVE_PROXY_SECRET' not in (service.get('environment') or {}), name
+    env_file = stack / '.env'
+    assert f'ANTHIVE_PROXY_SECRET="{value}"' in env_file.read_text()
+    assert oct(env_file.stat().st_mode & 0o777) == '0o600'             # docker compose reads it on the host
+    assert env_file in ant_stack.secret_files(site)
+    # no rendered config carries the value (the api reads the bound file; web, mcp, ingest never see it)
+    for name in ant_stack._config_roles(site).values():
+        text = (stack / name).read_text()
+        assert value not in text and 'proxy_secret:' not in text, name
+    assert value not in (stack / 'compose.site.yaml').read_text()
+    # the api resolves the same value from inside its container layout
+    assert config.read_proxy_secret({'state_dir': str(tmp_path / 'state')}) == value
+
+
+def test_caddy_sends_the_voucher_to_the_api_and_drops_a_client_copy():
+    caddyfile = (REPO / 'config' / 'Caddyfile').read_text()
+    assert 'header_up X-Anthive-Proxy "{$ANTHIVE_PROXY_SECRET:unset}"' in caddyfile
+    main = caddyfile.split('{$ANTHIVE_LISTEN:', 1)[1]
+    assert main.index('request_header -X-Anthive-Proxy') < main.index('handle_path /api/*')
+    api_block = main.split('handle_path /api/* {', 1)[1].split('\n\t}', 1)[0]
+    assert 'import anthive_upstream' in api_block
+
+
+@pytest.mark.parametrize('value', ['off', False])
+def test_off_has_no_proxy_secret(tmp_path, ant_stack, value):
+    site = _site(ant_stack, tmp_path, auth={'user_admin': value})
+    stack = _render(ant_stack, site)
+    assert not (tmp_path / 'state' / 'secrets' / 'proxy_secret').exists()
+    services = _rendered(stack, 'compose.site.yaml')['services']
+    assert 'ANTHIVE_PROXY_SECRET' not in services['caddy']['environment']
+    assert '/var/lib/anthive/secrets/proxy_secret' not in _mounts(services['api'])
+    assert 'ANTHIVE_PROXY_SECRET' not in (stack / '.env').read_text()
+    assert oct((stack / '.env').stat().st_mode & 0o777) == oct(ant_stack.CADDY_FILE_MODE)
+
+
+@pytest.mark.parametrize('mode', ['none', 'basic', 'trusted-proxy'])
+def test_other_modes_have_no_proxy_secret(tmp_path, ant_stack, mode):
+    overrides = {'auth': {'mode': mode}}
+    if mode == 'trusted-proxy':
+        overrides['ports'] = {'bind': '127.0.0.1'}
+    site = _site(ant_stack, tmp_path, **overrides)
+    stack = _render(ant_stack, site)
+    assert not (tmp_path / 'state' / 'secrets' / 'proxy_secret').exists()
+    assert 'ANTHIVE_PROXY_SECRET' not in (stack / '.env').read_text()
+    assert 'ANTHIVE_PROXY_SECRET' not in (stack / 'compose.site.yaml').read_text()
+    assert oct((stack / '.env').stat().st_mode & 0o777) == oct(ant_stack.CADDY_FILE_MODE)
+
+
+def test_check_wants_the_proxy_secret(tmp_path, ant_stack):
+    site = _site(ant_stack, tmp_path)
+    _render(ant_stack, site)
+    assert not [p for p in ant_stack._check_user_admin(site) if 'proxy_secret' in p]
+    secret_path = tmp_path / 'state' / 'secrets' / 'proxy_secret'
+    secret_path.write_text('\n')
+    assert any('secrets/proxy_secret' in problem for problem in ant_stack._check_user_admin(site))
+    secret_path.unlink()
+    problems = ant_stack.check(site, running=True)
+    assert any('secrets/proxy_secret' in problem for problem in problems)
+    assert any('secrets/proxy_secret' in problem for problem in ant_stack.blocking_for_up(problems))
