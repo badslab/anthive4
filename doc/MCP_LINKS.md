@@ -54,6 +54,12 @@ URL. Use `https://anthive.example.org/mcp` as the URL and send
     claude mcp add --transport http anthive https://anthive.example.org/mcp \
         --header "Authorization: Bearer amcp_..."
 
+The header form is the safer one. The shipped Caddy and nginx configs mask
+`amcp_...` in their access logs wherever it appears in the URL, but a URL
+still passes through places that do not mask it: nginx's error log (an
+upstream error quotes the request line in full), browser and shell history,
+and any proxy in between. A header stays out of all of them.
+
 ## What you can do with it
 
 Search (2.48): `search` (one call over datasets, collections, genes, gene

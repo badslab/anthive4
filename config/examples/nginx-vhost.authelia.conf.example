@@ -14,13 +14,19 @@
 # Keep the filled-in copy in your private server-config repo, NOT in anthive4.
 # <CADDY_PORT> = this instance's Caddy listener; <AUTHELIA_PORT> = its Authelia.
 
-# Mask personal MCP link tokens (/mcp/u/amcp_...) in the access log. map and
+# Mask personal MCP link tokens (amcp_..., e.g. /mcp/u/amcp_...) in the access log. map and
 # log_format live at http level; a file in /etc/nginx/conf.d/ is included there.
 # Several anthive vhosts on one nginx: keep ONE copy of these two blocks
 # (a second copy is a duplicate log_format and fails nginx -t).
-map $request_uri $anthive_log_uri {
-    ~^(?<mcp_prefix>/mcp/u/)amcp_  "${mcp_prefix}amcp_REDACTED";
-    default                        $request_uri;
+# A token is masked wherever it appears (path, query, a second copy), in any letter case and with
+# the underscore percent-encoded; two maps mask up to two tokens in one request (GitLab #79).
+map $request_uri $anthive_log_uri_once {
+    "~*^(?<mask_head>.*?)amcp(?:_|%5f)(?:[a-z0-9-]|_|%5f)+(?<mask_tail>.*)$"  "${mask_head}amcp_REDACTED${mask_tail}";
+    default  $request_uri;
+}
+map $anthive_log_uri_once $anthive_log_uri {
+    "~*^(?<mask_head2>.*amcp_REDACTED.*?)amcp(?:_|%5f)(?:[a-z0-9-]|_|%5f)+(?<mask_tail2>.*)$"  "${mask_head2}amcp_REDACTED${mask_tail2}";
+    default  $anthive_log_uri_once;
 }
 log_format anthive_masked '$remote_addr - $remote_user [$time_local] '
                           '"$request_method $anthive_log_uri $server_protocol" '
