@@ -13,7 +13,7 @@ annotation), and the integrity of the underlying h5ad/duckdb/S3 state.
 | `ant-check` | Wrapper (stdlib only) that runs `ant-h5ad-check` + `ant-duckdb-check` as subprocesses over one h5ad. **Rewrites the `.md`** (through `ant-h5ad-check`) and writes into the database (`ant-duckdb-check`): never run it on a submission or a live dataset; use `ant ingest-check` (`bin/ingest/`) instead. |
 | `ant-api-check` | Probe a running `bin/api/ant-serve` for endpoint correctness + data sanity. |
 | `ant-s3-check` | Verify S3 mirror parity vs local h5adstore (size + mtime). Read-only — push/pull lives in `bin/ops/ant-sync`. |
-| `ant-cellxgene` | Import datasets from the CZ CELL×GENE Discover portal. Downloads, validates, runs ant-convert. |
+| `ant-cellxgene` | Import datasets from the CZ CELL×GENE Discover portal. Downloads (new file, renamed into place), validates, runs ant-convert. New datasets only: refuses a target that already has a `.md` or `.duckdb` (GitLab #105). Test: `tests/test_ant_cellxgene_import.py`. |
 | `ant-geneset` | Manage the **genesetstore** (`data/genesetstore/`): list, validate, register `.grp` / `.rnk` gene lists keyed per study. Consumed by `bin/annot/ant-score`. |
 | `ant-lib-add` | Add a paper to the **library** (`library` in anthive.yaml, default `data/library`, its own git repo) by DOI, PMID, PDF or BibTeX; fetches CrossRef + OpenAlex. Spec: `doc/LIBRARY.md`. |
 | `ant-lib-import` | Import a Better BibTeX export (e.g. one Zotero collection) into the library; idempotent by DOI / citekey. |

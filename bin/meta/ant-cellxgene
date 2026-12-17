@@ -20,6 +20,7 @@ Usage:
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -668,18 +669,38 @@ def download_h5ad(dataset_meta: dict, dest_path: Path) -> None:
         print(f"  Size: {filesize / 1024**2:.0f} MB")
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    with requests.get(url, stream=True, timeout=600) as resp:
-        resp.raise_for_status()
-        downloaded = 0
-        with open(dest_path, 'wb') as fh:
-            for chunk in resp.iter_content(chunk_size=8 * 1024 ** 2):   # 8 MB chunks
-                fh.write(chunk)
-                downloaded += len(chunk)
-                if filesize:
-                    pct = 100 * downloaded / filesize
-                    print(f"\r  {downloaded / 1024**2:.0f}/{filesize / 1024**2:.0f} MB  ({pct:.0f}%)",
-                          end='', flush=True)
+    # Download to a new file and rename it over the name at the end (GitLab #105, #86): opening the name
+    # itself with 'wb' would write through a hard link (an archived version) or a symlink (the overflow
+    # disk), and an interrupted download would leave a truncated .h5ad behind.
+    part_path = dest_path.with_name(f'.{dest_path.name}.{os.getpid()}.part')
+    try:
+        with requests.get(url, stream=True, timeout=600) as resp:
+            resp.raise_for_status()
+            downloaded = 0
+            with open(part_path, 'xb') as fh:
+                for chunk in resp.iter_content(chunk_size=8 * 1024 ** 2):   # 8 MB chunks
+                    fh.write(chunk)
+                    downloaded += len(chunk)
+                    if filesize:
+                        pct = 100 * downloaded / filesize
+                        print(f"\r  {downloaded / 1024**2:.0f}/{filesize / 1024**2:.0f} MB  ({pct:.0f}%)",
+                              end='', flush=True)
+                fh.flush()
+                os.fsync(fh.fileno())
+        if filesize and downloaded != filesize:
+            raise RuntimeError(f'download of {dest_path.name} is incomplete: {downloaded} of {filesize} bytes')
+        os.replace(part_path, dest_path)
+    finally:
+        part_path.unlink(missing_ok=True)
     print(f"\r  {downloaded / 1024**2:.0f} MB downloaded.          ")
+
+
+def existing_dataset_files(h5ad_path: Path) -> list[Path]:
+    """The catalogue files of a dataset already in the store (its ``.md`` or ``.duckdb``), else [].
+
+    An ``.h5ad`` alone is an import that stopped before its ``.md`` was written; it may be resumed."""
+    return [path for path in (h5ad_path.with_suffix('.md'), h5ad_path.with_suffix('.duckdb'))
+            if path.exists() or path.is_symlink()]
 
 
 # ── subprocess helpers ────────────────────────────────────────────────────────
@@ -708,6 +729,16 @@ def cmd_import(args: argparse.Namespace, bin_dir: Path, data_folder: Path) -> No
         print(f"  WARNING: {cell_count:,} cells — conversion may take 30–90+ minutes.")
 
     h5ad_path, folder = choose_paths(dataset_meta, collection_meta, data_folder, args.output_dir)
+
+    # import only adds new datasets (GitLab #105). On an existing one it would rewrite the live .md
+    # (ant-h5ad-check, then patch_md) and rebuild the served .duckdb; an update goes through a deposit.
+    existing = existing_dataset_files(h5ad_path)
+    if existing:
+        print(f"ERROR: {h5ad_path.stem} is already in the store ({', '.join(path.name for path in existing)}).\n"
+              "  import only adds new datasets: on this one it would rewrite the live .md and rebuild the .duckdb.\n"
+              "  Update an existing dataset through a deposit (vark datasets update, or ant ingest).",
+              file=sys.stderr)
+        sys.exit(2)
     folder.mkdir(parents=True, exist_ok=True)
 
     # Download
@@ -865,7 +896,9 @@ def main() -> None:
     import_p.add_argument('--no-convert', action='store_true',
                           help='Skip DuckDB conversion')
     import_p.add_argument('--force', action='store_true',
-                          help='Re-download .h5ad and refresh the dataset listing cache')
+                          help='Re-download the .h5ad of an import that stopped before its .md was written, '
+                               'and refresh the dataset listing cache. Never touches a dataset already in '
+                               'the store (it has a .md or .duckdb): import refuses those')
 
     # info
     info_p = subparsers.add_parser('info', help='Show metadata without downloading')
