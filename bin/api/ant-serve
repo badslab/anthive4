@@ -3943,8 +3943,15 @@ _MD_PARSE_MAX = 4096
 
 def _parse_md_cached(path: Path) -> Tuple[Dict[str, Any], str]:
     """parse_md_file, cached by (path, mtime_ns, size): /groups/{id} reads every dataset .md per request
-    (GitLab #50). The cached front matter is copied for the caller."""
-    stat = path.stat()
+    (GitLab #50). The cached front matter is deep-copied for the caller, so no caller can change the cache.
+
+    A missing file answers ``({}, '')`` as ``parse_md_file`` does: ``registry._db_md_bases`` keeps a retired
+    or renamed dataset until the next rescan, and the route must skip it, not answer 500.
+    """
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return {}, ''
     key = (str(path), stat.st_mtime_ns, stat.st_size)
     with _MD_PARSE_LOCK:
         hit = _MD_PARSE_CACHE.pop(key, None)
@@ -3957,7 +3964,7 @@ def _parse_md_cached(path: Path) -> Tuple[Dict[str, Any], str]:
             while len(_MD_PARSE_CACHE) > _MD_PARSE_MAX:
                 del _MD_PARSE_CACHE[next(iter(_MD_PARSE_CACHE))]
     meta, body = hit
-    return dict(meta or {}), body
+    return copy.deepcopy(meta or {}), body
 
 
 @app.get("/groups/{group_id}", tags=["databases"])

@@ -1,6 +1,7 @@
 """/groups/{id} parses each .md once per version (GitLab #50)."""
 import ast
 import collections
+import copy
 import os
 from pathlib import Path
 from threading import Lock
@@ -20,7 +21,7 @@ def _load(parse):
             name = next((t.id for t in targets if isinstance(t, ast.Name)), None)
         if name in wanted:
             body.append(node)
-    namespace = {'collections': collections, 'Lock': Lock, 'Path': Path, 'Dict': Dict, 'Any': Any,
+    namespace = {'collections': collections, 'copy': copy, 'Lock': Lock, 'Path': Path, 'Dict': Dict, 'Any': Any,
                  'Tuple': Tuple, 'parse_md_file': parse}
     exec(compile(ast.Module(body=body, type_ignores=[]), str(SERVE_PATH), 'exec'), namespace)
     return namespace['_parse_md_cached']
@@ -49,3 +50,19 @@ def test_the_groups_route_uses_the_cache():
     start = source.index('def get_group_info(')
     route = source[start:source.index('\n@app.', start)]
     assert 'parse_md_file(' not in route.replace('_parse_md_cached(', '')
+
+
+def test_a_missing_md_reads_as_empty_and_nested_values_are_copied(tmp_path):
+    """A dataset .md removed before the next rescan made every /groups/{id} request answer 500."""
+    def parse(path):
+        return {'caveats': [{'message': path.read_text()}]}, 'body'
+
+    cached = _load(parse)
+    assert cached(tmp_path / 'gone.md') == ({}, '')
+    md = tmp_path / 'a.md'
+    md.write_text('x')
+    cached(md)[0]['caveats'][0]['message'] = 'changed'
+    cached(md)[0]['caveats'].append({})
+    assert cached(md)[0] == {'caveats': [{'message': 'x'}]}
+    md.unlink()
+    assert cached(md) == ({}, '')
