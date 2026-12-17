@@ -431,7 +431,8 @@ def _mcp_tool(responses: Dict[str, Any]):
     class Status(Exception):
         response = type('Response', (), {'status_code': 404, 'text': 'nope'})()
 
-    namespace: Dict[str, Any] = {'Optional': Optional, '_get': fake_get,
+    from test_mcp_dataset_path import path_helpers  # noqa: PLC0415
+    namespace: Dict[str, Any] = {'Optional': Optional, '_get': fake_get, **path_helpers(),
                                  'httpx': type('httpx', (), {'HTTPStatusError': Status})}
     exec(compile(ast.fix_missing_locations(module), str(MCP_PATH), 'exec'), namespace)
     return namespace['donor_variability'], calls, Status

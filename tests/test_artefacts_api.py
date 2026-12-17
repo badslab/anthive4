@@ -170,7 +170,7 @@ def _serve(store: Path, auth_mode: str = 'authelia', requires_auth: bool = True,
     namespace: Dict[str, Any] = {
         'app': app, 'get_config': lambda: cfg, 'Request': Request, 'HTTPException': HTTPException,
         'JSONResponse': JSONResponse, 'RedirectResponse': RedirectResponse, 'FileResponse': FileResponse,
-        'Depends': Depends, 'Query': Query, 'hmac': hmac, 'Lock': Lock,
+        'Depends': Depends, 'Query': Query, 'hmac': hmac, 'Lock': Lock, 'copy': __import__('copy'),
         'Optional': Optional, 'Dict': Dict, 'List': List, 'Any': Any, 'Tuple': Tuple, 'Path': Path,
         'contextmanager': contextmanager, 'log': logging.getLogger('test-artefacts-api'),
         'get_auth_settings': lambda cfg_arg=None: {'mode': auth_mode, 'admins': set()},

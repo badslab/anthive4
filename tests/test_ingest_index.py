@@ -174,6 +174,8 @@ def test_main_refuses_an_index_inside_the_store(tool, store, capsys):
 def test_main_build_and_status(tool, store, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv('ANTHIVE_STATE_DIR', str(tmp_path / 'state'))
     monkeypatch.setenv('ANTHIVE_TMP_DIR', str(tmp_path / 'tmp'))
+    monkeypatch.setenv('ANTHIVE_INGEST_STATE_DIR', str(tmp_path / 'state' / 'ingest'))   # anthive.yaml may name the real one
+    monkeypatch.setenv('ANTHIVE_INGEST_INDEX_DIR', str(tmp_path / 'state' / 'ingest' / 'index'))
     assert tool.main(['status', '--store', str(store)]) == 0
     assert '0 datasets indexed, 3 active in the store, 3 missing or stale' in capsys.readouterr().out
     assert tool.main(['build', '--store', str(store)]) == 0

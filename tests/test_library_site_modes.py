@@ -195,7 +195,7 @@ def test_mcp_has_no_own_view_of_papers_links():
     imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
     assert not {'library', 'library_service', 'library_index'} & imported
     assert 'find_references' not in source and 'load_library' not in source
-    assert "f'/papers/{citekey}'" in source and "f'{_dataset_path(db_id)}/context'" in source
+    assert "f'/papers/{_path_segment(citekey, \"citekey\")}'" in source and "f'{_dataset_path(db_id)}/context'" in source
 
 
 # ── (2) a plain, symlinked, read-only library ────────────────────────────────

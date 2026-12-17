@@ -344,7 +344,8 @@ def mcp_helpers():
     tree = ast.parse(MCP_PATH.read_text())
     wanted = {'format_help_index', 'format_help_topic', 'explain_via_api'}
     body = [node for node in tree.body if getattr(node, 'name', None) in wanted]
-    namespace: Dict[str, Any] = {'Any': Any, 'Dict': Dict}
+    from test_mcp_dataset_path import path_helpers  # noqa: PLC0415
+    namespace: Dict[str, Any] = {'Any': Any, 'Dict': Dict, **path_helpers()}
     exec(compile(ast.Module(body=body, type_ignores=[]), str(MCP_PATH), 'exec', dont_inherit=True), namespace)
     return namespace
 
