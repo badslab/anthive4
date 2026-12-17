@@ -678,11 +678,11 @@ class _FakeLinks:
 
 
 def _serve_user_admin(tmp_path, auth_mode='authelia', enabled=True, accounts=None, client_host='testclient',
-                      mode='two_factor'):
+                      mode='two_factor', shared_host=False):
     """The access harness plus the user admin routes. ``accounts`` answers the forwarded calls: None records
     them and answers 200, 'real' keeps ant-serve's own forwarder."""
     from pydantic import BaseModel, Field
-    client = _serve(tmp_path, auth_mode=auth_mode, client_host=client_host)
+    client = _serve(tmp_path, auth_mode=auth_mode, client_host=client_host, shared_host=shared_host)
     namespace = client.namespace
     namespace.update(BaseModel=BaseModel, Field=Field)
     tree = ast.parse(SERVE_PATH.read_text())
@@ -739,6 +739,23 @@ def test_user_admin_routes_admit_only_a_named_admin(tmp_path):
     local = _serve_user_admin(tmp_path, client_host='127.0.0.1')
     for method, path, body in USER_ADMIN_ROUTES:                    # loopback tools are no admins here
         assert local.request(method.upper(), path, json=body).status_code == 403, path
+    # ant-mcp or a tool with the internal secret that also claims a named admin: account changes come from
+    # the browser through Caddy (which strips X-Anthive-Internal), never from a tool.
+    forged_tool = {**ADMIN, 'X-Anthive-Internal': INTERNAL}
+    for method, path, body in USER_ADMIN_ROUTES:
+        response = client.request(method.upper(), path, headers=forged_tool, json=body)
+        assert response.status_code == 403, (method, path, response.status_code)
+    # On a shared host (voucher guard on) the same identity without the proxy's voucher is refused, and with
+    # the voucher plus the internal secret too; only the proxy's voucher admits the admin.
+    shared = _serve_user_admin(tmp_path, shared_host=True)
+    for method, path, body in USER_ADMIN_ROUTES:
+        for headers in (ADMIN, forged_tool):
+            response = shared.request(method.upper(), path, headers=headers, json=body)
+            assert response.status_code in (401, 403), (method, path, headers, response.status_code)
+        vouched = {**ADMIN, 'X-Anthive-Proxy': PROXY}
+        assert shared.request(method.upper(), path, headers={**vouched, 'X-Anthive-Internal': INTERNAL},
+                              json=body).status_code == 403, path
+        assert shared.request(method.upper(), path, headers=vouched, json=body).status_code == 200, path
 
 
 def test_user_admin_routes_use_the_named_admin_guard_in_the_source():

@@ -271,7 +271,8 @@ and `lib/config.py` (anthive.yaml loader).
   (`accounts_url` set and `auth.mode` authelia or undeclared, `auth.user_admin` not off); elsewhere they do not
   exist (plain 404, not in `app.routes`). `include_in_schema=False`, tag `admin-users`; admin web UI only, never
   vark, pyvark or the MCP. Each handler calls `_user_admin_actor` (`_require_admin` plus a `Remote-User`; never
-  `_require_admin_or_local`), forwards to the accounts service with the accounts secret and the actor
+  `_require_admin_or_local`; any request carrying `X-Anthive-Internal` is a 403, since Caddy strips it from
+  browser requests and only ant-mcp or a tool sends it), forwards to the accounts service with the accounts secret and the actor
   (`_accounts_call`; unreachable or a refused secret = 503 `accounts_unavailable`), answers `no-store`, and never
   logs a body. `_mcp_side_effects`: disabling revokes the user's MCP links, a group change is copied onto them.
   The second factor is an Authelia access_control rule rendered by ant-stack; ant-serve cannot see it. Tests: the

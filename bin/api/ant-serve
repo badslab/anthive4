@@ -2915,7 +2915,13 @@ def _accounts_secret() -> str:
 
 def _user_admin_actor(request: Request) -> str:
     """The admin making the call. A caller with the internal secret but no user, a loopback tool and a
-    forged X-Remote-* header all get 403: account changes always need a named human admin."""
+    forged X-Remote-* header all get 403: account changes always need a named human admin.
+
+    A request that carries X-Anthive-Internal is refused too, whatever else it carries: Caddy strips that
+    header from browser requests, so it only comes from ant-mcp or a tool, and account changes come from the
+    browser through Caddy only."""
+    if 'x-anthive-internal' in request.headers:
+        raise HTTPException(status_code=403, detail="account changes come from the web page, not from tools")
     _require_admin(request)
     user = (request.headers.get('Remote-User') or '').strip()
     if not user:
