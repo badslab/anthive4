@@ -160,6 +160,24 @@ def _dataset_path(db_id: str) -> str:
     return '/databases/' + '/'.join(quote(part, safe='') for part in parts)
 
 
+def _path_segment(value: Any, what: str = 'value') -> str:
+    """One URL path segment, quoted with ``safe=''`` (a ``/``, ``?``, ``#`` or ``%`` cannot change the route);
+    empty, ``.`` and ``..`` are refused (GitLab #48)."""
+    text = str(value if value is not None else '').strip()
+    if text in ('', '.', '..'):
+        raise ValueError(f'invalid {what} {value!r}')
+    return quote(text, safe='')
+
+
+def _slash_path(value: Any, what: str = 'id') -> str:
+    """A slash-separated id such as a gene set ``Study/Experiment/name``, each segment quoted like
+    ``_path_segment`` (GitLab #48)."""
+    parts = str(value if value is not None else '').strip().strip('/').split('/')
+    if any(part.strip() in ('', '.', '..') for part in parts):
+        raise ValueError(f'invalid {what} {value!r}')
+    return '/'.join(quote(part.strip(), safe='') for part in parts)
+
+
 def _is_admin(identity: Optional[dict]) -> bool:
     """ant-serve's admin rule, as its /internal/mcp/verify reports it (``is_admin``: the admins group, or a
     basic-auth user named in auth.admins); the group test stays for an older ant-serve (GitLab #49)."""
@@ -456,10 +474,10 @@ async def explain_via_api(get: Any, query: str) -> str:
         if matches:
             best = matches[0]
             if best['kind'] == 'term':
-                data = await get(f"/help/glossary/{best['id']}")
+                data = await get(f"/help/glossary/{_path_segment(best['id'], 'term')}")
                 text = f"# {data['term']} (glossary)\n\n{data['definition']}"
             else:
-                text = format_help_topic(await get(f"/help/{best['id']}"))
+                text = format_help_topic(await get(f"/help/{_path_segment(best['id'], 'topic')}"))
             others = [f"{hit['kind']} `{hit['id']}`" for hit in matches[1:]]
             if others:
                 text += '\n\nOther close matches: ' + ', '.join(others)
@@ -1867,7 +1885,7 @@ def main() -> None:
     async def _geneset_rank_lines(geneset_id: str, db_id: str) -> List[str]:
         """Lines for ``get_geneset`` from ``/genesets/{id}/rank?db_id=``."""
         try:
-            rank = await _get(f'/genesets/{geneset_id.strip("/")}/rank', db_id=db_id)
+            rank = await _get(f'/genesets/{_slash_path(geneset_id, "gene set id")}/rank', db_id=db_id)
         except httpx.HTTPStatusError as exc:
             return [f"  Rank in {db_id}: error {exc.response.status_code}: {exc.response.text[:200]}"]
         lines = [f"  Rank among gene sets in {db_id} (fraction of the other sets with a lower mean score; "
@@ -1913,7 +1931,7 @@ def main() -> None:
             db_id: Optional dataset id for the rank among gene sets (e.g. 'G24/MMG').
         """
         try:
-            data = await _get(f'/genesets/{geneset_id}')
+            data = await _get(f'/genesets/{_slash_path(geneset_id, "gene set id")}')
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return f"Geneset {geneset_id!r} not found. Use list_genesets to discover available IDs."
@@ -2379,7 +2397,7 @@ def main() -> None:
         lines = [_FACET_TOOL_RULES]
         for name in facets:
             try:
-                card = await _get(f'/facets/{name}/effects', gene=gene, cell_type=cell_type, scope=scope,
+                card = await _get(f'/facets/{_path_segment(name, "facet")}/effects', gene=gene, cell_type=cell_type, scope=scope,
                                   exclude_secondary=str(bool(exclude_secondary)).lower())
             except ServerWarmingUp:
                 # One facet still warming must not abort the others (the gate is per visitor kind, but the
@@ -2491,7 +2509,7 @@ def main() -> None:
         if geneset:
             params['module'] = geneset
         try:
-            data = await _get(f'/facets/{facet}/donor-values', **params)
+            data = await _get(f'/facets/{_path_segment(facet, "facet")}/donor-values', **params)
         except httpx.HTTPStatusError as exc:
             return f'error {exc.response.status_code}: {exc.response.text[:300]}'
         subject = data['subject']
@@ -2615,9 +2633,9 @@ def main() -> None:
         params = {'scope': scope, 'rung': rung, 'exclude_secondary': str(bool(exclude_secondary)).lower()}
         try:
             if gene:
-                data = await _get(f'/genes/{gene}/donor-variability', cell_type=cell_type, **params)
+                data = await _get(f'/genes/{_path_segment(gene, "gene")}/donor-variability', cell_type=cell_type, **params)
             elif geneset:
-                data = await _get(f'/genesets/{geneset}/donor-variability', cell_type=cell_type, **params)
+                data = await _get(f'/genesets/{_slash_path(geneset, "gene set id")}/donor-variability', cell_type=cell_type, **params)
             else:
                 data = await _get('/donor-variability/top', cell_type=cell_type, feature_type=feature_type,
                                   limit=max(1, int(n)), min_cohorts=max(1, int(min_cohorts)), **params)
@@ -2706,7 +2724,7 @@ def main() -> None:
             strict: Only genes that also pass the strict minimum-effect test.
         """
         try:
-            data = await _get(f'/facets/{facet}/effects/top', cell_type=cell_type, n=max(1, int(n)), offset=max(0, int(offset)),
+            data = await _get(f'/facets/{_path_segment(facet, "facet")}/effects/top', cell_type=cell_type, n=max(1, int(n)), offset=max(0, int(offset)),
                               effect_gate=str(bool(effect_gate)).lower(), strict=str(bool(strict)).lower(),
                               scope=scope, exclude_secondary=str(bool(exclude_secondary)).lower())
         except httpx.HTTPStatusError as exc:
@@ -2774,7 +2792,7 @@ def main() -> None:
             exclude_secondary: Do not count reanalyses (default true).
         """
         try:
-            data = await _get(f'/facets/{facet}/effects/overview', n=max(1, int(n)), scope=scope,
+            data = await _get(f'/facets/{_path_segment(facet, "facet")}/effects/overview', n=max(1, int(n)), scope=scope,
                               exclude_secondary=str(bool(exclude_secondary)).lower())
         except httpx.HTTPStatusError as exc:
             return f"Error {exc.response.status_code}: {exc.response.text[:300]}"
@@ -2850,7 +2868,7 @@ def main() -> None:
         if len(parts) != 3:
             return "Give the gene set as 'study/experiment/name', for example 'Mancuso2024/Cell_states/DAM'."
         try:
-            data = await _get(f'/genesets/{geneset.strip("/")}/facet-effects', facet=facet, cell_type=cell_type,
+            data = await _get(f'/genesets/{_slash_path(geneset, "gene set id")}/facet-effects', facet=facet, cell_type=cell_type,
                               scope=scope, exclude_secondary=str(bool(exclude_secondary)).lower())
         except httpx.HTTPStatusError as exc:
             return f"Error {exc.response.status_code}: {exc.response.text[:300]}"
@@ -2919,7 +2937,7 @@ def main() -> None:
             exclude_secondary: Do not count reanalyses (default true).
         """
         try:
-            data = await _get(f'/facets/{facet}/modules/top', cell_type=cell_type, n=max(1, int(n)), offset=max(0, int(offset)),
+            data = await _get(f'/facets/{_path_segment(facet, "facet")}/modules/top', cell_type=cell_type, n=max(1, int(n)), offset=max(0, int(offset)),
                               effect_gate=str(bool(effect_gate)).lower(), scope=scope,
                               include_not_replicated=str(bool(include_not_replicated)).lower(),
                               exclude_secondary=str(bool(exclude_secondary)).lower())
@@ -2970,7 +2988,7 @@ def main() -> None:
         if not facet:
             return 'Give db_id or facet.'
         try:
-            data = await _get(f'/facets/{facet}/tests', top_genes=5, scope=scope,
+            data = await _get(f'/facets/{_path_segment(facet, "facet")}/tests', top_genes=5, scope=scope,
                               exclude_secondary=str(bool(exclude_secondary)).lower())
         except httpx.HTTPStatusError as exc:
             return f"Error {exc.response.status_code}: {exc.response.text[:300]}"
@@ -3403,7 +3421,7 @@ def main() -> None:
                      search_literature or related_papers).
         """
         try:
-            data = await _get(f'/papers/{citekey}')
+            data = await _get(f'/papers/{_path_segment(citekey, "citekey")}')
         except httpx.HTTPStatusError as exc:
             return f"Error {exc.response.status_code}: {exc.response.text}"
         lines = [f"{data.get('citation')}: {data.get('title')}",
@@ -3450,7 +3468,7 @@ def main() -> None:
             limit:   at most this many papers (default 10).
         """
         try:
-            data = await _get(f'/papers/{citekey}/related',
+            data = await _get(f'/papers/{_path_segment(citekey, "citekey")}/related',
                               kind=','.join(kinds) if kinds else None, limit=min(max(int(limit), 1), 50))
         except httpx.HTTPStatusError as exc:
             return f"Error {exc.response.status_code}: {exc.response.text}"
@@ -3664,7 +3682,7 @@ def main() -> None:
         if not re.fullmatch(r'dep_[0-9a-f]{20}', str(deposit_id or '')):
             return 'Not a deposit id: they look like dep_ followed by 20 hex characters (see my_deposits).'
         try:
-            data = await _get(f'/datasets/deposit/{deposit_id}')
+            data = await _get(f'/datasets/deposit/{_path_segment(deposit_id, "deposit id")}')
         except httpx.HTTPStatusError as exc:
             return f"Error {exc.response.status_code}: {exc.response.text}"
         return json.dumps(data, indent=1)
@@ -3684,7 +3702,7 @@ def main() -> None:
         if not re.fullmatch(r'dep_[0-9a-f]{20}', str(deposit_id or '')):
             return 'Not a deposit id: they look like dep_ followed by 20 hex characters (see my_deposits).'
         try:
-            data = await _get(f'/datasets/deposit/{deposit_id}/report')
+            data = await _get(f'/datasets/deposit/{_path_segment(deposit_id, "deposit id")}/report')
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return f'No report for {deposit_id}: not your deposit, or it has not been checked yet (see deposit_status).'
@@ -3992,7 +4010,7 @@ def main() -> None:
         if not re.fullmatch(r'(ant_)?[a-z0-9_]{1,60}', name):
             return 'Not a facet name: ant_<tag> such as ant_sex (see list_facets).'
         try:
-            data = await _get(f"/facets/{name if name.startswith('ant_') else 'ant_' + name}", mapping='false',
+            data = await _get(f"/facets/{_path_segment(name if name.startswith('ant_') else 'ant_' + name, 'facet')}", mapping='false',
                               top_modules=1, per_facet_value_limit=50, scope=scope)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in (400, 404):
@@ -4042,7 +4060,7 @@ def main() -> None:
         if not re.fullmatch(r'[A-Za-z0-9]{3}', str(group_id or '')):
             return 'Not a group id: 3 characters such as S20 (see list_collections).'
         try:
-            data = await _get(f'/groups/{group_id}')
+            data = await _get(f'/groups/{_path_segment(group_id, "collection id")}')
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return f"No collection {group_id} visible to you (see list_collections)."
@@ -4096,7 +4114,7 @@ def main() -> None:
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,40}', name):
             return 'Not a gene symbol.'
         try:
-            data = await _get(f'/genes/{quote(name, safe="")}/detection')
+            data = await _get(f'/genes/{_path_segment(name, "gene")}/detection')
         except httpx.HTTPStatusError as exc:
             return f"Error {exc.response.status_code}: {exc.response.text}"
         summary = [row for row in (data.get('summary') or []) if isinstance(row, dict)]

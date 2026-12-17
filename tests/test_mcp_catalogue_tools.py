@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from tests.test_mcp_dataset_path import dataset_path_helper
+from tests.test_mcp_dataset_path import path_helpers
 from tests.test_mcp_api_245 import FakeHttpx, StatusError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -48,7 +48,7 @@ def _load(responses: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Tuple[str, Di
         elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '_ARTEFACT_KINDS'
                                                   for t in node.targets):
             body.insert(0, node)
-    namespace: Dict[str, Any] = {'_dataset_path': dataset_path_helper(), 'Any': Any, 'Dict': Dict, 'List': List, 'Optional': Optional, 're': re,
+    namespace: Dict[str, Any] = {**path_helpers(), 'Any': Any, 'Dict': Dict, 'List': List, 'Optional': Optional, 're': re,
                                  'json': json, 'quote': quote, 'httpx': FakeHttpx, '_get': fake_get}
     exec(compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])), str(MCP_PATH), 'exec'), namespace)
     return namespace, calls
