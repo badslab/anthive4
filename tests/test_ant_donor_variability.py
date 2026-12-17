@@ -61,6 +61,7 @@ def make_dataset(tmp_path: Path, n_donors: int = 40, cells_per_donor: int = 60, 
     donor_effect = np.zeros((n_donors, N_GENES))
     donor_effect[:, DONOR_GENES] = rng.normal(0, DONOR_SD, (n_donors, len(DONOR_GENES)))
     score_offsets = rng.normal(0, 0.5, n_donors)
+    tiny_rng = np.random.default_rng(seed + 1)      # own stream: the planted data stay as before
     cell_rows, triples, score_rows = [], [], []
     cell_id = 0
     for index, (donor, sex) in enumerate(zip(donors, sexes)):
@@ -75,6 +76,7 @@ def make_dataset(tmp_path: Path, n_donors: int = 40, cells_per_donor: int = 60, 
                 triples.append((cell_id, int(gene_id), float(counts[gene_id])))
             score_rows.append((cell_id, 'geneset', 'SynStudy/Exp', 'DONORSET', float(rng.normal(0, 0.5) + score_offsets[index])))
             score_rows.append((cell_id, 'geneset', 'SynStudy/Exp', 'NOISESET', float(rng.normal(0, 0.5))))
+            score_rows.append((cell_id, 'geneset', 'SynStudy/Exp', 'TINYSET', float(tiny_rng.normal(0, 0.5))))
             cell_id += 1
     cells = pd.DataFrame(cell_rows, columns=['cell_id', 'cell_name', 'donor_id', 'Sex', 'celltype'])
     database_path = group_dir / f'{stem}.duckdb'
@@ -107,6 +109,7 @@ def make_dataset(tmp_path: Path, n_donors: int = 40, cells_per_donor: int = 60, 
         '---\nstudy: SynStudy\nexperiment: Exp\norganism: human\nmethod: manual\ngene_id_type: symbol\ncelltypes:\n- all\n---\n')
     (experiment_dir / 'DONORSET.grp').write_text('\n'.join(f'GENE{g}' for g in range(20, 50)) + '\n')
     (experiment_dir / 'NOISESET.grp').write_text('\n'.join(f'GENE{g}' for g in range(60, 90)) + '\n')
+    (experiment_dir / 'TINYSET.grp').write_text('GENE95\nGENE96\n')      # 2 genes: not a module (GitLab #25)
     entry = aft.H5adEntry(db_id='SY1/VAR', md_path=group_dir / f'{stem}.md', h5ad_path=group_dir / f'{stem}.h5ad',
                           duckdb_path=database_path, group_id='SY1', file_id='VAR', study='Syn2026', stem=stem)
     return store, geneset_root, entry
@@ -206,6 +209,8 @@ def test_modules_both_variants_and_scope(planted):
     assert (pseudobulk['n_control_genes'] > 30).all()
     module_info = manifest['units'][0]['modules']
     assert module_info['pseudobulk']['n_modules'] == 2 and module_info['cell_mean']['n_modules'] == 2
+    assert 'TINYSET' not in set(table['module'])                       # GitLab #25
+    assert module_info['cell_mean']['n_modules_too_few_genes'] == 1
 
 
 def test_results_are_reproducible_and_seed_changes_the_quarters(planted, tmp_path):

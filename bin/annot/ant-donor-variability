@@ -428,6 +428,11 @@ def analyse_modules(conn: duckdb.DuckDBPyConnection, *, registry: GenesetRegistr
     keys_a, sums, counts = cell_mean_quarters(conn, sidecar, MODULE_SOURCES, n_replicates)
     wanted = [i for i, (source, catalog, module) in enumerate(keys_a)
               if aftm.module_in_stratum(registry, catalog, module, label)]
+    # Scores of fewer than MIN_MODULE_GENES genes are not modules (GitLab #25); variant B drops them in
+    # load_module_genes, the module facet tests in enough_module_genes.
+    enough_genes = aftm.enough_module_genes([keys_a[i] for i in wanted], gene_counts)
+    too_few_genes = int((~enough_genes).sum())
+    wanted = [i for i, ok in zip(wanted, enough_genes) if ok]
     dropped = 0
     if wanted:
         pairings = dv.half_means(sums[:, :, wanted], counts[:, :, wanted])
@@ -447,7 +452,8 @@ def analyse_modules(conn: duckdb.DuckDBPyConnection, *, registry: GenesetRegistr
             table['n_genes_found'] = [gene_counts.get((keys_a[i][1], keys_a[i][2]), {}).get('found') for i in wanted]
             table['n_control_genes'] = np.nan
             frames.append(table)
-    record['cell_mean'] = {'n_modules': len(wanted), 'n_dropped_missing_halves': dropped}
+    record['cell_mean'] = {'n_modules': len(wanted), 'n_dropped_missing_halves': dropped,
+                           'n_modules_too_few_genes': too_few_genes}
     if not frames:
         return None, record
     return unit_columns(pd.concat(frames, ignore_index=True), keys), record
