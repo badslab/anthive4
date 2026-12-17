@@ -346,6 +346,8 @@ ant-de-pseudobulk S25/V6W \
     --group-by Strain \
     --pseudobulk-by patient_geno_short  # sum counts per donor before DE
     [--covariates sex_mouse,batch_group]
+    [--factor-covariates batch_group]    # whole-number codes that are factors
+    [--continuous-covariates age]        # whole-number values that are continuous
     [--method deseq2|edger]              # default: deseq2 via pydeseq2
     [--reference AppHuHu]
     [--name strain_pseudobulk_deseq2]
@@ -359,13 +361,22 @@ Steps:
    `(n_donors × n_genes)` count matrix. Sums are float64 and must be
    integers (non-integer input is refused, not truncated). `--group-by`
    and every covariate must be constant within a pseudobulk sample, or
-   the tool stops. Numeric covariates (e.g. `age`) enter the design as
-   continuous terms; text, categorical and boolean ones as factors.
-   Before 2026-11-22 every covariate was a factor, sums were float32
+   the tool stops. Text, categorical and boolean covariates are factors.
+   A numeric covariate with a non-whole value (a PMI of 4.5 hours) is a
+   continuous term. A numeric covariate holding whole numbers only is
+   ambiguous: a batch coded 1..5 is a factor, an age in years is
+   continuous, and the dtype cannot tell them apart. Name it in
+   `--factor-covariates` or `--continuous-covariates`; the tool stops
+   otherwise, also in `--dry-run`. The resolved design is printed and
+   stored in the study's `source`. Before 2026-11-22 every covariate was
+   a factor (an age became one level per value), sums were float32
    (counts above 2^24 lost precision) and a sample took its first cell's
-   group (GitLab #28).
+   group; from 2026-11-22 to 2026-12-17 every numeric covariate was
+   continuous, an integer-coded batch included (GitLab #28).
 3. Run DESeq2 via [`pydeseq2`](https://pydeseq2.readthedocs.io/) — pure
-   Python, default. `--engine deseq2-r` (R shell-out) is reserved as a
+   Python, default. Pinned to 0.5.x (the image has 0.5.2) and driven
+   through its formula `design=` argument; `design_factors`,
+   `continuous_factors` and `ref_level` are deprecated there. `--engine deseq2-r` (R shell-out) is reserved as a
    future opt-in for projects that need bit-for-bit R-DESeq2
    reproducibility; not implemented in v1.
 4. Reshape, write sidecar, ingest — same as `ant-de-wilcoxon` step 4–5.

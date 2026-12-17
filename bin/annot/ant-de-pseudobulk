@@ -7,7 +7,7 @@
 #   "duckdb>=1.3,<1.6",
 #   "numpy>=1.24.0,<2.5",
 #   "pandas>=2.0.0,<3.0",
-#   "pydeseq2>=0.4.0",
+#   "pydeseq2>=0.5.2,<0.6",
 #   "scipy>=1.10.0",
 #   "pyyaml>=6.0",
 #   "requests>=2.25.0",
@@ -107,14 +107,70 @@ def sample_metadata(obs: pd.DataFrame, sample_keys, columns: List[str]) -> pd.Da
     return grouped[columns].first()
 
 
-def numeric_covariates(sample_meta: pd.DataFrame, covariates: List[str]) -> List[str]:
-    """Covariates kept as continuous terms: numeric (not boolean, not categorical) columns.
+def resolve_covariate_types(sample_meta: pd.DataFrame, covariates: List[str],
+                            factor_covariates: Optional[List[str]] = None,
+                            continuous_covariates: Optional[List[str]] = None) -> Dict[str, str]:
+    """Decide for every covariate whether it enters the design as a factor or as a continuous term.
 
-    ``--covariates age`` used to become a factor with one level per age (a near-saturated design, GitLab #28).
+    Text, categorical and boolean columns are factors. A numeric column with a non-whole value is
+    continuous. A numeric column that holds whole numbers only is ambiguous: an integer code (batch,
+    plate, lane 1..5) is a factor, an age or a count is continuous, and the dtype cannot tell them
+    apart. Such a column must be named in ``--factor-covariates`` or ``--continuous-covariates``;
+    the tool stops otherwise. Before this rule (GitLab #28) every covariate was a factor, and
+    between 2026-11-22 and this rule every numeric one was continuous.
+
+    Args:
+        sample_meta: Per-sample metadata (one row per pseudobulk sample).
+        covariates: The covariates of the design, in order.
+        factor_covariates: Covariates forced to be factors.
+        continuous_covariates: Covariates forced to be continuous (must be numeric and complete).
+
+    Returns:
+        Mapping covariate -> ``'factor'`` or ``'continuous'``, in the order of ``covariates``.
     """
-    return [column for column in covariates
-            if pd.api.types.is_numeric_dtype(sample_meta[column])
-            and not pd.api.types.is_bool_dtype(sample_meta[column])]
+    factor_covariates = list(factor_covariates or [])
+    continuous_covariates = list(continuous_covariates or [])
+    unknown = [c for c in factor_covariates + continuous_covariates if c not in covariates]
+    if unknown:
+        _die(f"--factor-covariates / --continuous-covariates name columns that are not in --covariates: {unknown}")
+    both = sorted(set(factor_covariates) & set(continuous_covariates))
+    if both:
+        _die(f"covariates listed as both factor and continuous: {both}")
+
+    types: Dict[str, str] = {}
+    ambiguous: List[str] = []
+    for column in covariates:
+        values = sample_meta[column]
+        is_numeric = (pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values))
+        if column in factor_covariates:
+            types[column] = 'factor'
+        elif column in continuous_covariates:
+            if not is_numeric:
+                _die(f"--continuous-covariates {column!r}: the column is not numeric ({values.dtype})")
+            types[column] = 'continuous'
+        elif not is_numeric:
+            types[column] = 'factor'
+        else:
+            present = values.dropna().astype(float)
+            if len(present) and np.all(np.mod(present, 1) == 0):
+                ambiguous.append(column)
+            else:
+                types[column] = 'continuous'
+    if ambiguous:
+        _die(f"covariate(s) {ambiguous} hold whole numbers only. An integer code (batch, plate, lane) "
+             f"is a factor; an age or a count is continuous. Say which with "
+             f"--factor-covariates {','.join(ambiguous)} or --continuous-covariates {','.join(ambiguous)}.")
+    for column, kind in types.items():
+        if kind == 'continuous' and sample_meta[column].isna().any():
+            _die(f"continuous covariate {column!r} is missing for "
+                 f"{int(sample_meta[column].isna().sum())} sample(s)")
+    return {column: types[column] for column in covariates}
+
+
+def design_formula(group_by: str, covariate_types: Dict[str, str]) -> str:
+    """The design as people read it: covariates first, the tested column last."""
+    terms = [f"{c} (continuous)" if kind == 'continuous' else c for c, kind in covariate_types.items()]
+    return '~ ' + ' + '.join(terms + [group_by])
 
 
 def build_pseudobulk(
@@ -237,7 +293,7 @@ def run_deseq2(
     counts_df: pd.DataFrame,
     sample_meta: pd.DataFrame,
     group_by: str,
-    covariates: List[str],
+    covariate_types: Dict[str, str],
     reference: Optional[str],
     n_cpus: int,
 ) -> Tuple[pd.DataFrame, List[str], str]:
@@ -257,21 +313,22 @@ def run_deseq2(
     from pydeseq2.ds import DeseqStats                                  # noqa: WPS433
     from pydeseq2.default_inference import DefaultInference             # noqa: WPS433
 
-    # Factors as strings; numeric covariates stay numeric (continuous terms of the design).
-    metadata = sample_meta.copy()
-    continuous = [c for c in numeric_covariates(metadata, covariates) if c != group_by]
-    for col in [group_by] + covariates:
-        if col in continuous:
-            metadata[col] = metadata[col].astype(float)
-            if metadata[col].isna().any():
-                _die(f"numeric covariate {col!r} is missing for "
-                     f"{int(metadata[col].isna().sum())} sample(s)")
+    # pydeseq2 0.5 reads factor vs continuous from the dtype: factors go in as strings, continuous
+    # covariates as floats. Columns are renamed to plain identifiers so any obs name is a valid formula term.
+    covariates = [c for c in covariate_types if c != group_by]
+    term_names = {column: f'covariate_{i}' for i, column in enumerate(covariates, start=1)}
+    term_names[group_by] = 'tested_group'
+    metadata = pd.DataFrame(index=sample_meta.index)
+    for column, term in term_names.items():
+        if covariate_types.get(column) == 'continuous':
+            metadata[term] = sample_meta[column].astype(float)
         else:
-            metadata[col] = metadata[col].astype(str)
+            metadata[term] = sample_meta[column].astype(str)
+    continuous = [c for c in covariates if covariate_types[c] == 'continuous']
     if continuous:
         print(f"  continuous covariates: {continuous}")
 
-    levels = sorted(metadata[group_by].unique())
+    levels = sorted(metadata['tested_group'].unique())
     if len(levels) < 2:
         _die(f"--group-by {group_by!r} has only {len(levels)} level(s) after filtering: "
              f"{levels}.  At least 2 are needed for a contrast.")
@@ -282,7 +339,7 @@ def run_deseq2(
         _die(f"--reference {reference!r} is not a value of {group_by!r}. "
              f"Available: {levels}")
 
-    print(f"  pydeseq2 design: ~ {' + '.join(covariates + [group_by])}  "
+    print(f"  pydeseq2 design: {design_formula(group_by, {c: covariate_types[c] for c in covariates})}  "
           f"(reference={reference!r})")
     print(f"  pydeseq2 fit on {counts_df.shape[0]} samples × {counts_df.shape[1]} genes …")
     t_start = time.time()
@@ -290,9 +347,7 @@ def run_deseq2(
     dds = DeseqDataSet(
         counts=counts_df,
         metadata=metadata,
-        design_factors=covariates + [group_by],
-        continuous_factors=continuous or None,
-        ref_level=[group_by, reference],
+        design='~' + ' + '.join([term_names[c] for c in covariates] + ['tested_group']),
         refit_cooks=True,
         inference=inference,
         quiet=True,
@@ -308,7 +363,7 @@ def run_deseq2(
         print(f"  extracting contrast: {level} vs {reference}")
         ds = DeseqStats(
             dds,
-            contrast=[group_by, level, reference],
+            contrast=['tested_group', level, reference],
             inference=inference,
             quiet=True,
         )
@@ -354,6 +409,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--covariates', default='',
                    help="Comma-separated obs columns to include in the design "
                         "matrix as covariates (e.g. 'sex,tissue'). Optional.")
+    p.add_argument('--factor-covariates', default='',
+                   help="Comma-separated covariates to treat as factors even when numeric "
+                        "(an integer-coded batch, plate or lane).")
+    p.add_argument('--continuous-covariates', default='',
+                   help="Comma-separated numeric covariates to treat as continuous terms when they hold "
+                        "whole numbers only (an age in years, a count). A whole-number covariate named in "
+                        "neither option stops the run.")
     p.add_argument('--reference', default=None,
                    help="Reference level of --group-by. Default: first alphabetically.")
     p.add_argument('--counts-layer', default='counts',
@@ -398,6 +460,8 @@ def main() -> None:
 
     pseudobulk_cols = [c.strip() for c in args.pseudobulk_by.split(',') if c.strip()]
     covariates     = [c.strip() for c in args.covariates.split(',') if c.strip()]
+    factor_covariates     = [c.strip() for c in args.factor_covariates.split(',') if c.strip()]
+    continuous_covariates = [c.strip() for c in args.continuous_covariates.split(',') if c.strip()]
     subset = _parse_subset(args.subset)
 
     config = get_config()
@@ -461,6 +525,10 @@ def main() -> None:
     for row in sample_meta[args.group_by].value_counts().sort_index().items():
         print(f'    {row[0]:15s} {row[1]:>4d}')
 
+    covariate_types = resolve_covariate_types(sample_meta, [c for c in covariates if c != args.group_by],
+                                              factor_covariates, continuous_covariates)
+    print(f"  design:        {design_formula(args.group_by, covariate_types)}")
+
     if args.dry_run:
         print(f"\nDRY RUN — would now run DESeq2 on {counts_df.shape[0]} samples × {counts_df.shape[1]} genes.")
         print('Exiting before fit + write.')
@@ -471,7 +539,7 @@ def main() -> None:
     results_df, contrasts, reference = run_deseq2(
         counts_df, sample_meta,
         group_by=args.group_by,
-        covariates=covariates,
+        covariate_types=covariate_types,
         reference=args.reference,
         n_cpus=args.n_cpus,
     )
@@ -493,7 +561,7 @@ def main() -> None:
         subset_filter=subset if subset else None,
         source=(f"ant-de-pseudobulk: h5ad={h5ad_entry.h5ad_path.name}, "
                 f"group_by={args.group_by}, pseudobulk_by={pseudobulk_cols}, "
-                f"covariates={covariates}, reference={reference}"),
+                f"design={design_formula(args.group_by, covariate_types)}, reference={reference}"),
         created_at=datetime.now(timezone.utc),
     )
 
