@@ -2632,7 +2632,11 @@ class AnnotationWriter:
     __pending_cols rows are all rolled back.
 
     Locking: a cooperative flock on `<duckdb>.lock` prevents two writers.
-    ant-serve's read-only connections are unaffected (DuckDB MVCC).
+    DuckDB does not let a second process open a file read/write while
+    another process (ant-serve) holds it open read-only, so the writer asks
+    ant-serve to close the file first (POST /admin/release/{db_id}) and to
+    reopen it afterwards (/admin/restore). With no ant-serve reachable the
+    open fails while any other process holds the file.
 
     Refuses to open if `<duckdb>.rebuilding` sidecar exists (set by ant-convert).
     """

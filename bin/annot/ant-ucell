@@ -28,7 +28,7 @@ maxRank). The cap limits the influence of the long tail of zero (tied)
 ranks on sparse single-cell data.
 
 Differences from ant-aucell:
-  - Algorithm: Mann-Whitney U on full ranks (UCell) vs AUC with top-5% threshold (AUCell).
+  - Algorithm: Mann-Whitney U on ranks capped at maxRank (UCell) vs AUC with top-5% threshold (AUCell).
   - Dependencies: pure numpy/scipy — no pyscenic/ctxcore required.
   - Source string in scores.parquet: 'ucell' (not 'aucell').
   - Input: the dataset's duckdb layer (by-cell parquet sidecar), not the h5ad.

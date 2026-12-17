@@ -294,7 +294,9 @@ and `lib/config.py` (anthive.yaml loader).
   (CVE-2023-47248). At most `VISIBILITY_KINDS`
   entries per name stay (about 1.4 GB per visitor kind on the dev store). Untested
   summaries are never stored (their reason can come from the run logs). A key input you add to a
-  build must go into its disk key too; a change in `lib/` invalidates everything by itself. Clearing:
+  build must go into its disk key too; a change in a `lib/` module the facet build imports
+  invalidates everything by itself (`warm_cache.cache_closure`), but a module or data file it reads by
+  computed name must be added to `CACHE_ROOTS` or named literally. Clearing:
   delete the folder (the next start rebuilds). Tests: `tests/test_warm_cache.py`, the `disk cache`
   section of `tests/test_facet_results.py`.
 - **Catalog scan** walks the store with `lib/h5adstore.catalog_dataset_mds` (2.46.1), the same helper
