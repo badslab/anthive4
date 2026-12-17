@@ -235,8 +235,8 @@ def run_derivation(entry, spec: Dict[str, Any], source: str, args: argparse.Name
             print(f'  {entry.db_id}: .md has uncommitted changes, md edit skipped')
             return
         text = entry.md_path.read_text(encoding='utf-8')
-        entry.md_path.write_text(
-            md_edit.apply_edits(text, md_operations(md_yaml, spec, source, args.date)), encoding='utf-8')
+        metadata.atomic_write_text(entry.md_path,
+                                   md_edit.apply_edits(text, md_operations(md_yaml, spec, source, args.date)))
 
 
 def run_basis_only(entry, md_yaml: Dict[str, Any], args: argparse.Namespace) -> bool:
@@ -251,9 +251,8 @@ def run_basis_only(entry, md_yaml: Dict[str, Any], args: argparse.Namespace) -> 
     note = AUTHOR_NOTE_OVERRIDES.get(entry.group_id)
     change = 'disease_basis: author_dx (the author\'s own disease labels' + (f'; {note}' if note else '') + ')'
     text = entry.md_path.read_text(encoding='utf-8')
-    entry.md_path.write_text(md_edit.apply_edits(text, [
-        md_edit.set_top('disease_basis', 'author_dx'), md_edit.bump_version([change], args.date)]),
-        encoding='utf-8')
+    metadata.atomic_write_text(entry.md_path, md_edit.apply_edits(text, [
+        md_edit.set_top('disease_basis', 'author_dx'), md_edit.bump_version([change], args.date)]))
     return True
 
 

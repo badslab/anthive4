@@ -369,6 +369,7 @@ class H5adMerger:
 
     # one dataset --------------------------------------------------------------
     def merge_one(self, db_id: str, md: Path, pending: Sequence[Dict[str, Any]]) -> MergeResult:
+        import durable_io  # noqa: PLC0415
         import h5py  # noqa: PLC0415
         import ingest_versions  # noqa: PLC0415
         import md_edit  # noqa: PLC0415
@@ -434,7 +435,7 @@ class H5adMerger:
             edited = md_edit.apply_edits(text, [md_edit.set_top('sha256', sha_after),
                                                 md_edit.bump_version(lines, today, classification.part,
                                                                      previous_sha256=sha_before)])
-            new_md.write_text(edited, encoding='utf-8')
+            durable_io.durable_write_text(new_md, edited)      # a new inode, never a linked one (#86)
             new_version = str(read_md_meta(new_md).get('version') or '')
             journal = SwapJournal(self.journal_dir, name, dataset_dir, meta={
                 'post_pending': True, 'kind': 'h5ad_merge', 'db_id': db_id, 'md': str(md), 'columns': columns,

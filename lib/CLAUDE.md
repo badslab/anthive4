@@ -144,7 +144,8 @@ it over the name (`durable_io`). A tool that must write in place checks
 `st_nlink == 1` first and refuses (or unlinks its own name and starts a new
 file) otherwise. Current checks: `_download_resumable` in
 `ingest_pipeline.py` (unlinks a linked cache file before a new pull);
-`bin/ingest/ant-merge-h5ad` and `h5ad_merge.py` write a copy and rename it.
+`bin/ingest/ant-merge-h5ad` and `h5ad_merge.py` write a copy and rename it. `.md` files are written with `metadata.atomic_write_text` (or `durable_io` for staged copies);
+`tests/test_hard_link_writers.py` fails on a `*md*.write_text(` and on `'r+'` / `pwrite` outside its allowlist.
 
 ## Tests
 `tests/test_annotation_writer.py`, `test_ant_annotate_cli.py`,

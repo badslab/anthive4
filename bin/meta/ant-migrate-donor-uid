@@ -66,7 +66,7 @@ script_dir = Path(__file__).resolve().parent
 sys.path.insert(0, str(script_dir.parent.parent / 'lib'))
 
 from config import get_data_folder  # type: ignore  # noqa: E402
-from metadata import MetadataError, get_api_config  # type: ignore  # noqa: E402
+from metadata import MetadataError, atomic_write_text, get_api_config  # type: ignore  # noqa: E402
 from obs_derive_forms import derive_form, load_crosswalk, normalize_value  # type: ignore  # noqa: E402
 
 TARGET = 'ant_donor_uid'
@@ -299,7 +299,7 @@ def main() -> int:
         if not args.quiet:
             print(f'{"WOULD " if args.dry_run else ""}{kind:9s} {rel}: {detail}')
         if not args.dry_run:
-            md_path.write_text(new_text)
+            atomic_write_text(md_path, new_text)
 
     print()
     print(f'{"Dry run" if args.dry_run else "Done"}: {store}')

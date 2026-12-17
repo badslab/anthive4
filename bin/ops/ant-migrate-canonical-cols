@@ -40,6 +40,7 @@ script_dir = Path(__file__).resolve().parent
 lib_dir = script_dir.parent.parent / 'lib'
 sys.path.insert(0, str(lib_dir))
 
+from metadata import atomic_write_text   # type: ignore  # noqa: E402
 from canonical_columns import (   # type: ignore
     LEGACY_ALIASES,
     LEGACY_BARE_TAGS,
@@ -152,7 +153,7 @@ def _rewrite_file(path: Path, dry_run: bool) -> list[str]:
         return []
     new_text = f'---\n{fm_new.rstrip()}\n---\n' + text[match.end():]
     if not dry_run:
-        path.write_text(new_text)
+        atomic_write_text(path, new_text)
     return diagnostics
 
 

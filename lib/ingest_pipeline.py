@@ -1442,7 +1442,7 @@ class Pipeline:
                                                   ingest=ingest, extra_caveats=extra_caveats, set_keys=seed_keys)
             except Exception as exc:  # noqa: BLE001 - md_edit refuses an edit it cannot verify
                 raise Blocked('needs_decision', f'the store .md cannot be edited safely ({exc}); update it by hand')
-            staged_md.write_text(new_text)
+            durable_io.durable_write_text(staged_md, new_text)      # a new inode, never a linked one (#86)
             outcome.kind = f'update_{plan.part}' if data_changed else 'update_patch'
             outcome.rebuilt = outcome.rebuilt and not data_changed      # a minor update converts anyway
             outcome.version = str(parse_md_file(staged_md)[0].get('version'))

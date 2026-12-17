@@ -186,7 +186,7 @@ def main() -> int:
             args.date))
         new_text = md_edit.apply_edits(text, operations)
         if not args.dry_run:
-            entry.md_path.write_text(new_text, encoding='utf-8')
+            metadata.atomic_write_text(entry.md_path, new_text)
         changed += 1
     print(f'changed {changed}, unchanged {unchanged}, units {counts}')
     if skipped_dirty:
