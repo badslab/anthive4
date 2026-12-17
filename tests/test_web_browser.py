@@ -4074,6 +4074,43 @@ def test_group_static_download_rejects_hidden_suffix(client, tmp_path, monkeypat
     assert resp.status_code == 404
 
 
+def test_group_static_download_accepts_hash_percent_and_space(client, tmp_path, monkeypatch):
+    # GitLab #72: the static file name never reaches an API path, so `#`, `%` and spaces are allowed. The
+    # collection page lists such a file; its link (urlencode: `#` -> %23, `%` -> %25) must download it.
+    static = tmp_path / "GroupA" / "static"
+    static.mkdir(parents=True)
+    files = {"Table S1 #2.xlsx": b"table-bytes", "top 5%.csv": b"a,b\n1,2\n"}
+    for name, payload in files.items():
+        (static / name).write_bytes(payload)
+    monkeypatch.setattr(browser, "_H5ADSTORE_ROOT", tmp_path)
+    page = client.get("/browse/GroupA").text
+    hrefs = re.findall(r'href="(/browse/GroupA/static/[^"]+)"', page)
+    assert sorted(hrefs) == ["/browse/GroupA/static/Table%20S1%20%232.xlsx", "/browse/GroupA/static/top%205%25.csv"]
+    for href, payload in zip(sorted(hrefs), [files["Table S1 #2.xlsx"], files["top 5%.csv"]]):
+        resp = client.get(href)
+        assert resp.status_code == 200, href
+        assert resp.content == payload
+
+
+@pytest.mark.parametrize("url", [
+    "/browse/GroupA/static/%2E%2E",            # `..`
+    "/browse/GroupA/static/%2E",               # `.`
+    "/browse/GroupA/static/.hidden.txt",        # hidden file
+    "/browse/GroupA/static/a%5Cb.txt",          # backslash
+    "/browse/GroupA/static/ok%01.txt",          # control character
+])
+def test_group_static_download_refuses_unsafe_names(client, tmp_path, monkeypatch, url):
+    static = tmp_path / "GroupA" / "static"
+    static.mkdir(parents=True)
+    for name in (".hidden.txt", "a\\b.txt", "ok\x01.txt"):
+        (static / name).write_text("no")
+    (tmp_path / "GroupA" / "secret.txt").write_text("secret")
+    monkeypatch.setattr(browser, "_H5ADSTORE_ROOT", tmp_path)
+    resp = client.get(url)
+    assert resp.status_code == 404
+    assert resp.text != "no"
+
+
 # ── template structural tests for the unified icon + folder reorg + dataset id ──
 
 def test_landing_uses_unified_icon(client):

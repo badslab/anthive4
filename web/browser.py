@@ -683,6 +683,7 @@ except Exception:  # config unavailable (tests import this module bare)
 # ── misc helpers ───────────────────────────────────────────────────────────────
 
 _PATH_PARAM_BAD = re.compile(r'[?#%\\\x00-\x1f\x7f]')
+_CONTROL_CHARS = re.compile(r'[\x00-\x1f\x7f]')
 
 
 def _path_param(value: str) -> str:
@@ -3623,13 +3624,16 @@ def _collection_visible(request: Request, group_key: str) -> bool:
 def group_static_download(request: Request, browse_id: str, filename: str):
     """Serve a file from ``data/h5adstore/{group}/static/`` as a download.
 
-    Safety: rejects any name that would escape the static dir (path segments,
-    absolute paths) or that matches the sitewide hidden-download filter. The
-    file must actually live under the resolved static directory."""
+    Safety: ``browse_id`` goes into API paths and passes ``_path_param``. ``filename`` never does,
+    so it gets file-name rules instead (GitLab #72): ``#``, ``%`` and spaces are fine (the
+    collection page lists such files), but an empty name, ``.``, ``..``, ``/``, backslash, control
+    characters, hidden names and the sitewide hidden-download filter are refused. It is not
+    unquoted again. The file must actually live under the resolved static directory."""
     from fastapi import HTTPException
     group_id = _path_param(browse_id)
-    name = _path_param(filename)
-    if '/' in name or '\\' in name or name in ('.', '..') or _is_download_hidden(name):
+    name = filename
+    if (not name or name in ('.', '..') or '/' in name or '\\' in name or _CONTROL_CHARS.search(name)
+            or name.startswith('.') or _is_download_hidden(name)):
         raise HTTPException(status_code=404, detail="not found")
     resolved = _resolve_static_dir(group_id, request.app.state.api_url)
     if resolved is None or not _collection_visible(request, group_id):
