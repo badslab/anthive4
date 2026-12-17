@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["ruamel.yaml>=0.18", "bcrypt>=4.1", "pyyaml>=6.0"]
+# dependencies = ["ruamel.yaml", "bcrypt>=4.1", "pyyaml>=6.0"]
 # ///
 """ant-edituser — edit (or inspect) an existing Authelia user.
 

@@ -4,7 +4,7 @@
 # dependencies = [
 #   "pyyaml>=6.0",
 #   "bcrypt>=4.1",
-#   "ruamel.yaml>=0.18",
+#   "ruamel.yaml",
 # ]
 # ///
 """ant-stack: deploy anthive as a docker compose stack from one site.yaml.

@@ -67,3 +67,11 @@ def test_one_off_command_does_not_wait(tmp_path):
     assert result.returncode == 64
     assert 'waiting' not in result.stderr
     assert elapsed < 5
+
+
+def test_accounts_role_needs_its_config_and_backs_off(tmp_path):
+    result, elapsed = _run(tmp_path, 'accounts', ANTHIVE_FATAL_BACKOFF='1')
+    assert result.returncode == 64
+    assert 'FATAL: ANTHIVE_CONFIG is not set' in result.stderr and 'waiting 1s' in result.stderr
+    assert elapsed >= 1
+    assert 'exec python bin/api/ant-accounts --host 0.0.0.0 --port 8095' in ENTRYPOINT.read_text()

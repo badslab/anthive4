@@ -3,6 +3,7 @@
 #   api    ant-serve (REST API)          docker/entrypoint.sh api
 #   web    ant-browse (web UI)           docker/entrypoint.sh web
 #   mcp    ant-mcp (MCP server)          docker/entrypoint.sh mcp
+#   accounts ant-accounts (local Authelia accounts, admin page) docker/entrypoint.sh accounts
 #   static copy the static bundles (JupyterLite, 404 page, Caddy config)
 #          into the shared volumes, then exit
 #   all    single-container mode (api + web + caddy under ant-supervisor)
