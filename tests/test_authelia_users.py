@@ -437,13 +437,13 @@ def test_login_derivation_skips_yaml_words():
     assert au.candidate_logins('nina.olsen@example.org')[0] == 'nolsen'     # the initials would be "no"
 
 
-INVISIBLE = ['‪', '‫', '‬', '‭', '‮', '⁦', '⁧', '⁨', '⁩',
-             '​', '‌', '‍', '‎', '‏', '﻿']
+INVISIBLE = ['\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069',
+             '\u200b', '\u200c', '\u200d', '\u200e', '\u200f', '\ufeff']
 
 
 @pytest.mark.parametrize('char', INVISIBLE)
 def test_display_names_refuse_bidi_and_zero_width_characters(char):
-    # "Jane ‮eod" shows as "Jane doe" reversed; a zero-width space makes two names look the same.
+    # "Jane \u202eeod" shows as "Jane doe" reversed; a zero-width space makes two names look the same.
     for name in (f"Jane{char} Doe", f"{char}Jane Doe", f"Jane Doe{char}x"):
         with pytest.raises(AccountError) as caught:
             au.validate_display_name(name)
