@@ -88,6 +88,27 @@ def deposit(env, service, identity=ALICE, complete=True, **kwargs):
     return response['deposit_id']
 
 
+def test_no_address_reaches_the_store_when_the_login_is_one(tmp_path, mailbox):
+    """A site whose logins are e-mail addresses, and a sidecar depositor with an address in it (GitLab #55)."""
+    env, service, _ = make_env(tmp_path)
+    (env.store / '.git').mkdir()
+    carol = dd.Identity(user='carol.jones@uni.example', name='carol.jones@uni.example', email='carol.jones@uni.example')
+    deposit(env, service, identity=carol, sidecar_extra={'depositor': 'Mallory <m@evil.example>',
+                                                          'depositor_email': 'm@evil.example'})
+    assert env.poll_twice() == {'live': 1}
+    md_text = (env.store / GROUP / 'micro.md').read_text()
+    md = yaml.safe_load(md_text.split('---\n')[1])
+    assert md['ingest']['deposit']['user'] == 'carol.jones'
+    assert md['ingest']['depositor'] == 'carol.jones'
+    assert any('by carol.jones (deposit' in change for change in md['changelog'][-1]['changes'])
+    assert any('[e-mail removed]' in change for change in md['changelog'][-1]['changes'])
+    sidecar = (env.store / GROUP / 'micro.h5ad.mus').read_text()
+    for text in (md_text, sidecar):
+        assert '@uni.example' not in text and 'evil' not in text
+    for command in env.runner.commands:
+        assert not any('@uni.example' in part or 'evil.example' in part for part in command), command
+
+
 def test_a_completed_deposit_is_published_with_the_login_as_depositor(tmp_path, mailbox):
     env, service, _ = make_env(tmp_path)
     (env.store / '.git').mkdir()
@@ -103,7 +124,9 @@ def test_a_completed_deposit_is_published_with_the_login_as_depositor(tmp_path, 
     sidecar = (env.store / GROUP / 'micro.h5ad.mus').read_text()
     assert 'depositor=Alice Smith (alice)' in sidecar and 'depositor_email' not in sidecar
     assert 'Mallory' not in sidecar and 'evil' not in sidecar
-    assert 'alice@example.org' not in (env.store / GROUP / 'micro.md').read_text()
+    md_text = (env.store / GROUP / 'micro.md').read_text()
+    assert 'alice@example.org' not in md_text
+    assert 'evil' not in md_text                                         # the sidecar's depositor_email (#55)
     commit = next(cmd for cmd in env.runner.commands if 'commit' in cmd and '--author' in cmd)
     assert commit[commit.index('--author') + 1] == env.pipeline.config.git_identity
     message = commit[commit.index('-m') + 1]

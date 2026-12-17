@@ -835,3 +835,12 @@ def test_a_resumable_pull_never_mixes_two_objects(tmp_path, monkeypatch):
     with pytest.raises(ingest_pipeline.TransientError, match='changed during the pull'):
         ingest_pipeline._download_resumable(s3, 'b', 'k', pulled, 14, etag='aaa')
     assert not pulled.exists() and not progress.exists()
+
+
+def test_depositor_note_never_quotes_an_address():
+    """GitLab #55: a depositor that is not a plain name is quoted, but without any e-mail address in it."""
+    import ingest_md_fill  # noqa: PLC0415
+
+    note = ingest_md_fill.depositor_note({'depositor': 'Mallory <m@evil.example>', 'depositor_email': 'm@evil.example'})
+    assert note is not None and 'evil' not in note and '[e-mail removed]' in note
+    assert ingest_md_fill.scrub_emails('a.b+c@x.y.z, (d@e.f)') == '[e-mail removed], ([e-mail removed])'

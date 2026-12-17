@@ -420,14 +420,20 @@ def parse_sidecar_text(text: str) -> Dict[str, str]:
     return pairs
 
 
+def deposit_login(user: Any) -> str:
+    """The login as the store may show it: a login that is an e-mail address keeps only its part before the
+    ``@``, and only letters, digits, ``.``, ``_`` and ``-`` stay (GitLab #55). Used for every place a login
+    reaches the ``.md``, the store ``.mus`` or the store's git history."""
+    return re.sub(r'[^\w.-]', '', str(user or '').split('@')[0])[:80]
+
+
 def deposit_identity(deposit: Optional[Dict[str, Any]]) -> Optional[str]:
     """``Name (login)`` of an API deposit's depositor, or the login alone, for the store ``.mus``, the ``.md``
     and the commit message. Never the e-mail (GitLab #55): it stays in ``deposits.sqlite``. A login that is
     an e-mail address keeps only its part before the ``@``."""
     if not deposit:
         return None
-    login = str(deposit.get('user') or '').split('@')[0]
-    login = re.sub(r'[^\w.-]', '', login)[:80]
+    login = deposit_login(deposit.get('user'))
     name = md_fill.depositor_name({'depositor': deposit.get('name') or ''})
     if name and '@' not in name:
         return f'{name} ({login})' if login and login != name else name
@@ -1179,11 +1185,13 @@ class Pipeline:
             # identity from the API deposit (the login), never from the sidecar
             depositor = deposit_identity(deposit)
             ingest = md_fill.ingest_block(cfg.route, item.h5ad.key, item.h5ad.etag, depositor, today)
-            ingest['deposit'] = {'id': deposit.get('id'), 'user': deposit.get('user')}
-            stated = ' '.join(str(sidecar.get(key) or '') for key in md_fill.DEPOSITOR_KEYS).strip()
-            notes = [f'Deposited through the API by {deposit.get("user")} (deposit {deposit.get("id")}).']
+            login = deposit_login(deposit.get('user'))
+            ingest['deposit'] = {'id': deposit.get('id'), 'user': login}
+            # only the stated name is quoted, never depositor_email nor an address inside the name (GitLab #55)
+            stated = str(sidecar.get('depositor') or '').strip()
+            notes = [f'Deposited through the API by {login} (deposit {deposit.get("id")}).']
             if stated:
-                cleaned = ''.join(char for char in stated if char.isprintable())[:120]
+                cleaned = md_fill.scrub_emails(stated)[:120]
                 notes.append(f'The sidecar names the depositor {cleaned!r}; the API login was recorded instead.')
         else:
             depositor = md_fill.depositor_name(sidecar)          # the name only, never the e-mail (#55)
@@ -2202,7 +2210,7 @@ class Pipeline:
             added = [study for study in studies if study not in clashes]
 
             def change_text(archived: List[str]) -> str:
-                return (f'DE through the deposit {deposit.get("id")} by {deposit.get("user")}: '
+                return (f'DE through the deposit {deposit.get("id")} by {deposit_login(deposit.get("user"))}: '
                         + (f'added {", ".join(added)}' if added else '')
                         + ('; ' if added and clashes else '')
                         + (f'replaced {", ".join(clashes)} (previous archived at {", ".join(archived) or "-"})'

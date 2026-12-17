@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tupl
 import artefact_deposit as rules
 import artefacts
 import dataset_deposit
-from ingest_pipeline import ObjInfo, TransientError, delete_consumed, ensure_inside, writer_lock
+from ingest_pipeline import ObjInfo, TransientError, delete_consumed, deposit_login, ensure_inside, writer_lock
 
 FINAL = ('live', 'held', 'failed', 'needs_decision', 'rejected')
 MAX_ATTEMPTS = 8
@@ -1459,7 +1459,10 @@ class ArtefactPublisher:
         if record and record.get('user'):
             # never the depositor's e-mail: the store and its remotes are widely shared (GitLab #55); the
             # login is the author, with the anthive placeholder domain
-            author = ['--author', f'{record.get("name") or record["user"]} <{record["user"]}@anthive>']
+            # (a login that is an address keeps its local part, a display name that is not a plain name is dropped)
+            from ingest_md_fill import depositor_name  # noqa: PLC0415
+            login = deposit_login(record['user']) or 'depositor'
+            author = ['--author', f'{depositor_name({"depositor": record.get("name")}) or login} <{login}@anthive>']
         add = self.run(['git', '-C', self.store_root, 'add', '-A', '-f', '--', *rel])
         if add.returncode == 0:
             result = self.run(['git', '-C', self.store_root, '-c', f'user.name={name.strip()}', '-c',

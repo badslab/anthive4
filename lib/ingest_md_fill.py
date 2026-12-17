@@ -400,13 +400,25 @@ def depositor_name(sidecar: Dict[str, Any]) -> Optional[str]:
     return name if name and _NAME_RE.fullmatch(name) else None
 
 
+_EMAIL_RE = re.compile(r'[^\s<>()\[\]"\',;:]+@[^\s<>()\[\]"\',;:]+')
+
+
+def scrub_emails(text: str) -> str:
+    """``text`` with every e-mail address replaced by ``[e-mail removed]`` and non-printable characters dropped.
+
+    For sidecar text quoted into the ``.md`` or a commit message: those files travel to the S3 catalog and the
+    store's git remotes, so no address may reach them (GitLab #55)."""
+    printable = ''.join(char for char in str(text) if char.isprintable())
+    return _EMAIL_RE.sub('[e-mail removed]', printable)
+
+
 def depositor_note(sidecar: Dict[str, Any]) -> Optional[str]:
     """Changelog line for a depositor name that is stated but not a plain name (so not recorded). The e-mail is
-    never quoted (GitLab #55)."""
+    never quoted (GitLab #55), neither the ``depositor_email`` key nor an address written into ``depositor``."""
     raw = str(sidecar.get('depositor') or '').strip()
     if not raw or depositor_name(sidecar):
         return None
-    cleaned = ''.join(char for char in raw if char.isprintable())[:120]
+    cleaned = scrub_emails(raw)[:120]
     return f'Depositor as stated in the sidecar (not a plain name, not recorded): {cleaned!r}.'
 
 
