@@ -400,7 +400,7 @@ def depositor_name(sidecar: Dict[str, Any]) -> Optional[str]:
     return name if name and _NAME_RE.fullmatch(name) else None
 
 
-_EMAIL_RE = re.compile(r'[^\s<>()\[\]"\',;:]+@[^\s<>()\[\]"\',;:]+')
+_EMAIL_IN_TEXT_RE = re.compile(r'[^\s<>()\[\]"\',;:]+@[^\s<>()\[\]"\',;:]+')
 
 
 def scrub_emails(text: str) -> str:
@@ -409,7 +409,7 @@ def scrub_emails(text: str) -> str:
     For sidecar text quoted into the ``.md`` or a commit message: those files travel to the S3 catalog and the
     store's git remotes, so no address may reach them (GitLab #55)."""
     printable = ''.join(char for char in str(text) if char.isprintable())
-    return _EMAIL_RE.sub('[e-mail removed]', printable)
+    return _EMAIL_IN_TEXT_RE.sub('[e-mail removed]', printable)
 
 
 def depositor_note(sidecar: Dict[str, Any]) -> Optional[str]:
