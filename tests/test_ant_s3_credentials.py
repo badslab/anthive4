@@ -82,3 +82,17 @@ def test_set_secret_key_refuses_argv_and_reads_stdin(ant_s3, monkeypatch, capsys
 def test_set_other_keys_still_take_a_value(ant_s3):
     ant_s3.cmd_set({}, argparse.Namespace(key='bucket', value='my-bucket'))
     assert yaml.safe_load(ant_s3.CREDENTIALS_FILE.read_text())['bucket'] == 'my-bucket'
+
+
+def test_the_default_region_does_not_override_the_environment_or_saved_settings(ant_s3, tmp_path, monkeypatch):
+    """anthive.default.yaml's region: us-east-1 used to win over ANT_S3_REGION and `ant_s3 set region` (GitLab #75)."""
+    _config(tmp_path, monkeypatch, {'bucket': 'sync-bucket'})
+    monkeypatch.setenv('ANT_S3_REGION', 'fsn1')
+    config = ant_s3.load_config()
+    assert config['region'] == 'fsn1' and config['bucket'] == 'sync-bucket'
+    monkeypatch.delenv('ANT_S3_REGION')
+    ant_s3.CREDENTIALS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ant_s3.CREDENTIALS_FILE.write_text(yaml.safe_dump({'region': 'nbg1'}))
+    assert ant_s3.load_config()['region'] == 'nbg1'
+    _config(tmp_path, monkeypatch, {'bucket': 'sync-bucket', 'region': 'eu-central-1'})
+    assert ant_s3.load_config()['region'] == 'eu-central-1'          # a region the site sets still wins

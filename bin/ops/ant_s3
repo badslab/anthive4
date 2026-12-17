@@ -127,12 +127,16 @@ def _find_anthive_yaml() -> dict:
         sys.path.insert(0, str(lib_dir))
     import config as anthive_config  # noqa: PLC0415
     try:
-        block = anthive_config.load_config().get('s3') or {}
+        anthive_config.load_config()                 # validates the site config: a broken one is an error
+        block = anthive_config.load_user_config().get('s3') or {}
     except anthive_config.ConfigError as exc:
         print(f'ERROR: cannot load the anthive config:\n{exc}', file=sys.stderr)
         sys.exit(2)
     if not isinstance(block, dict):
         return {}
+    # Only what the site config itself sets: the merged config carries anthive.default.yaml's
+    # region: us-east-1, which overrode ANT_S3_REGION and a region saved with `ant_s3 set region`
+    # (GitLab #75). Without any region the client still uses us-east-1 (get_client).
     return {key: block[key] for key in _CRED_KEYS if block.get(key) not in (None, '')}
 
 
