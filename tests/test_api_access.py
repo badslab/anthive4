@@ -149,7 +149,7 @@ def _serve(tmp_path: Path, auth_mode: str = 'authelia', requires_auth: bool = Tr
         'get_internal_requires_auth': lambda cfg_arg=None: requires_auth,
         'dataset_access': dataset_access, 'parse_md_file': parse_md_file,
         'connection_pool': _FakePool(), 'AnthiveDB': _FakeDb, 'EvictedDatabaseError': RuntimeError,
-        'lib_de_storage': _FakeDe, 'time': __import__('time'), 'ConnectionPool': _FakePool,
+        'lib_de_storage': _FakeDe, 'time': __import__('time'), 'copy': __import__('copy'), 'ConnectionPool': _FakePool,
         'help_content': help_content, 'get_ui_settings': lambda cfg_arg=None: {},
         'facet_hidden_by_config': lambda facet, visible: bool(visible) and facet not in visible,
         '_facets_visible': lambda: [],

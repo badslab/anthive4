@@ -12957,7 +12957,7 @@ def refresh_views(db_id: str):
     Applies the release → open r/w → CREATE OR REPLACE VIEW → restore
     dance so an in-flight query completes cleanly.
     """
-    from anthive_db import build_obs_view_sql, safe_ident  # noqa: PLC0415
+    from anthive_db import build_obs_view_sql, safe_ident, ObsViewClashError  # noqa: PLC0415
     from metadata import parse_md_file, get_api_config, MetadataError  # noqa: PLC0415
     import duckdb as _duckdb  # noqa: PLC0415
 
@@ -12990,6 +12990,10 @@ def refresh_views(db_id: str):
         conn = _duckdb.connect(str(duckdb_path), read_only=False)
         try:
             rebuilt = []
+            # One transaction, and each view's SQL is built before its DROP:
+            # a public name with two sources (GitLab #23) is refused with the
+            # old views and tables untouched, not served as <name>_1.
+            conn.execute("BEGIN TRANSACTION")
             # Cache sibling column lists so obs_derive can reference the
             # other __obs* table (e.g. an obscat 'braak_stage' → obsnum
             # 'braak' derivation).
@@ -13041,16 +13045,23 @@ def refresh_views(db_id: str):
                         ).fetchall()]
                     except Exception:
                         sibling_cols = []
+                try:
+                    view_sql = build_obs_view_sql(
+                        view_name, underscore, cols, api_config,
+                        sibling_underscore_table=sibling_underscore,
+                        sibling_columns=sibling_cols,
+                        db_label=db_id,
+                        group_id=db_id.split('/', 1)[0],
+                        store_root=registry.data_folder,
+                        on_clash='raise',
+                    )
+                except ObsViewClashError as exc:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(409, detail={'error': 'public_name_clash', 'message': str(exc)})
                 conn.execute(f"DROP VIEW IF EXISTS {safe_ident(view_name)}")
-                conn.execute(build_obs_view_sql(
-                    view_name, underscore, cols, api_config,
-                    sibling_underscore_table=sibling_underscore,
-                    sibling_columns=sibling_cols,
-                    db_label=db_id,
-                    group_id=db_id.split('/', 1)[0],
-                    store_root=registry.data_folder,
-                ))
+                conn.execute(view_sql)
                 rebuilt.append(view_name)
+            conn.execute("COMMIT")
             conn.execute("CHECKPOINT")
         finally:
             conn.close()
@@ -13132,11 +13143,22 @@ async def set_api_config(db_id: str, request: Request):
     except MetadataError as exc:
         raise HTTPException(400, detail=str(exc))
 
+    previous_text = md_path.read_text(encoding='utf-8')
     write_md_file(md_path, yaml_dict, body_md)
     log.info("admin.api-config db_id=%s wrote %s", db_id, md_path.name)
 
-    # Rebuild views to make the new rename+hide live immediately.
-    return await asyncio.to_thread(refresh_views, db_id)
+    # Rebuild views to make the new rename+hide live immediately. A section
+    # the view builder refuses (two sources for one public name, GitLab #23)
+    # puts the previous .md back, so file and views stay in step.
+    try:
+        return await asyncio.to_thread(refresh_views, db_id)
+    except HTTPException as exc:
+        if exc.status_code == 409:
+            from metadata import atomic_write_text  # noqa: PLC0415
+            atomic_write_text(md_path, previous_text)
+            log.warning("admin.api-config db_id=%s refused (%s); %s restored",
+                        db_id, exc.detail, md_path.name)
+        raise
 
 
 @app.post("/admin/rescan", tags=["admin"], dependencies=[Depends(_require_admin_or_local)])

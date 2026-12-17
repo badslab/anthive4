@@ -40,7 +40,7 @@ sys.path.insert(0, str(lib_dir))
 from config import expand_value, get_config, get_convert_staging_dir
 from h5ad_utils import load_h5ad, H5ADError
 from metadata import parse_md_file, get_api_config, MetadataError
-from anthive_db import pending_state_diagnosis, build_obs_view_sql
+from anthive_db import pending_state_diagnosis, build_obs_view_sql, ObsViewClashError
 import duckdb_lock
 from obs_derive_forms import api_source_columns, group_id_for_md
 
@@ -375,6 +375,11 @@ def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
     # Dual-check pending-state guard BEFORE any destructive operation
     h5ad_obs_keys = set(adata.obs.columns)
     check_pending_state(duckdb_path, h5ad_obs_keys, force_discard_pending)
+
+    # Public column names of the views, also before any destructive step
+    # (GitLab #23): a clash in the api: section must not cost the served file.
+    add_api_source_columns(adata, metadata)
+    check_obs_view_names(adata, metadata, group_id or group_id_for_md(md_path))
 
     # Check if duckdb exists
     if duckdb_path.exists():
@@ -937,6 +942,72 @@ def add_api_source_columns(adata, metadata: Dict) -> List[str]:
     return added
 
 
+OBS_RESERVED_COLUMNS = {'cell_id', 'cell_name', 'gene_id', 'gene_name'}
+
+
+def stored_obs_columns(adata, metadata: Dict, kind: str, verbose: bool = False) -> List[str]:
+    """The ``<kind>_include`` columns ant-convert stores (kind ``obsnum`` or ``obscat``).
+
+    Keeps columns the h5ad has, in list order, without exact or
+    case-insensitive duplicates (DuckDB names are case-insensitive) and
+    without reserved names.
+    """
+    kept: List[str] = []
+    seen_lower = set()
+    for col in metadata.get(f'{kind}_include') or []:
+        if col not in adata.obs.columns or col in kept:
+            continue
+        if col.lower() in seen_lower:
+            if verbose:
+                print(f"  ⚠ Skipping obs column '{col}' (case-insensitive duplicate)")
+            continue
+        if col.lower() in OBS_RESERVED_COLUMNS:
+            if verbose:
+                print(f"  ⚠ Skipping obs column '{col}' (conflicts with reserved name)")
+            continue
+        kept.append(col)
+        seen_lower.add(col.lower())
+    return kept
+
+
+def obs_view_sqls(view_columns: Dict[str, List[str]], metadata: Dict,
+                  group_id: Optional[str]) -> List[str]:
+    """``CREATE VIEW`` statements of the obs views, refusing a public name clash.
+
+    ``view_columns`` maps ``obsnum`` / ``obscat`` to the stored columns
+    (with ``cell_id``). A new database has nothing to leave half done, so a
+    public name with two sources raises :class:`ObsViewClashError` instead
+    of being served as ``<name>_1`` (GitLab #23).
+    """
+    api_config = get_api_config(metadata)
+    sqls = []
+    for view_name, sibling_name in (('obsnum', 'obscat'), ('obscat', 'obsnum')):
+        if view_name not in view_columns:
+            continue
+        sibling_columns = view_columns.get(sibling_name)
+        sqls.append(build_obs_view_sql(
+            view_name, f'__{view_name}', view_columns[view_name], api_config,
+            sibling_underscore_table=f'__{sibling_name}' if sibling_columns else None,
+            sibling_columns=sibling_columns,
+            db_label=str(metadata.get('id') or metadata.get('title') or ''),
+            group_id=group_id,
+            on_clash='raise',
+        ))
+    return sqls
+
+
+def check_obs_view_names(adata, metadata: Dict, group_id: Optional[str]) -> None:
+    """Refuse, before anything is written, an ``api:`` section whose views would clash."""
+    planned = {kind: ['cell_id'] + cols for kind in ('obsnum', 'obscat')
+               if (cols := stored_obs_columns(adata, metadata, kind))}
+    try:
+        obs_view_sqls(planned, metadata, group_id)
+    except ObsViewClashError as exc:
+        raise ConversionError(
+            f"ERROR: [ant-convert] {exc}.\n"
+            f"Nothing was written; the served database is unchanged") from exc
+
+
 def convert_observations(conn: duckdb.DuckDBPyConnection, adata, metadata: Dict,
                          group_id: Optional[str] = None) -> None:
     """Convert observation (cell) annotations.
@@ -945,43 +1016,12 @@ def convert_observations(conn: duckdb.DuckDBPyConnection, adata, metadata: Dict,
     resolve against the configured store root.
     """
 
-    # Reserved column names that cannot be used
-    RESERVED_COLUMNS = {'cell_id', 'cell_name', 'gene_id', 'gene_name'}
     # view name -> stored columns (with cell_id), filled as tables are created
     view_columns: Dict[str, List[str]] = {}
 
     # Convert numerical observations
-    obsnum_cols = metadata.get('obsnum_include', [])
+    obsnum_cols = stored_obs_columns(adata, metadata, 'obsnum', verbose=True)
     if obsnum_cols:
-        # Filter to existing columns and remove duplicates (case-insensitive)
-        seen = set()
-        seen_lower = set()
-        filtered_cols = []
-
-        for col in obsnum_cols:
-            if col not in adata.obs.columns:
-                continue
-
-            # Check for exact duplicates
-            if col in seen:
-                continue
-
-            # Check for case-insensitive duplicates (DuckDB columns are case-insensitive)
-            if col.lower() in seen_lower:
-                print(f"  ⚠ Skipping obs column '{col}' (case-insensitive duplicate)")
-                continue
-
-            # Check for reserved column names
-            if col.lower() in RESERVED_COLUMNS:
-                print(f"  ⚠ Skipping obs column '{col}' (conflicts with reserved name)")
-                continue
-
-            filtered_cols.append(col)
-            seen.add(col)
-            seen_lower.add(col.lower())
-
-        obsnum_cols = filtered_cols
-
         if obsnum_cols:
             # Build CREATE TABLE statement
             col_defs = ['cell_id INTEGER PRIMARY KEY']
@@ -1009,37 +1049,8 @@ def convert_observations(conn: duckdb.DuckDBPyConnection, adata, metadata: Dict,
             print(f"  ✓ obsnum: {len(obsnum_cols)} columns")
 
     # Convert categorical observations
-    obscat_cols = metadata.get('obscat_include', [])
+    obscat_cols = stored_obs_columns(adata, metadata, 'obscat', verbose=True)
     if obscat_cols:
-        # Filter to existing columns and remove duplicates (case-insensitive)
-        seen = set()
-        seen_lower = set()
-        filtered_cols = []
-
-        for col in obscat_cols:
-            if col not in adata.obs.columns:
-                continue
-
-            # Check for exact duplicates
-            if col in seen:
-                continue
-
-            # Check for case-insensitive duplicates (DuckDB columns are case-insensitive)
-            if col.lower() in seen_lower:
-                print(f"  ⚠ Skipping obs column '{col}' (case-insensitive duplicate)")
-                continue
-
-            # Check for reserved column names
-            if col.lower() in RESERVED_COLUMNS:
-                print(f"  ⚠ Skipping obs column '{col}' (conflicts with reserved name)")
-                continue
-
-            filtered_cols.append(col)
-            seen.add(col)
-            seen_lower.add(col.lower())
-
-        obscat_cols = filtered_cols
-
         if obscat_cols:
             # Build CREATE TABLE statement with ENUM types
             col_defs = ['cell_id INTEGER PRIMARY KEY']
@@ -1084,18 +1095,8 @@ def convert_observations(conn: duckdb.DuckDBPyConnection, adata, metadata: Dict,
     # sibling table passed, so a derive whose source lives in the other
     # table (e.g. a numerical ant_braak from a text Braak column) is kept;
     # before 2026-10-05 such derives were dropped silently at ingest.
-    api_config = get_api_config(metadata)
-    for view_name, sibling_name in (('obsnum', 'obscat'), ('obscat', 'obsnum')):
-        if view_name not in view_columns:
-            continue
-        sibling_columns = view_columns.get(sibling_name)
-        conn.execute(build_obs_view_sql(
-            view_name, f'__{view_name}', view_columns[view_name], api_config,
-            sibling_underscore_table=f'__{sibling_name}' if sibling_columns else None,
-            sibling_columns=sibling_columns,
-            db_label=str(metadata.get('id') or metadata.get('title') or ''),
-            group_id=group_id,
-        ))
+    for view_sql in obs_view_sqls(view_columns, metadata, group_id):
+        conn.execute(view_sql)
 
 
 def convert_variables(conn: duckdb.DuckDBPyConnection, adata, metadata: Dict) -> None:
