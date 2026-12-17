@@ -1360,6 +1360,15 @@ def get_auth_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     return {'mode': mode, 'admins': admins}
 
 
+def get_authelia_users_file(cfg: Optional[Dict[str, Any]] = None) -> Optional[Path]:
+    """The Authelia users file the account tools manage (doc/DESIGN_user_admin.md), or None.
+
+    env ANTHIVE_AUTHELIA_USERS_FILE > ``authelia_users_file`` > None (not managed here).
+    """
+    value = _setting(cfg, 'authelia_users_file', 'ANTHIVE_AUTHELIA_USERS_FILE', None)
+    return resolve_path(value) if value else None
+
+
 def get_internal_requires_auth(cfg: Optional[Dict[str, Any]] = None) -> bool:
     """Whether access=internal datasets need an authenticated caller.
 

@@ -460,6 +460,52 @@ def default_audit_log(users_path: Path, state_dir: Optional[Path] = None) -> Opt
     return None
 
 
+def operator_name() -> str:
+    """The Unix user running a CLI tool, for the audit line."""
+    import getpass  # noqa: PLC0415
+    try:
+        return getpass.getuser() or 'operator'
+    except Exception:  # noqa: BLE001 - no passwd entry in a container
+        return 'operator'
+
+
+def cli_paths(explicit: Optional[str], legacy: Optional[Path] = None,
+              audit_log: Optional[str] = None) -> Tuple[Path, Optional[Path], Optional[str]]:
+    """(users file, audit log, note) for ant-adduser and ant-edituser.
+
+    ``-f`` wins; else ``authelia_users_file`` from the config (env
+    ANTHIVE_AUTHELIA_USERS_FILE); else the dev box's ``legacy`` file inside the
+    repo, with a note asking to set the key. The audit log is ``audit_log``,
+    else ``<state_dir>/accounts/audit.log`` (the users file's own state_dir in
+    the stack layout, the config's state_dir for the configured or legacy
+    file), else none.
+    """
+    state_dir: Optional[Path] = None
+    configured: Optional[Path] = None
+    try:
+        import config  # noqa: PLC0415
+        cfg = config.load_config()
+        configured = config.get_authelia_users_file(cfg)
+        state_dir = config.get_state_dir(cfg, create=False)
+    except Exception:  # noqa: BLE001 - a host without a usable anthive.yaml: -f is needed then
+        cfg = None
+    note = None
+    if explicit:
+        path = Path(explicit)
+        state_dir = None
+    elif configured is not None:
+        path = configured
+    elif legacy is not None and Path(legacy).is_file():
+        path = Path(legacy)
+        note = (f"note: using {path}; set authelia_users_file in anthive.yaml "
+                f"(or ANTHIVE_AUTHELIA_USERS_FILE) to name the users file")
+    else:
+        raise AccountError(2, 'no_users_file', "no users file: pass -f PATH or set authelia_users_file in "
+                                              "anthive.yaml (env ANTHIVE_AUTHELIA_USERS_FILE)")
+    log = Path(audit_log) if audit_log else default_audit_log(path, state_dir)
+    return path, log, note
+
+
 class RateLimiter:
     """At most ``limit`` events per key in any ``window`` seconds (0: no limit). In memory, per process."""
 

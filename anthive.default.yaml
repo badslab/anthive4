@@ -447,6 +447,13 @@ auth:
   # Users treated as admins when the proxy sends no Remote-Groups (basic mode).
   admins: []
 
+# Local Authelia accounts (doc/DESIGN_user_admin.md). The users file that
+# ant-adduser, ant-edituser and the accounts service (bin/api/ant-accounts)
+# change; null = not managed here (the tools then need -f). The container
+# stack renders <state_dir>/authelia/users/users_database.yml into the
+# accounts service's config. Env: ANTHIVE_AUTHELIA_USERS_FILE.
+authelia_users_file: null
+
 # Datasets whose annotation is not `access: public` (internal, or no access
 # value at all) are served only to callers with an authenticated identity
 # (Remote-User from the proxy; ignored on auth.mode none), local maintenance

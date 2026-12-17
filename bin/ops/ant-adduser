@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["ruamel.yaml", "bcrypt>=4.1"]
+# dependencies = ["ruamel.yaml>=0.18", "bcrypt>=4.1", "pyyaml>=6.0"]
 # ///
 """ant-adduser — add an Authelia user, keyed on email, with a random password.
 
@@ -18,28 +18,35 @@ What it does:
     --force is given (then the password is regenerated for that account,
     preserving its login / display name / groups).
   - Auto-derives a display name ("Mark Fiers") unless -n is given.
-  - Generates a random 12-char alphanumeric password, hashes it (argon2 via
-    the Authelia binary), and adds the user to users_database.yml.
+  - Generates a random 20-character alphanumeric password, hashes it with
+    bcrypt (cost 12, which Authelia accepts) and adds the user to
+    users_database.yml. No Authelia binary is needed.
   - Prints the username + plaintext password ONCE (it is not stored), plus a
     ready-to-send email body (recipient, site URL, credentials). The site URL
-    is auto-detected from this instance's Authelia configuration.yml
+    is read from the Authelia configuration.yml next to the users file
     (session.cookies[].default_redirection_url); override with --url.
 
-Robust to file format: the database is parsed and re-dumped with a YAML
-round-trip parser, so it works whether entries are in the minimal 4-field
-form or Authelia's fully-expanded schema — and never emits invalid YAML.
-Existing users are preserved untouched. Authelia watches the file
-(watch: true), so a new user can log in within ~a second; no restart.
+The rules (login and e-mail shape, reserved names, the 32-character login
+cap) and the write live in lib/authelia_users.py, shared with ant-edituser,
+`ant-stack passwd` and the admin page's accounts service. The write takes
+an flock on users_database.yml.lock, keeps the file's formatting (ruamel
+round trip), renames a fsynced temporary file into place and re-checks that
+nobody (Authelia included) replaced the file meanwhile. Each change is one
+line in <state_dir>/accounts/audit.log. Authelia watches the file
+(watch: true), so a new user can log in within about a second.
 
-A chosen password (--password-stdin) is read from standard input and hashed
-here with bcrypt, which Authelia accepts; it never appears in a process's
-arguments. The users database is written to a temporary file and renamed
-into place, so Authelia never reloads a half-written file.
+A chosen password (--password-stdin) is read from standard input; it never
+appears in a process's arguments.
+
+Which file: -f PATH, else `authelia_users_file` in anthive.yaml (env
+ANTHIVE_AUTHELIA_USERS_FILE), else the dev box's
+config/authelia/users_database.yml. On a container site the file is
+<state_dir>/authelia/users/users_database.yml.
 
 Usage:
   ant-adduser <email> [-u login] [-n "Display Name"] [-g group ...] [--admin]
               [-f users_file] [--url https://host/] [--force]
-              [--password-stdin]
+              [--password-stdin] [--audit-log PATH]
 
 Examples:
   ant-adduser jane.doe@example.org              # -> login jd, group users
@@ -53,25 +60,20 @@ Examples:
 """
 
 import argparse
-import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
-from ruamel.yaml import YAML
-
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
-AUTHELIA_BIN = REPO_ROOT / "envs" / "authelia" / "authelia"
-DEFAULT_USERS_FILE = REPO_ROOT / "config" / "authelia" / "users_database.yml"
-DEFAULT_CONFIG_FILE = REPO_ROOT / "config" / "authelia" / "configuration.yml"
+sys.path.insert(0, str(REPO_ROOT / 'lib'))
 
-EMAIL_RE = re.compile(r"^[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+\.[^@\s\x00-\x1f\x7f]+$")
-LOGIN_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
-# names the system writes as artefact owners (lib/artefacts.py SYSTEM_OWNERS): never a login
-RESERVED_LOGINS = frozenset({"migration"})
+import authelia_users as au  # noqa: E402
+from authelia_users import AccountError  # noqa: E402
+
+LEGACY_USERS_FILE = REPO_ROOT / "config" / "authelia" / "users_database.yml"
+LEGACY_CONFIG_FILE = REPO_ROOT / "config" / "authelia" / "configuration.yml"
 
 
 def die(message: str) -> None:
@@ -80,27 +82,7 @@ def die(message: str) -> None:
     raise SystemExit(1)
 
 
-def candidate_logins(email: str) -> tuple[list[str], list[str]]:
-    """Ordered login candidates derived from the email, plus the name tokens.
-
-    multi-token -> initials (jane.doe -> jd); single token -> as-is (carlo).
-    Fallbacks: <first-initial><lastname> (mfiers), then <initials>2, 3, …
-    """
-    local = email.split("@")[0]
-    tokens = [token for token in re.split(r"[._\-]+", local) if token]
-    if not tokens:
-        die(f"cannot derive a login from email {email}")
-    base = (tokens[0] if len(tokens) == 1
-            else "".join(token[0] for token in tokens)).lower()
-    candidates = [base]
-    if len(tokens) >= 2:
-        candidates.append((tokens[0][0] + tokens[-1]).lower())  # mfiers
-    candidates += [f"{base}{n}" for n in range(2, 100)]
-    return candidates, tokens
-
-
-def confirm_login(suggestion: str, existing: dict[str, str | None],
-                  email: str) -> str:
+def confirm_login(suggestion: str, existing: dict, email: str) -> str:
     """Prompt for a free login after a collision; exit if no input is given.
 
     Accepts a typed login or the offered suggestion (empty line). Re-prompts
@@ -114,12 +96,10 @@ def confirm_login(suggestion: str, existing: dict[str, str | None],
             die("collision not resolved (no input); re-run with "
                 f"-u <login> — suggestion: {suggestion}")
         choice = response or suggestion
-        if not LOGIN_RE.fullmatch(choice):
-            print("  invalid: lowercase, start with a letter, a-z 0-9 _ -",
-                  file=sys.stderr)
-            continue
-        if choice in RESERVED_LOGINS:
-            print(f"  invalid: {choice!r} is reserved for the system", file=sys.stderr)
+        try:
+            au.validate_login(choice)
+        except AccountError as error:
+            print(f"  invalid: {error.message}", file=sys.stderr)
             continue
         if choice not in existing:
             return choice
@@ -129,73 +109,53 @@ def confirm_login(suggestion: str, existing: dict[str, str | None],
               file=sys.stderr)
 
 
-def detect_instance_url(config_path: Path) -> str | None:
+def detect_instance_url(config_paths: list) -> str | None:
     """Best-effort public base URL of this instance, for the welcome email.
 
-    Reads the first session cookie's `default_redirection_url` from the
-    Authelia config (e.g. https://anthive.example.org/); falls back to
-    `authelia_url` with the trailing `authelia/` stripped. Returns None if
-    the config is missing/unparseable so the caller can prompt for --url.
+    Reads the first session cookie's `default_redirection_url` from the first
+    Authelia config that exists (e.g. https://anthive.example.org/); falls
+    back to `authelia_url` with the trailing `authelia/` stripped. Returns
+    None if no config is found or parseable so the caller can ask for --url.
     """
-    if not config_path.is_file():
-        return None
-    try:
-        cfg = YAML(typ="safe").load(config_path) or {}
-    except Exception:
-        return None
-    cookies = ((cfg.get("session") or {}).get("cookies")) or []
-    for cookie in cookies:
-        if cookie.get("default_redirection_url"):
-            return cookie["default_redirection_url"].strip()
-        if cookie.get("authelia_url"):
-            return re.sub(r"authelia/?$", "", cookie["authelia_url"].strip())
+    import yaml  # noqa: PLC0415
+    for config_path in config_paths:
+        if not config_path.is_file():
+            continue
+        try:
+            cfg = yaml.safe_load(config_path.read_text()) or {}
+        except Exception:  # noqa: BLE001
+            continue
+        cookies = ((cfg.get("session") or {}).get("cookies")) or []
+        for cookie in cookies:
+            if cookie.get("default_redirection_url"):
+                return cookie["default_redirection_url"].strip()
+            if cookie.get("authelia_url"):
+                return re.sub(r"authelia/?$", "", cookie["authelia_url"].strip())
     return None
 
 
-def write_users_atomic(yaml, data, users_path: Path) -> None:
-    """Dump to a 0600 temp file next to ``users_path`` and rename it over the file. Authelia watches the
-    folder (watch: true) and reloads on the rename; it never sees a truncated file (GitLab #78)."""
-    tmp = users_path.with_name(f".{users_path.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            yaml.dump(data, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, users_path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+def welcome_email(email: str, display_name: str, login: str, password: str, site_url: str) -> str:
+    """The ready-to-send e-mail (the admin page shows the same text)."""
+    host = urlparse(site_url).netloc or site_url.strip("/")
+    settings_url = site_url.rstrip("/") + "/authelia/settings"
+    return f"""\
+To: {email}
+Subject: Your login for the Anthive data browser ({host})
 
+Dear {display_name},
 
-def generate_password_and_hash(fixed_password: str = "") -> tuple[str, str]:
-    """Return (plaintext, argon2_digest) from the Authelia crypto helper.
+You have an account on the Anthive single-cell data browser at {host}.
 
-    If ``fixed_password`` is provided, hash it and return (fixed_password, digest).
-    Else generate a random 12-char alphanumeric password.
-    """
-    if fixed_password:
-        # Hashed here (bcrypt, cost 12; Authelia validates $2b$ digests), not with
-        # `authelia crypto hash generate --password ...`, which would put the
-        # password in the process list (GitLab #78).
-        import bcrypt  # noqa: PLC0415
-        digest = bcrypt.hashpw(fixed_password.encode(), bcrypt.gensalt(rounds=12)).decode()
-        return fixed_password, digest
-    result = subprocess.run(
-        [str(AUTHELIA_BIN), "crypto", "hash", "generate", "argon2",
-         "--random", "--random.length", "12", "--random.charset", "alphanumeric",
-         "--no-confirm"],
-        capture_output=True, text=True, check=True,
-    )
-    password = digest = None
-    for line in result.stdout.splitlines():
-        if line.startswith("Random Password: "):
-            password = line[len("Random Password: "):].strip()
-        elif line.startswith("Digest: "):
-            digest = line[len("Digest: "):].strip()
-    if not password or not digest:
-        die(f"could not parse password/hash from authelia output:\n{result.stdout}")
-    return password, digest
+  Website:   {site_url}
+  Username:  {login}
+  Password:  {password}
+
+This password stays valid until you change it. Please sign in and set
+your own password in your account settings ({settings_url}).
+Keep these credentials private; do not forward this email.
+
+Kind regards,
+The Anthive team"""
 
 
 def main() -> None:
@@ -217,8 +177,11 @@ def main() -> None:
                         help="Shortcut for `-g admins`. Stackable with other "
                              "-g flags — `--admin -g curators` lands the user "
                              "in both groups.")
-    parser.add_argument("-f", "--file", default=str(DEFAULT_USERS_FILE),
-                        help="users database path (default: this instance's)")
+    parser.add_argument("-f", "--file", default="",
+                        help="users database path (default: authelia_users_file "
+                             "in anthive.yaml)")
+    parser.add_argument("--audit-log", default="",
+                        help="audit log (default: <state_dir>/accounts/audit.log)")
     parser.add_argument("--url", default="",
                         help="public site URL for the welcome email "
                              "(default: auto-detected from configuration.yml)")
@@ -244,55 +207,51 @@ def main() -> None:
         if not args.password:
             die("--password-stdin: empty password on standard input")
 
-    # Normalize the group list. argparse hands us a list (or None when no -g
-    # was passed). --admin is a shorthand that gets folded in. De-dupe but
-    # preserve insertion order so the YAML reads in the order the operator
-    # typed.
+    # --admin folds into the group list; de-dupe, keep the typed order.
     requested_groups: list[str] = []
     if args.admin:
         requested_groups.append("admins")
-    if args.group:
-        for entry in args.group:
-            for raw in entry.split(","):
-                group_name = raw.strip()
-                if group_name and group_name not in requested_groups:
-                    requested_groups.append(group_name)
+    for entry in args.group or []:
+        for raw in entry.split(","):
+            group_name = raw.strip()
+            if group_name and group_name not in requested_groups:
+                requested_groups.append(group_name)
 
-    if not args.password and not AUTHELIA_BIN.is_file():
-        die(f"authelia binary not found at {AUTHELIA_BIN}")
-    users_path = Path(args.file)
+    try:
+        users_path, audit_log, note = au.cli_paths(args.file, LEGACY_USERS_FILE, args.audit_log)
+    except AccountError as error:
+        die(error.message)
+    if note:
+        print(note, file=sys.stderr)
     if not users_path.is_file():
         die(f"users database not found at {users_path}")
-    if not EMAIL_RE.fullmatch(args.email):
-        die(f"invalid email address: {args.email}")
+    try:
+        email = au.validate_email(args.email)
+        if args.name:
+            au.validate_display_name(args.name)
+        if args.login:
+            au.validate_login(args.login)
+    except AccountError as error:
+        die(error.message)
 
-    yaml = YAML()  # round-trip: preserves existing entries' formatting
-    yaml.preserve_quotes = True
-    data = yaml.load(users_path) or {}
-    users = data.get("users")
-    if users is None:
-        die(f"{users_path} has no top-level 'users:' mapping")
-
-    existing = {login: (entry or {}).get("email") for login, entry in users.items()}
-
-    # The login that already owns this email, if any (for --force resets).
+    users_file = au.UsersFile(users_path, audit_log=audit_log)
+    try:
+        records = users_file.read()
+    except AccountError as error:
+        die(error.message)
+    existing = {record["login"]: record["email"] for record in records}
     existing_login_for_email = next(
-        (login for login, mail in existing.items()
-         if (mail or "").lower() == args.email.lower()), None)
-
-    candidates, tokens = candidate_logins(args.email)
+        (login for login, mail in existing.items() if (mail or "").lower() == email.lower()), None)
 
     if args.login:
-        if not LOGIN_RE.fullmatch(args.login):
-            die(f"login {args.login!r} must be lowercase, start with a letter, "
-                f"and contain only a-z 0-9 _ -")
-        if args.login in RESERVED_LOGINS:
-            die(f"login {args.login!r} is reserved for the system")
         desired = args.login
         suggestions = [args.login] + [f"{args.login}{n}" for n in range(2, 100)]
     else:
-        desired = candidates[0]
-        suggestions = candidates
+        try:
+            suggestions = au.candidate_logins(email)
+        except AccountError as error:
+            die(error.message)
+        desired = suggestions[0]
 
     is_reset = False
     if args.force and existing_login_for_email:
@@ -301,49 +260,44 @@ def main() -> None:
         login = existing_login_for_email
         login_source = "existing — password reset (--force)"
         is_reset = True
+    elif existing_login_for_email:
+        die(f"{email} already has an account ({existing_login_for_email}) — use --force to reset "
+            f"the password")
     elif desired not in existing:
         login = desired
         login_source = "explicit (-u)" if args.login else "auto-derived from email"
-    elif (existing[desired] or "").lower() == args.email.lower():
-        die(f"user '{desired}' already exists with email {args.email} "
-            f"(same person) — use --force to reset the password")
     else:
         # collision with a DIFFERENT email: warn + require manual confirmation
         # rather than silently picking an alternative.
-        suggestion = next((c for c in suggestions if c not in existing),
-                          f"{desired}2")
+        suggestion = next((c for c in suggestions if c not in existing), f"{desired}2")
         print(f"warning: login '{desired}' is already taken by a different "
               f"email ({existing[desired]}).", file=sys.stderr)
-        login = confirm_login(suggestion, existing, args.email)
+        login = confirm_login(suggestion, existing, email)
         login_source = "manually confirmed (collision)"
 
-    password, digest = generate_password_and_hash(args.password)
+    password = args.password or au.generate_password()
+    try:
+        digest = au.hash_password(password)
+    except AccountError as error:
+        die(error.message)
 
-    if is_reset:
-        # Mutate the existing entry: swap only the password (and display
-        # name / groups if explicitly given), preserving any other fields
-        # and the file's formatting.
-        entry = users[login]
-        entry["password"] = digest
+    def apply(users):
+        if not is_reset:
+            return au.add_user(users, login, email, args.name or None, requested_groups or None, digest)
+        record = au.set_password_hash(users, login, digest)
         if args.name:
-            entry["displayname"] = args.name
+            record['changes'].update(au.set_profile(users, login, displayname=args.name)['changes'])
         if requested_groups:
-            entry["groups"] = list(requested_groups)
-        display_name = entry.get("displayname") or login
-        group_display = ", ".join(entry.get("groups") or []) or "—"
-    else:
-        display_name = args.name or (
-            " ".join(token.capitalize() for token in tokens) if tokens else login)
-        groups = list(requested_groups) if requested_groups else ["users"]
-        users[login] = {
-            "displayname": display_name,
-            "password": digest,
-            "email": args.email,
-            "groups": groups,
-        }
-        group_display = ", ".join(groups)
+            record['changes'].update(au.set_groups(users, login, requested_groups)['changes'])
+        return record
 
-    write_users_atomic(yaml, data, users_path)
+    try:
+        users_file.change(apply, au.operator_name(), 'cli')
+        final = users_file.get(login)
+    except AccountError as error:
+        die(error.message)
+    display_name = final["displayname"] or login
+    group_display = ", ".join(final["groups"]) or "—"
 
     action_label = "password reset" if is_reset else "created"
     print(f"""\
@@ -352,43 +306,25 @@ def main() -> None:
 ----------------------------------------------------------------
   username:     {login}      ({login_source})
   password:     {password}
-  email:        {args.email}
+  email:        {final['email']}
   display name: {display_name}
   groups:       {group_display}
   file:         {users_path}
 ----------------------------------------------------------------
-  Share the password over a secure channel. It is NOT stored;
-  if lost, regenerate the hash and replace the password line.
+  Share the password over a secure channel. It is NOT stored and
+  stays valid until the user changes it.
 ================================================================""")
 
-    site_url = args.url.strip() or detect_instance_url(DEFAULT_CONFIG_FILE)
+    site_url = args.url.strip() or detect_instance_url(
+        [users_path.parent / "configuration.yml", users_path.parent.parent / "configuration.yml",
+         LEGACY_CONFIG_FILE])
     if not site_url:
         site_url = "https://<your-instance>/"
         print("\nnote: could not auto-detect the site URL; pass --url to fill "
               "it into the email below.", file=sys.stderr)
-    host = urlparse(site_url).netloc or site_url.strip("/")
-    portal_url = site_url.rstrip("/") + "/authelia/"
-
-    print(f"""
-─── ready-to-send email ─────────────────────────────────────────
-To: {args.email}
-Subject: Your login for the Anthive data browser ({host})
-
-Dear {display_name},
-
-You have an account on the Anthive single-cell data browser at {host}.
-
-  Website:   {site_url}
-  Username:  {login}
-  Password:  {password}
-
-Please sign in and set your own password under Settings → Reset
-Password ({portal_url}). Keep these credentials private; do not
-forward this email.
-
-Kind regards,
-The Anthive team
-─────────────────────────────────────────────────────────────────""")
+    print("\n─── ready-to-send email ─────────────────────────────────────────")
+    print(welcome_email(final['email'], display_name, login, password, site_url))
+    print("─────────────────────────────────────────────────────────────────")
 
 
 if __name__ == "__main__":

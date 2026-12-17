@@ -66,7 +66,8 @@ def test_adduser_password_stdin_hashes_in_process(tmp_path):
     assert bcrypt.checkpw(b'Chosen-pass-123', digest.encode())
     assert data['users']['boss']['email'] == 'boss@example.org'          # others untouched
     assert users.stat().st_mode & 0o777 == 0o600
-    assert sorted(p.name for p in tmp_path.iterdir()) == ['users_database.yml']
+    # no temp file left; the lock file of lib/authelia_users.py stays (it is never removed)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['users_database.yml', 'users_database.yml.lock']
 
 
 def test_adduser_refuses_an_empty_stdin_password(tmp_path):

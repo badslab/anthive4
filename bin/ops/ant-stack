@@ -4,6 +4,7 @@
 # dependencies = [
 #   "pyyaml>=6.0",
 #   "bcrypt>=4.1",
+#   "ruamel.yaml>=0.18",
 # ]
 # ///
 """ant-stack: deploy anthive as a docker compose stack from one site.yaml.
@@ -86,8 +87,10 @@ COMPOSE_FILE = REPO / 'docker' / 'compose.yaml'
 EXAMPLE = REPO / 'site.example.yaml'
 
 AUTH_MODES = ('authelia', 'basic', 'trusted-proxy', 'none')
-# names the system writes as artefact owners (lib/artefacts.py SYSTEM_OWNERS): never a login
-RESERVED_LOGINS = frozenset({'migration'})
+if str(REPO / 'lib') not in sys.path:
+    sys.path.insert(0, str(REPO / 'lib'))
+# never a login: the artefact system owners and the actor labels of the server's logs (lib/authelia_users.py)
+from authelia_users import RESERVED_LOGINS  # noqa: E402
 TLS_MODES = ('internal', 'acme', 'off')
 # What the api container may do on S3 (s3.api_access). The serving stack
 # needs no S3 keys when the data is local; ingest and host-side sync always
@@ -319,8 +322,8 @@ def validate_site(site: dict, path: Path) -> dict:
     reserved = [str(user.get('name')) for user in site['auth'].get('users') or []
                 if isinstance(user, dict) and str(user.get('name') or '').lower() in RESERVED_LOGINS]
     if reserved:
-        raise SiteError(f"auth.users: {', '.join(reserved)} is a reserved system name (artefact owner of the "
-                        f"migration); choose another login")
+        raise SiteError(f"auth.users: {', '.join(reserved)} is a reserved system name (an artefact owner or "
+                        f"an actor label in the logs); choose another login")
     if not isinstance(site['auth'].get('internal_requires_auth', True), bool):
         raise SiteError("auth.internal_requires_auth must be true or false")
     facets_visible = site['site'].get('facets_visible')
@@ -1149,34 +1152,59 @@ def render_authelia(site: dict) -> str:
             + yaml.safe_dump(config, sort_keys=False))
 
 
+def _authelia_users():
+    """lib/authelia_users.py: the one writer of Authelia's users file (lock, re-check, audit)."""
+    if str(REPO / 'lib') not in sys.path:
+        sys.path.insert(0, str(REPO / 'lib'))
+    import authelia_users  # noqa: PLC0415
+    return authelia_users
+
+
+def authelia_users_path(site: dict) -> Path:
+    """The site's Authelia users file on the host."""
+    return site['_state'] / 'authelia' / 'users_database.yml'
+
+
+def accounts_audit_log(site: dict) -> Path:
+    """<state_dir>/accounts/audit.log: one line per account change (CLI, ant-stack, the admin page)."""
+    return site['_state'] / 'accounts' / 'audit.log'
+
+
+def _authelia_users_file(site: dict):
+    au = _authelia_users()
+    return au.UsersFile(authelia_users_path(site), audit_log=accounts_audit_log(site))
+
+
 def seed_authelia_users(site: dict) -> None:
-    """Write users_database.yml once. Authelia owns it afterwards."""
-    path = site['_state'] / 'authelia' / 'users_database.yml'
+    """Add the auth.users of site.yaml that the users file does not have yet. Authelia (and the admin page)
+    own the existing entries: they are never changed here. Written under the users file lock."""
     hashes = _load_user_hashes(site)
-    users = {}
+    seeds = {}
     for user in site['auth'].get('users') or []:
         name = str(user['name'])
         if name not in hashes:
             continue
-        users[name] = {
+        seeds[name] = {
             'disabled': False,
             'displayname': user.get('displayname') or name,
             'email': user.get('email') or f"{name}@localhost",
             'groups': list(user.get('groups') or []),
             'password': hashes[name],
         }
-    if path.exists():
-        current = yaml.safe_load(path.read_text()) or {}
-        existing = current.get('users') or {}
-        added = {k: v for k, v in users.items() if k not in existing}
-        if not added:
-            return
-        existing.update(added)
-        current['users'] = existing
-        users_doc = current
-    else:
-        users_doc = {'users': users}
-    _write_secret(path, yaml.safe_dump(users_doc, sort_keys=True), overwrite=True)
+    users_file = _authelia_users_file(site)
+    if not seeds and users_file.exists():
+        return
+
+    def apply(users):
+        added = [name for name in seeds if name not in users]
+        for name in added:
+            users[name] = dict(seeds[name])
+        # a new file is written even with no user in it, so Authelia finds one
+        return {'action': 'seed', 'target': ','.join(added),
+                'changes': {'added': added} if added or not users_file.exists() else {}}
+
+    au = _authelia_users()
+    users_file.change(apply, au.operator_name(), 'ant-stack', create=True)
 
 
 def _bind(source: Path | str, target: str, read_only: bool = False) -> dict:
@@ -1985,7 +2013,7 @@ def secret_files(site: dict) -> list[Path]:
     for folder in (state / 'secrets', state / 'authelia' / 'secrets'):
         if folder.is_dir():
             files += sorted(p for p in folder.iterdir() if p.is_file())
-    files.append(state / 'authelia' / 'users_database.yml')
+    files.append(authelia_users_path(site))
     files += [config_file(site, role) for role in CONFIG_ROLES]      # missing ones are dropped below
     if site.get('_deploy_key'):
         files.append(site['_deploy_key'])
@@ -2958,12 +2986,11 @@ def cmd_passwd(args: argparse.Namespace) -> int:
     hashes = _load_user_hashes(site)
     hashes[args.user] = _hash_password(password)
     _save_user_hashes(site, hashes)
-    users_db = site['_state'] / 'authelia' / 'users_database.yml'
-    if users_db.exists():
-        doc = yaml.safe_load(users_db.read_text()) or {}
-        if args.user in (doc.get('users') or {}):
-            doc['users'][args.user]['password'] = hashes[args.user]
-            _write_secret(users_db, yaml.safe_dump(doc, sort_keys=True), overwrite=True)
+    users_file = _authelia_users_file(site)
+    if users_file.exists() and args.user in {record['login'] for record in users_file.read()}:
+        au = _authelia_users()
+        users_file.change(lambda users: au.set_password_hash(users, args.user, hashes[args.user]),
+                          au.operator_name(), 'ant-stack')
     # Only the auth files go live (the basic-auth list in auth.caddy; Authelia's user
     # database was written above): a staged release upgrade stays staged.
     render(site, quiet=True, apply=False)
