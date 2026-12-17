@@ -150,6 +150,7 @@ GENE_LIST_SOURCE = 'gene_list'      # source label of variant B (independent of 
 METHOD_A = 'cell_mean'
 METHOD_B = 'pseudobulk'
 MIN_RESIDUAL_DF = aft.MIN_RESIDUAL_DF
+MIN_TEST_RESIDUAL_DF = aft.MIN_TEST_RESIDUAL_DF
 Q_THRESHOLD = 0.05
 
 ModuleKey = Tuple[str, str, str]    # (source, catalog, module)
@@ -195,6 +196,15 @@ def build_design(design: pd.DataFrame, batch_used: bool) -> Tuple[np.ndarray, np
             columns.append(dummies[column].to_numpy())
             names.append(f'batch_{column}')
     return design['facet_value'].to_numpy(dtype=float), np.column_stack(columns), names
+
+
+def min_residual_df(nuisance: np.ndarray) -> int:
+    """Residual df a module model needs, the gene tool's rule (GitLab #66).
+
+    The bare model (intercept and facet) needs ``MIN_TEST_RESIDUAL_DF`` (2); a model with covariates or batch
+    needs ``MIN_RESIDUAL_DF`` (4), the minimum the planner keeps when it adds them.
+    """
+    return MIN_TEST_RESIDUAL_DF if nuisance.shape[1] == 1 else MIN_RESIDUAL_DF
 
 
 def _residualise(matrix: np.ndarray, basis: np.ndarray) -> np.ndarray:
@@ -310,8 +320,9 @@ def fit_modules(scores: pd.DataFrame, design: pd.DataFrame, batch_used: bool, de
     values = scores.to_numpy(dtype=float)
     if np.linalg.matrix_rank(np.column_stack([nuisance, facet])) < nuisance.shape[1] + 1:
         raise ValueError('rank deficient design')
-    if len(facet) - nuisance.shape[1] - 1 < MIN_RESIDUAL_DF:
-        raise ValueError(f'fewer than {MIN_RESIDUAL_DF} residual df')
+    minimum_df = min_residual_df(nuisance)
+    if len(facet) - nuisance.shape[1] - 1 < minimum_df:
+        raise ValueError(f'fewer than {minimum_df} residual df')
     result = facet_effect_statistics(values, facet, nuisance)
     frame = pd.DataFrame(result, index=scores.columns)
     score_sd = values.std(axis=0, ddof=1)
@@ -762,7 +773,7 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
             'min_donors_per_level': aft.MIN_DONORS_PER_LEVEL, 'n_lt5_threshold': aft.N_LT5_THRESHOLD,
             'numeric_min_donors_for_p': aft.NUMERIC_MIN_DONORS_FOR_P,
             'numeric_min_replicates': aft.NUMERIC_MIN_REPLICATES, 'numeric_min_distinct': aft.NUMERIC_MIN_DISTINCT,
-            'min_residual_df': aft.MIN_RESIDUAL_DF, 'small_sample_flag_blocks_test': False,
+            'min_residual_df': aft.MIN_RESIDUAL_DF, 'min_test_residual_df': aft.MIN_TEST_RESIDUAL_DF, 'small_sample_flag_blocks_test': False,
             'min_donors_for_age_pmi': aft.MIN_DONORS_FOR_AGE_PMI,
             'min_covariate_coverage': aft.MIN_COVARIATE_COVERAGE, 'disease_provisional': True,
             'effect_gate_std_effect': EFFECT_GATE_STD,

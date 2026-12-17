@@ -22,7 +22,7 @@
 #   sample_norm.csv  job_id, sample_idx, lib_size, norm_factor: the library size (after filterByExpr) and TMM
 #                    factor of every sample, i.e. the exact scale of the voom input (donor value plots)
 #
-# Usage: Rscript facet_test_limma.R <work_dir> <seed> [null_permutations] [samples_only]
+# Usage: Rscript facet_test_limma.R <work_dir> <seed> [null_permutations] [samples_only] [min_residual_df]
 # With samples_only = 1 only filterByExpr and TMM run: results.csv stays empty, sample_norm.csv is written.
 # p_treat / q_treat: limma treat (McCarthy and Smyth 2009), H0 |logFC| <= tau,
 # on the same moderated fit; p_treat is a one-sided p in the direction of the
@@ -44,6 +44,9 @@ set.seed(as.integer(args[2]))
 null_permutations <- if (length(args) >= 3) as.integer(args[3]) else 0L
 null_max_samples <- 40L
 samples_only <- length(args) >= 4 && as.integer(args[4]) == 1L
+# Residual df the bare model needs (facet_rules.MIN_TEST_RESIDUAL_DF, passed by ant-facet-test); models with
+# covariates or batch were already planned with facet_rules.MIN_RESIDUAL_DF.
+min_residual_df <- if (length(args) >= 5) as.integer(args[5]) else 2L
 
 counts_long <- fread(file.path(work_dir, "counts_long.csv"))
 jobs <- fread(file.path(work_dir, "jobs.csv"))
@@ -81,7 +84,7 @@ for (job_index in seq_len(nrow(jobs))) {
     rownames(design) <- as.character(sample_ids)
 
     if (qr(design)$rank < ncol(design)) stop("rank deficient design")
-    if (nrow(design) - ncol(design) < 2) stop("fewer than 2 residual df")
+    if (nrow(design) - ncol(design) < min_residual_df) stop(paste("fewer than", min_residual_df, "residual df"))
 
     dge <- DGEList(counts = count_matrix)
     keep <- filterByExpr(dge, design = design)

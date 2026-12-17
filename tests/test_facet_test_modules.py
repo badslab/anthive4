@@ -168,6 +168,36 @@ def test_default_number_of_permutations_is_ten_thousand():
     assert inspect.signature(mod.fit_modules).parameters['n_permutations'].default == 10000
 
 
+def _unit_design(n_donors: int, with_covariate: bool) -> pd.DataFrame:
+    design = pd.DataFrame({'facet_value': np.arange(n_donors, dtype=float) % 2})
+    if with_covariate:
+        design['cov_age'] = np.linspace(60.0, 90.0, n_donors)
+    return design
+
+
+def test_bare_module_model_needs_the_bare_minimum_of_residual_df():
+    """GitLab #66: like the gene tool, a bare model needs MIN_TEST_RESIDUAL_DF (2), one with covariates 4."""
+    assert (mod.MIN_TEST_RESIDUAL_DF, mod.MIN_RESIDUAL_DF) == (2, 4)
+    rng = np.random.default_rng(3)
+    scores = pd.DataFrame(rng.normal(size=(4, 3)), columns=['m1', 'm2', 'm3'])
+    frame = mod.fit_modules(scores, _unit_design(4, with_covariate=False), batch_used=False,
+                            descriptive_only=False, unit_key=('bare', 4), n_permutations=50)
+    assert list(frame.index) == ['m1', 'm2', 'm3'] and (frame['df'] == 2).all()
+    with pytest.raises(ValueError, match='fewer than 4 residual df'):
+        mod.fit_modules(scores, _unit_design(4, with_covariate=True), batch_used=False,
+                        descriptive_only=False, unit_key=('cov', 4), n_permutations=50)
+    with pytest.raises(ValueError, match='fewer than 2 residual df'):
+        mod.fit_modules(scores.iloc[:3], _unit_design(3, with_covariate=False), batch_used=False,
+                        descriptive_only=False, unit_key=('bare', 3), n_permutations=50)
+
+
+def test_gene_tool_passes_the_bare_minimum_to_r():
+    source = (REPO_ROOT / 'bin' / 'annot' / 'facet_test_limma.R').read_text()
+    assert 'nrow(design) - ncol(design) < min_residual_df' in source and '< 2)' not in source
+    tool = (REPO_ROOT / 'bin' / 'annot' / 'ant-facet-test').read_text()
+    assert "str(MIN_TEST_RESIDUAL_DF)]" in tool
+
+
 def test_n_distinct_label_permutations():
     assert mod.n_distinct_label_permutations(np.array([0, 0, 1, 1])) == pytest.approx(6.0)
     assert mod.n_distinct_label_permutations(np.array([0.0, 1.0, 2.0])) == pytest.approx(6.0)

@@ -136,7 +136,9 @@ the age floor default (60 years) and the age tau; the "tested and counted at 3 p
 * **M4, calibration.** limma now runs `voomWithQualityWeights` (sample quality weights) and `eBayes(robust = TRUE)`
   (also `treat(robust = TRUE)`) for every unit. `MIN_RESIDUAL_DF` is 4: a covariate is dropped when it would leave fewer
   than 4 residual degrees of freedom (the bare model still needs 2: `MIN_TEST_RESIDUAL_DF`; with 4 replicates a trend has
-  2). Per unit the manifest and the API carry `lambda_gc` (median chi-square of the p values over 0.4549), `inflated`
+  2). `facet_test_limma.R` takes that minimum as its fifth argument, and `ant-facet-test-modules` applies the same two
+  floors (`min_residual_df`; before 2026-12-17 every module model needed 4, so a bare unit of 4 or 5 replicates had gene
+  results but no module results, GitLab #66). Per unit the manifest and the API carry `lambda_gc` (median chi-square of the p values over 0.4549), `inflated`
   (lambda > 1.3) and `df_total_median`. Strong biology also inflates lambda (an NL-G-F contrast shifts most genes), so a
   large lambda is a prompt to look, not a verdict. The p-value floor is a function of `replicate_unit`
   (`facet_rules.min_per_level` / `min_numeric`, tables `MIN_PER_LEVEL_BY_UNIT`, `MIN_NUMERIC_BY_UNIT`) with today's

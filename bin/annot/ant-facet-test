@@ -1276,9 +1276,8 @@ def run_r(rscript: str, work_dir: Path, samples_only: bool = False) -> None:
     """Run ``facet_test_limma.R`` in ``work_dir``; ``samples_only`` stops after filterByExpr and TMM (no voom, no fit)."""
     env = dict(os.environ, OPENBLAS_NUM_THREADS='2', OMP_NUM_THREADS='1',
                MKL_NUM_THREADS='1')
-    command = [rscript, str(R_SCRIPT), str(work_dir), str(SEED), str(0 if samples_only else NULL_PERMUTATIONS)]
-    if samples_only:
-        command.append('1')
+    command = [rscript, str(R_SCRIPT), str(work_dir), str(SEED), str(0 if samples_only else NULL_PERMUTATIONS),
+               '1' if samples_only else '0', str(MIN_TEST_RESIDUAL_DF)]
     result = subprocess.run(command, capture_output=True, text=True, env=env)
     if result.returncode != 0:
         raise RuntimeError(f'R failed ({result.returncode}):\n{result.stdout[-2000:]}\n{result.stderr[-4000:]}')
