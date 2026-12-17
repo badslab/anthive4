@@ -10,6 +10,7 @@ import multiprocessing
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -235,10 +236,18 @@ class TestGeneVarianceIndex:
 
 
 def _hammer(read_once, stop: threading.Event, failures: list) -> None:
+    """Read until ``stop``; ``time.sleep(0)`` hands the GIL back after each read. Without it the spinning reader
+    starves the loader (each GIL re-take in pandas or pyarrow waits a switch interval) and a run takes minutes
+    under CPU load instead of seconds."""
+    reads = 0
     while not stop.is_set():
         problem = read_once()
+        reads += 1
         if problem:
             failures.append(problem)
+        time.sleep(0)
+    if reads == 0:
+        failures.append('the reader never ran')
 
 
 def test_gene_stats_reload_serves_consistent_rows(tmp_path):
