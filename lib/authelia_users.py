@@ -68,8 +68,11 @@ GROUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 #: (``_require_admin_or_local`` returns local or internal, ``_require_admin`` unknown,
 #: the journal and the logs anonymous). No person may log in under one of them.
 ACTOR_LABELS = frozenset({'local', 'internal', 'unknown', 'anonymous'})
-#: Never a login: the artefact system owners (lib/artefacts.py) and the actor labels.
-RESERVED_LOGINS = frozenset(SYSTEM_OWNERS) | ACTOR_LABELS
+#: The YAML 1.1 boolean and null words (lower case; the check ignores case). As an unquoted mapping key a
+#: YAML 1.1 reader turns them into true, false or null, so the account would not be the login it was given.
+YAML_WORDS = frozenset({'y', 'n', 'yes', 'no', 'on', 'off', 'true', 'false', 'null'})
+#: Never a login: the artefact system owners (lib/artefacts.py), the actor labels and the YAML words.
+RESERVED_LOGINS = frozenset(SYSTEM_OWNERS) | ACTOR_LABELS | YAML_WORDS
 #: The groups every site knows, whatever its upload settings say.
 BASE_GROUPS = ('admins', 'users')
 #: Config keys whose group lists an admin may assign (doc/DESIGN_user_admin.md section 5).
@@ -107,7 +110,7 @@ def validate_login(login: Any) -> str:
         raise AccountError(422, 'invalid_login',
                            f"a login is 1 to {LOGIN_MAX} characters: lowercase letters, digits, _ and -, "
                            f"starting with a letter")
-    if login in RESERVED_LOGINS:
+    if login.lower() in RESERVED_LOGINS:
         raise AccountError(422, 'reserved_login', f"{login!r} is reserved for the system; choose another login")
     return login
 

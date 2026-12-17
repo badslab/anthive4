@@ -416,3 +416,22 @@ def test_a_broken_users_file_is_503_bad_users_file(tmp_path, text):
     assert path.read_text() == text and not (tmp_path / 'audit.log').exists()
     assert users_file.verify('boss', {'disabled': False}) is False
     assert users_file.has_hash('boss', FAKE_HASH) is False
+
+
+@pytest.mark.parametrize('word', ['y', 'n', 'yes', 'no', 'on', 'off', 'true', 'false', 'null'])
+def test_yaml_boolean_and_null_words_are_reserved_logins(word):
+    # A YAML 1.1 reader (Authelia's own, or a tool's) turns these unquoted keys into true, false or null.
+    for login in (word, word.upper(), word.capitalize()):
+        with pytest.raises(AccountError) as caught:
+            au.validate_login(login)
+        assert caught.value.status == 422
+    with pytest.raises(AccountError) as caught:
+        au.add_user({}, word, 'kim@example.org', None, None, FAKE_HASH)
+    assert caught.value.word == 'reserved_login'
+    assert word not in au.candidate_logins(f"{word}@example.org")
+    assert au.suggest_login({}, f"{word}@example.org") != word
+
+
+def test_login_derivation_skips_yaml_words():
+    assert au.candidate_logins('yes@example.org')[0] == 'yes2'
+    assert au.candidate_logins('nina.olsen@example.org')[0] == 'nolsen'     # the initials would be "no"
