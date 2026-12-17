@@ -1369,6 +1369,36 @@ def get_authelia_users_file(cfg: Optional[Dict[str, Any]] = None) -> Optional[Pa
     return resolve_path(value) if value else None
 
 
+USER_ADMIN_MODES = ('two_factor', 'one_factor', 'off')
+
+
+def get_user_admin_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The admin page for local Authelia accounts (doc/DESIGN_user_admin.md).
+
+    Returns ``{enabled, accounts_url, mode, reset_by_mail}``. ``enabled`` is
+    true only when ``accounts_url`` (env ANTHIVE_ACCOUNTS_URL) is set,
+    ``auth.mode`` is authelia (or undeclared, the legacy host install) and
+    ``auth.user_admin`` is not off. ``mode`` is two_factor, one_factor or off.
+
+    Raises:
+        ConfigError: an unknown ``auth.user_admin`` value.
+    """
+    cfg = cfg if cfg is not None else load_config()
+    block = cfg.get('auth') or {}
+    raw = block.get('user_admin', 'two_factor')
+    if raw is False:            # YAML 1.1 reads a bare `off` as false
+        raw = 'off'
+    mode = str(raw if raw not in (None, '') else 'two_factor').strip().lower()
+    if mode not in USER_ADMIN_MODES:
+        raise ConfigError(f"ERROR: [Config] Invalid auth.user_admin {raw!r}; "
+                          f"expected one of {', '.join(USER_ADMIN_MODES)}")
+    url = str(_setting(cfg, 'accounts_url', 'ANTHIVE_ACCOUNTS_URL', '') or '').strip().rstrip('/')
+    auth_mode = get_auth_settings(cfg)['mode']
+    enabled = bool(url) and auth_mode in ('authelia', None) and mode != 'off'
+    return {'enabled': enabled, 'accounts_url': url if enabled else '', 'mode': mode,
+            'reset_by_mail': bool(block.get('reset_by_mail'))}
+
+
 def get_internal_requires_auth(cfg: Optional[Dict[str, Any]] = None) -> bool:
     """Whether access=internal datasets need an authenticated caller.
 

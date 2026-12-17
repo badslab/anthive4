@@ -2877,6 +2877,183 @@ def admin_revoke_one_mcp_link(user: str, link_id: int, request: Request):
     return {"ok": True}
 
 
+# ── Local Authelia accounts (/admin/users, doc/DESIGN_user_admin.md) ─────────
+#
+# Admin web UI only: never in vark, pyvark or the MCP, hidden from the schema
+# (tag admin-users). The routes exist only when the accounts service is
+# configured (config.get_user_admin_settings: auth.mode authelia, accounts_url,
+# auth.user_admin not off), read once at start by _register_user_admin_routes;
+# on every other site they answer FastAPI's plain 404. Every call needs a named
+# human admin (_require_admin plus Remote-User; never _require_admin_or_local)
+# and is forwarded to bin/api/ant-accounts with the accounts secret and the
+# admin as the actor. That service enforces the rules and writes the audit log.
+# The two-factor step is Authelia's access_control rule for these paths
+# (rendered by ant-stack); ant-serve cannot see the factor.
+
+_USER_ADMIN_TAG = 'admin-users'
+_USER_ADMIN_TIMEOUT = 20.0          # the service reads its write back after 2 s
+_USER_ADMIN_STATE: Dict[str, Any] = {}
+
+
+def _user_admin_settings() -> Dict[str, Any]:
+    """``config.get_user_admin_settings`` read once (a change needs a restart). An invalid block is off."""
+    if not _USER_ADMIN_STATE:
+        try:
+            from config import get_user_admin_settings  # noqa: PLC0415
+            _USER_ADMIN_STATE.update(get_user_admin_settings(get_config()))
+        except Exception as error:  # noqa: BLE001
+            log.warning("user admin page off: %s", error)
+            _USER_ADMIN_STATE.update({'enabled': False, 'accounts_url': '', 'mode': 'off', 'reset_by_mail': False})
+    return _USER_ADMIN_STATE
+
+
+def _accounts_secret() -> str:
+    from config import get_or_create_secret  # noqa: PLC0415
+    cfg = get_config()
+    return get_or_create_secret('accounts_secret', None, 'ANTHIVE_ACCOUNTS_SECRET', cfg)
+
+
+def _user_admin_actor(request: Request) -> str:
+    """The admin making the call. A caller with the internal secret but no user, a loopback tool and a
+    forged X-Remote-* header all get 403: account changes always need a named human admin."""
+    _require_admin(request)
+    user = (request.headers.get('Remote-User') or '').strip()
+    if not user:
+        raise HTTPException(status_code=403, detail="account changes need a signed-in admin")
+    return user
+
+
+def _accounts_call(method: str, path: str, actor: str, body: Optional[Dict[str, Any]] = None):
+    """Forward one call to the accounts service; return (status, JSON body). The body is never logged."""
+    import httpx  # noqa: PLC0415
+    url = _user_admin_settings()['accounts_url'] + path
+    headers = {'X-Anthive-Accounts': _accounts_secret(), 'X-Anthive-Actor': actor}
+    try:
+        with httpx.Client(timeout=_USER_ADMIN_TIMEOUT) as client:
+            response = client.request(method, url, headers=headers, json=body)
+    except httpx.HTTPError as error:
+        log.warning("user-admin: accounts service unreachable (%s)", type(error).__name__)
+        return 503, {'error': 'accounts_unavailable', 'detail': 'the accounts service does not answer'}
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {'error': 'accounts_error', 'detail': f"the accounts service answered {response.status_code}"}
+    if response.status_code == 401:
+        # a wrong accounts secret is a site fault, not the admin's
+        log.error("user-admin: the accounts service refused ant-serve's secret")
+        return 503, {'error': 'accounts_unavailable', 'detail': 'ant-serve and the accounts service disagree '
+                                                                'on the accounts secret'}
+    return response.status_code, payload
+
+
+def _login_path(login: str) -> str:
+    from urllib.parse import quote  # noqa: PLC0415
+    return quote(login, safe='')
+
+
+def _user_admin_answer(status: int, payload: Any) -> JSONResponse:
+    return JSONResponse(payload, status_code=status, headers={'Cache-Control': 'no-store'})
+
+
+def _mcp_side_effects(login: str, changes: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """Disabling revokes the user's MCP links at once (/internal/mcp/verify does not ask Authelia); a group
+    change is copied onto their links, so a removed admins does not linger for groups_max_age_hours.
+    Enabling restores nothing."""
+    done: Dict[str, Any] = {}
+    try:
+        store = _get_mcp_link_store()
+        if (changes.get('disabled') or [None, None])[1] is True:
+            done['mcp_links_revoked'] = bool(store.revoke(login))
+        if 'groups' in changes:
+            store.update_groups(login, list(user.get('groups') or []))
+            done['mcp_link_groups_updated'] = True
+    except Exception as error:  # noqa: BLE001 - the account change stands; the admin must know
+        log.error("user-admin: MCP link update for %s failed: %s", login, error)
+        done['mcp_links_error'] = 'the MCP links of this user could not be updated; revoke them under MCP links'
+    return done
+
+
+class UserAdminCreate(BaseModel):
+    email: str = Field(..., max_length=200)
+    login: Optional[str] = Field(None, max_length=32)
+    displayname: Optional[str] = Field(None, max_length=200)
+    groups: Optional[List[str]] = Field(None, max_length=50)
+
+
+class UserAdminChange(BaseModel):
+    groups: Optional[List[str]] = Field(None, max_length=50)
+    disabled: Optional[bool] = None
+    displayname: Optional[str] = Field(None, max_length=200)
+    email: Optional[str] = Field(None, max_length=200)
+
+
+def admin_users_list(request: Request):
+    """Every local account (no hashes), the assignable groups and the page settings."""
+    actor = _user_admin_actor(request)
+    status, payload = _accounts_call('GET', '/users', actor)
+    if status == 200 and isinstance(payload, dict):
+        settings = _user_admin_settings()
+        payload = {**payload, 'actor': actor, 'two_factor': settings['mode'] == 'two_factor',
+                   'reset_by_mail': settings['reset_by_mail']}
+    log.info("user-admin list by admin=%s status=%s", actor, status)
+    return _user_admin_answer(status, payload)
+
+
+def admin_users_groups(request: Request):
+    actor = _user_admin_actor(request)
+    return _user_admin_answer(*_accounts_call('GET', '/groups', actor))
+
+
+def admin_users_create(body: UserAdminCreate, request: Request):
+    """A new account with a generated password, returned once in this answer (no-store)."""
+    actor = _user_admin_actor(request)
+    status, payload = _accounts_call('POST', '/users', actor, body.model_dump(exclude_none=True))
+    log.info("user-admin add by admin=%s status=%s", actor, status)
+    return _user_admin_answer(status, payload)
+
+
+def admin_users_change(login: str, body: UserAdminChange, request: Request):
+    """Groups, disabled, display name, e-mail. Disabling revokes the user's MCP links."""
+    actor = _user_admin_actor(request)
+    status, payload = _accounts_call('PATCH', f"/users/{_login_path(login)}", actor,
+                                     body.model_dump(exclude_unset=True))
+    if status == 200 and isinstance(payload, dict):
+        payload = {**payload, **_mcp_side_effects(login, payload.get('changes') or {}, payload.get('user') or {})}
+    log.info("user-admin change user=%s fields=%s by admin=%s status=%s", login,
+             ','.join(sorted((payload.get('changes') or {}) if isinstance(payload, dict) else {})), actor, status)
+    return _user_admin_answer(status, payload)
+
+
+def admin_users_password(login: str, request: Request):
+    """A new generated password, returned once in this answer (no-store)."""
+    actor = _user_admin_actor(request)
+    status, payload = _accounts_call('POST', f"/users/{_login_path(login)}/password", actor)
+    log.info("user-admin password user=%s by admin=%s status=%s", login, actor, status)
+    return _user_admin_answer(status, payload)
+
+
+USER_ADMIN_ROUTES = (
+    ('GET', '/admin/users', admin_users_list),
+    ('GET', '/admin/users/groups', admin_users_groups),
+    ('POST', '/admin/users', admin_users_create),
+    ('PATCH', '/admin/users/{login}', admin_users_change),
+    ('POST', '/admin/users/{login}/password', admin_users_password),
+)
+
+
+def _register_user_admin_routes(target=None) -> bool:
+    """Add the /admin/users routes when the page is on (see above). Returns whether it did. Idempotent."""
+    target = target if target is not None else app
+    if not _user_admin_settings()['enabled']:
+        return False
+    present = {(method, getattr(route, 'path', None)) for route in target.routes
+               for method in (getattr(route, 'methods', None) or ())}
+    for method, path, handler in USER_ADMIN_ROUTES:
+        if (method, path) not in present:
+            target.add_api_route(path, handler, methods=[method], tags=[_USER_ADMIN_TAG], include_in_schema=False)
+    return True
+
+
 class McpVerifyRequest(BaseModel):
     token: str = Field(..., max_length=200)
     client_ip: Optional[str] = Field(None, max_length=64)
@@ -18853,6 +19030,9 @@ def main():
     print(f"  Docs: http://{args.host}:{args.port}/docs")
     print(f"{'='*60}\n")
 
+    if _register_user_admin_routes():
+        print(f"  User admin page: on ({_user_admin_settings()['mode']}, accounts service "
+              f"{_user_admin_settings()['accounts_url']})")
     uvicorn.run(
         app,
         host=args.host,

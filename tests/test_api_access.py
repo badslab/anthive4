@@ -649,3 +649,243 @@ def test_caddy_vouches_on_every_proxy_to_ant_serve_and_ant_browse():
         'reverse_proxy {$ANTHIVE_BROWSE_HOST') == 4
     assert 'request_header -X-Anthive-Proxy' in caddyfile
     assert caddyfile.count('request>headers>X-Anthive-Proxy delete') == 2
+
+
+# ── /admin/users: local Authelia accounts (doc/DESIGN_user_admin.md) ─────────
+
+USER_ADMIN_NAMES = (
+    '_USER_ADMIN_TAG', '_USER_ADMIN_TIMEOUT', '_USER_ADMIN_STATE', '_user_admin_settings', '_accounts_secret',
+    '_user_admin_actor', '_accounts_call', '_login_path', '_user_admin_answer', '_mcp_side_effects',
+    'UserAdminCreate', 'UserAdminChange', 'admin_users_list', 'admin_users_groups', 'admin_users_create',
+    'admin_users_change', 'admin_users_password', 'USER_ADMIN_ROUTES', '_register_user_admin_routes',
+)
+USER_ADMIN_ROUTES = (('get', '/admin/users', None), ('get', '/admin/users/groups', None),
+                     ('post', '/admin/users', {'email': 'kim@example.org'}),
+                     ('patch', '/admin/users/jd', {'disabled': True}), ('post', '/admin/users/jd/password', None))
+ACCOUNTS_SECRET = 'accounts-test-secret'
+
+
+class _FakeLinks:
+    def __init__(self):
+        self.calls = []
+
+    def revoke(self, user):
+        self.calls.append(('revoke', user))
+        return True
+
+    def update_groups(self, user, groups):
+        self.calls.append(('groups', user, list(groups)))
+
+
+def _serve_user_admin(tmp_path, auth_mode='authelia', enabled=True, accounts=None, client_host='testclient',
+                      mode='two_factor'):
+    """The access harness plus the user admin routes. ``accounts`` answers the forwarded calls: None records
+    them and answers 200, 'real' keeps ant-serve's own forwarder."""
+    from pydantic import BaseModel, Field
+    client = _serve(tmp_path, auth_mode=auth_mode, client_host=client_host)
+    namespace = client.namespace
+    namespace.update(BaseModel=BaseModel, Field=Field)
+    tree = ast.parse(SERVE_PATH.read_text())
+    body = []
+    for node in tree.body:
+        name = getattr(node, 'name', None)
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            name = next((t.id for t in targets if isinstance(t, ast.Name)), None)
+        if name in USER_ADMIN_NAMES:
+            body.append(node)
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(SERVE_PATH), 'exec', dont_inherit=True), namespace)
+    assert set(USER_ADMIN_NAMES) <= set(namespace)
+    namespace['_USER_ADMIN_STATE'].update(
+        enabled=enabled and auth_mode == 'authelia', accounts_url='http://accounts:8095' if enabled else '',
+        mode=mode, reset_by_mail=False)
+    namespace['_accounts_secret'] = lambda: ACCOUNTS_SECRET
+    links = _FakeLinks()
+    namespace['_get_mcp_link_store'] = lambda: links
+    calls = []
+    if accounts is None:
+        def accounts(method, path, actor, body=None):
+            calls.append((method, path, actor, body))
+            if method == 'PATCH':
+                return 200, {'user': {'login': 'jd', 'groups': ['users'], 'disabled': True},
+                             'changes': {'disabled': [False, True]}, 'verified': True}
+            return 200, {'users': [], 'groups': ['admins', 'users']}
+    if accounts != 'real':
+        namespace['_accounts_call'] = accounts
+    client.registered = namespace['_register_user_admin_routes'](client.app)
+    client.calls, client.links = calls, links
+    return client
+
+
+def _schema_paths(client) -> str:
+    return ' '.join(client.get('/openapi.json').json().get('paths', {}))
+
+
+def test_user_admin_routes_admit_only_a_named_admin(tmp_path):
+    client = _serve_user_admin(tmp_path)
+    assert client.registered
+    refused = [{}, USER, {'X-Remote-User': 'root', 'X-Remote-Groups': 'admins'},
+               {'X-Remote-Groups': 'admins', 'Remote-User': 'alice'},
+               {'X-Anthive-Internal': INTERNAL}, {'X-Anthive-Internal': INTERNAL, 'Remote-Groups': 'admins'},
+               {'Remote-Groups': 'admins'}]
+    for method, path, body in USER_ADMIN_ROUTES:
+        for headers in refused:
+            response = client.request(method.upper(), path, headers=headers, json=body)
+            assert response.status_code in (401, 403), (method, path, headers, response.status_code)
+        response = client.request(method.upper(), path, headers=ADMIN, json=body)
+        assert response.status_code == 200, (method, path, response.text)
+        assert response.headers['cache-control'] == 'no-store'
+    assert {call[2] for call in client.calls} == {'root'}           # the actor is the signed-in admin
+    local = _serve_user_admin(tmp_path, client_host='127.0.0.1')
+    for method, path, body in USER_ADMIN_ROUTES:                    # loopback tools are no admins here
+        assert local.request(method.upper(), path, json=body).status_code == 403, path
+
+
+def test_user_admin_routes_use_the_named_admin_guard_in_the_source():
+    source = SERVE_PATH.read_text()
+    for name in ('admin_users_list', 'admin_users_groups', 'admin_users_create', 'admin_users_change',
+                 'admin_users_password'):
+        match = re.search(r'\ndef ' + name + r'\(.*?(?=\n\S)', source, re.S)
+        assert match, name
+        assert '_user_admin_actor(request)' in match.group(0), name
+        assert '_require_admin_or_local' not in match.group(0), name
+    actor = re.search(r'\ndef _user_admin_actor\(.*?(?=\n\S)', source, re.S).group(0)
+    assert '_require_admin(request)' in actor and "Remote-User" in actor
+    register = re.search(r'\ndef _register_user_admin_routes\(.*?(?=\n\S)', source, re.S).group(0)
+    assert 'include_in_schema=False' in register
+    assert '_register_user_admin_routes()' in source.split('\ndef main():', 1)[1]
+
+
+@pytest.mark.parametrize('auth_mode', ['none', 'basic', 'trusted-proxy'])
+def test_user_admin_absent_in_other_modes(tmp_path, auth_mode):
+    client = _serve_user_admin(tmp_path, auth_mode=auth_mode)
+    assert client.registered is False
+    assert not [route for route in client.app.routes if getattr(route, 'path', '').startswith('/admin/users')]
+    for method, path, body in USER_ADMIN_ROUTES:
+        assert client.request(method.upper(), path, headers=ADMIN, json=body).status_code in (404, 405), path
+    assert '/admin/users' not in _schema_paths(client)
+
+
+def test_user_admin_absent_without_accounts_url(tmp_path):
+    client = _serve_user_admin(tmp_path, enabled=False)
+    assert client.registered is False
+    assert client.get('/admin/users', headers=ADMIN).status_code == 404
+
+
+def test_user_admin_routes_stay_out_of_the_schema(tmp_path):
+    client = _serve_user_admin(tmp_path)
+    assert client.registered and '/admin/users' not in _schema_paths(client)
+    tags = {tag for route in client.app.routes if getattr(route, 'path', '').startswith('/admin/users')
+            for tag in route.tags}
+    assert tags == {'admin-users'}
+    assert client.namespace['_register_user_admin_routes'](client.app)          # idempotent
+    assert len([r for r in client.app.routes if getattr(r, 'path', '') == '/admin/users']) == 2   # GET + POST
+
+
+@pytest.mark.parametrize('auth, url, expected', [
+    ({'mode': 'authelia'}, 'http://accounts:8095/', 'http://accounts:8095'),
+    ({'mode': 'authelia', 'user_admin': 'one_factor'}, 'http://accounts:8095', 'http://accounts:8095'),
+    ({'mode': 'authelia', 'user_admin': 'off'}, 'http://accounts:8095', ''),
+    ({'mode': 'authelia', 'user_admin': False}, 'http://accounts:8095', ''),
+    ({'mode': 'authelia'}, None, ''),
+    ({'mode': None}, 'http://localhost:8095', 'http://localhost:8095'),
+    ({'mode': 'basic'}, 'http://accounts:8095', ''),
+    ({'mode': 'trusted-proxy'}, 'http://accounts:8095', ''),
+    ({'mode': 'none'}, 'http://accounts:8095', ''),
+])
+def test_user_admin_settings(auth, url, expected, monkeypatch):
+    monkeypatch.delenv('ANTHIVE_ACCOUNTS_URL', raising=False)
+    monkeypatch.delenv('ANTHIVE_AUTH_MODE', raising=False)
+    settings = config.get_user_admin_settings({'auth': auth, 'accounts_url': url})
+    assert settings['enabled'] is bool(expected)
+    assert settings['accounts_url'] == expected
+
+
+def test_user_admin_setting_refuses_unknown_values():
+    with pytest.raises(config.ConfigError):
+        config.get_user_admin_settings({'auth': {'mode': 'authelia', 'user_admin': 'sometimes'},
+                                        'accounts_url': 'http://accounts:8095'})
+    defaults = config.load_default_config()
+    assert defaults['auth']['user_admin'] == 'two_factor' and defaults['accounts_url'] is None
+
+
+def test_disabling_revokes_mcp_links_and_group_changes_reach_them(tmp_path):
+    client = _serve_user_admin(tmp_path)
+    assert client.patch('/admin/users/jd', headers=ADMIN, json={'disabled': True}).json()['mcp_links_revoked']
+    assert client.links.calls == [('revoke', 'jd')]
+
+    def groups_changed(method, path, actor, body=None):
+        return 200, {'user': {'login': 'jd', 'groups': ['users', 'curators'], 'disabled': False},
+                     'changes': {'groups': [['users'], ['users', 'curators']]}, 'verified': True}
+    client.namespace['_accounts_call'] = groups_changed
+    client.links.calls.clear()
+    answer = client.patch('/admin/users/jd', headers=ADMIN, json={'groups': ['users', 'curators']}).json()
+    assert answer['mcp_link_groups_updated'] and client.links.calls == [('groups', 'jd', ['users', 'curators'])]
+
+    def enabled(method, path, actor, body=None):
+        return 200, {'user': {'login': 'jd', 'groups': ['users'], 'disabled': False},
+                     'changes': {'disabled': [True, False]}, 'verified': True}
+    client.namespace['_accounts_call'] = enabled
+    client.links.calls.clear()
+    client.patch('/admin/users/jd', headers=ADMIN, json={'disabled': False})
+    assert client.links.calls == []                                   # enabling restores no link
+
+
+def test_service_refusals_pass_through_and_leave_mcp_links_alone(tmp_path):
+    def refused(method, path, actor, body=None):
+        return 409, {'error': 'last_admin', 'detail': 'this would leave the site without an enabled admin'}
+    client = _serve_user_admin(tmp_path, accounts=refused)
+    response = client.patch('/admin/users/boss', headers=ADMIN, json={'disabled': True})
+    assert response.status_code == 409 and response.json()['error'] == 'last_admin'
+    assert client.links.calls == []
+
+
+def _accounts_module():
+    import importlib.machinery
+    loader = importlib.machinery.SourceFileLoader('ant_accounts_for_access',
+                                                  str(REPO_ROOT / 'bin' / 'api' / 'ant-accounts'))
+    spec = importlib.util.spec_from_loader('ant_accounts_for_access', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def test_forwarding_to_the_real_accounts_service(tmp_path, monkeypatch, caplog):
+    """End to end: ant-serve's handlers and forwarder, the accounts service, a synthetic users file."""
+    pytest.importorskip('bcrypt')
+    import httpx
+
+    import authelia_users as au
+    real_hash = au.hash_password
+    monkeypatch.setattr(au, 'hash_password', lambda plaintext, rounds=4: real_hash(plaintext, rounds=4))
+    users_path = tmp_path / 'users_database.yml'
+    users_path.write_text('users:\n  root:\n    displayname: Root\n    password: "$2b$04$x"\n'
+                          '    email: root@example.org\n    groups: [admins]\n')
+    service = _accounts_module().create_app(au.UsersFile(users_path, audit_log=tmp_path / 'audit.log'),
+                                            ACCOUNTS_SECRET, ['admins', 'curators', 'users'], verify_delay=0)
+    monkeypatch.setattr(httpx, 'Client', lambda timeout=None: TestClient(service))
+    client = _serve_user_admin(tmp_path, accounts='real')
+    namespace = client.namespace
+    caplog.set_level(logging.DEBUG)
+    listing = client.get('/admin/users', headers=ADMIN)
+    assert listing.status_code == 200, listing.text
+    body = listing.json()
+    assert body['actor'] == 'root' and body['two_factor'] is True and body['users'][0]['login'] == 'root'
+    assert '$2b$' not in listing.text
+    created = client.post('/admin/users', headers=ADMIN, json={'email': 'kim.lee@example.org'})
+    assert created.status_code == 201 and created.headers['cache-control'] == 'no-store'
+    password = created.json()['password']
+    assert len(password) == 20 and password not in caplog.text
+    refused = client.patch('/admin/users/root', headers=ADMIN, json={'groups': ['users']})
+    assert refused.status_code == 409 and refused.json()['error'] == 'self_lockout'
+    assert client.post('/admin/users/nobody/password', headers=ADMIN).status_code == 404
+    namespace['_accounts_secret'] = lambda: 'wrong-secret'
+    wrong = client.get('/admin/users', headers=ADMIN)
+    assert wrong.status_code == 503 and 'secret' in wrong.json()['detail']
+
+    def unreachable(timeout=None):
+        raise httpx.ConnectError('down')
+    monkeypatch.setattr(httpx, 'Client', unreachable)
+    namespace['_accounts_secret'] = lambda: ACCOUNTS_SECRET
+    down = client.get('/admin/users', headers=ADMIN)
+    assert down.status_code == 503 and down.json()['error'] == 'accounts_unavailable'
