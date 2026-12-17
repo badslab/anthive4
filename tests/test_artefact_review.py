@@ -483,3 +483,28 @@ def test_donor_scan_keeps_bounded_text(tmp_path, monkeypatch):
     texts = list(artefact_pipeline._xlsx_texts(io.BytesIO(
         b'<sst><si><t>' + b'y' * 5000 + b'</t></si><si><t>RM101</t></si></sst>'), cap=100))
     assert [len(text) for text in texts] == [100, 5] and texts[1] == 'RM101'
+
+
+@pytest.mark.parametrize('name, content', [
+    ('minified.json', '{"rows": [' + ', '.join(f'{{"x": {i}}}' for i in range(12_000)) + '], "donor": "RM101"}'),
+    ('wide.tsv', '\t'.join(['gene'] + [f'S{i:05d}' for i in range(12_000)] + ['RM101']) + '\nAPOE\t1\n'),
+    ('wide.csv', ','.join([f'S{i:05d}' for i in range(12_000)] + ['RM101']) + '\n'),
+])
+def test_donor_id_past_the_line_cap_is_found(tmp_path, name, content):
+    """GitLab #56: the part of a line past 64 kB was dropped, so these passed the donor check."""
+    assert len(content) > artefact_pipeline.DONOR_TEXT_CAP
+    path = tmp_path / name
+    path.write_text(content)
+    assert artefact_pipeline.donor_hits(path, name, {'rm101'}) == (1, False)
+
+
+def test_long_line_windows_keep_tokens_whole(tmp_path, monkeypatch):
+    """Every window boundary falls between tokens, wherever the id sits relative to the cap."""
+    monkeypatch.setattr(artefact_pipeline, 'DONOR_TEXT_CAP', 64)
+    for offset in range(0, 140, 7):
+        path = tmp_path / f'line{offset}.txt'
+        path.write_text('ab ' * offset + 'RM101' + ' cd' * 50 + '\nnext line\n')
+        assert artefact_pipeline.donor_hits(path, path.name, {'rm101', 'next'}) == (2, False), offset
+    giant = tmp_path / 'giant.txt'
+    giant.write_text('x' * 1000 + ' RM101')          # a token run longer than the cap is cut, the scan goes on
+    assert artefact_pipeline.donor_hits(giant, 'giant.txt', {'rm101'}) == (1, False)

@@ -196,26 +196,66 @@ def scan_secrets(path: Path, name: Optional[str] = None) -> List[str]:
     return sorted(found)
 
 
-def _capped_lines(handle, cap: int = DONOR_TEXT_CAP) -> Iterator[str]:
-    """Lines of a text handle, each at most ``cap`` characters (the rest of a longer line is skipped), so a
-    file without newlines never becomes one string in memory (GitLab #56)."""
+_NON_TOKEN_RE = __import__('re').compile(r'[^A-Za-z0-9:_.\-]')
+
+
+def _long_line_windows(first: str, handle, cap: int) -> Iterator[str]:
+    """The rest of a line longer than ``cap``, in windows of about ``cap`` characters cut between tokens.
+
+    A window ends after the last character that cannot be part of a ``TOKEN_RE`` token; the tail is carried
+    into the next window, so a donor id on a window boundary is still found whole. A run of token characters
+    longer than ``cap`` (not an id) is cut where it is."""
+    carry = ''
+    piece = first
+    while piece:
+        text = carry + piece
+        boundary = -1
+        for boundary_match in _NON_TOKEN_RE.finditer(text, max(0, len(text) - cap)):
+            boundary = boundary_match.end()
+        if boundary == -1 and len(text) < cap:
+            carry = text
+        else:
+            cut = boundary if boundary != -1 else len(text)
+            yield text[:cut]
+            carry = text[cut:]
+        if piece.endswith('\n'):
+            break
+        piece = handle.readline(cap)
+    if carry:
+        yield carry
+
+
+def _capped_lines(handle, cap: Optional[int] = None,
+                  on_long: Optional[Callable[[Iterator[str]], None]] = None) -> Iterator[str]:
+    """Lines of a text handle no longer than ``cap`` characters, so a file without newlines never becomes one
+    string in memory (GitLab #56).
+
+    A longer line is not yielded: its windows (``_long_line_windows``) go to ``on_long``, which must consume
+    them. Without ``on_long`` the line is skipped, so a caller that scans for donors must pass one: until
+    2026-12-17 everything past the cap was dropped and a donor id at the end of a minified JSON or of a wide
+    header row passed the check. ``cap`` is read at call time (``DONOR_TEXT_CAP``)."""
+    cap = cap or DONOR_TEXT_CAP
     while True:
         line = handle.readline(cap)
         if not line:
             return
         if len(line) >= cap and not line.endswith('\n'):
-            while True:                    # skip the rest of the long line in bounded reads
-                rest = handle.readline(cap)
-                if not rest or rest.endswith('\n'):
-                    break
+            windows = _long_line_windows(line, handle, cap)
+            if on_long is not None:
+                on_long(windows)
+            for _ in windows:              # drain whatever on_long left unread
+                pass
+            continue
         yield line
 
 
-def _xlsx_texts(handle, cap: int = DONOR_TEXT_CAP) -> Iterator[str]:
+def _xlsx_texts(handle, cap: Optional[int] = None) -> Iterator[str]:
     """Text of the ``<t>`` and ``<v>`` nodes of one xlsx part, streamed with SAX; a node keeps at most ``cap``
-    characters, so one huge node cannot exhaust memory (GitLab #56)."""
+    characters, so one huge node cannot exhaust memory (GitLab #56). A cell is matched whole against the
+    donor values, so a node longer than the cap cannot be one."""
     import xml.sax  # noqa: PLC0415
     import xml.sax.handler  # noqa: PLC0415
+    cap = cap or DONOR_TEXT_CAP
     texts: List[str] = []
 
     class Handler(xml.sax.handler.ContentHandler):
@@ -263,12 +303,18 @@ def donor_hits(path: Path, name: str, values: set, row_cap: int = DONOR_ROW_CAP)
     lower = name.lower()
     hits: set = set()
     rows = 0
+
+    def scan_long_line(windows: Iterator[str]) -> None:
+        # a line past DONOR_TEXT_CAP (minified JSON, a wide header row) is scanned token by token in windows
+        for window in windows:
+            hits.update(_token_hits(values, (token.lower() for token in TOKEN_RE.findall(window))))
+
     try:
         if lower.endswith(('.tsv', '.csv', '.tsv.gz', '.csv.gz')):
             handle = gzip.open(path, 'rt', encoding='utf-8', errors='replace', newline='') if lower.endswith('.gz') \
                 else open(path, 'r', encoding='utf-8', errors='replace', newline='')
             with handle:
-                for row in csv.reader(_capped_lines(handle), delimiter='\t' if '.tsv' in lower else ','):
+                for row in csv.reader(_capped_lines(handle, on_long=scan_long_line), delimiter='\t' if '.tsv' in lower else ','):
                     rows += 1
                     if rows > row_cap:
                         return len(hits), True
@@ -305,7 +351,7 @@ def donor_hits(path: Path, name: str, values: set, row_cap: int = DONOR_ROW_CAP)
                                 hits.add(text)
         else:
             with open(path, 'r', encoding='utf-8', errors='replace') as handle:
-                for line in _capped_lines(handle):
+                for line in _capped_lines(handle, on_long=scan_long_line):
                     rows += 1
                     if rows > row_cap:
                         return len(hits), True
