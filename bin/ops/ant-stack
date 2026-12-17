@@ -98,6 +98,7 @@ if str(REPO / 'lib') not in sys.path:
     sys.path.insert(0, str(REPO / 'lib'))
 # never a login: the artefact system owners and the actor labels of the server's logs (lib/authelia_users.py)
 from authelia_users import RESERVED_LOGINS  # noqa: E402
+from durable_io import fsync_dir  # noqa: E402
 TLS_MODES = ('internal', 'acme', 'off')
 # What the api container may do on S3 (s3.api_access). The serving stack
 # needs no S3 keys when the data is local; ingest and host-side sync always
@@ -1276,9 +1277,13 @@ def migrate_authelia_users_file(site: dict) -> bool:
         if users_file_move_state(site) != 'pending':
             return False
         os.replace(old, new)
+        # a power loss after this point must not leave the file in neither folder: flush both entry tables
+        fsync_dir(new.parent)
+        fsync_dir(old.parent)
         link = old.parent / f".{old.name}.{os.getpid()}.link"
         link.symlink_to(Path('users') / new.name)
         os.replace(link, old)
+        fsync_dir(old.parent)
     (old.parent / f"{old.name}.lock").unlink(missing_ok=True)
     _say(f"moved the Authelia users file to {new} (the old path is a link to it until Authelia restarts)")
     return True

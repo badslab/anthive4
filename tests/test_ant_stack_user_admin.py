@@ -356,3 +356,23 @@ def test_supervisor_starts_accounts_only_with_both_keys(tmp_path, monkeypatch):
     assert off.accounts_service_args(off._USER_ADMIN, off._ACCOUNTS_USERS_FILE) is None
     neither = _supervisor(tmp_path, monkeypatch, "rest_api_port: 18080\n")
     assert neither.accounts_service_args(neither._USER_ADMIN, neither._ACCOUNTS_USERS_FILE) is None
+
+
+def test_the_move_flushes_both_folders_after_the_rename_and_after_the_link(tmp_path, ant_stack, monkeypatch):
+    site, old, new = _old_layout(ant_stack, tmp_path)
+    events = []
+    real_replace = os.replace
+
+    def replace(source, target):
+        real_replace(source, target)
+        events.append(('replace', os.path.basename(str(source)), os.path.basename(str(target))))
+
+    monkeypatch.setattr(ant_stack.os, 'replace', replace)
+    monkeypatch.setattr(ant_stack, 'fsync_dir', lambda path: events.append(('fsync', str(path))))
+    assert ant_stack.migrate_authelia_users_file(site) is True
+    moved = events.index(('replace', 'users_database.yml', 'users_database.yml'))
+    linked = next(i for i, event in enumerate(events) if event[0] == 'replace' and event[1].endswith('.link'))
+    after_move = {event[1] for event in events[moved + 1:linked] if event[0] == 'fsync'}
+    assert {str(new.parent), str(old.parent)} <= after_move           # the file is in exactly one folder
+    assert ('fsync', str(old.parent)) in events[linked + 1:]           # and the link is on disk
+    assert old.is_symlink() and new.is_file()
