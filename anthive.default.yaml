@@ -542,7 +542,8 @@ internal_secret: null
 local_tools_trusted: true
 
 # Secret Caddy sends as X-Anthive-Proxy to vouch for the identity headers.
-# Checked only when local_tools_trusted is false. null = env
+# Checked when local_tools_trusted is false, and by ant-serve's account page
+# (/admin/users) on every site. null = env
 # ANTHIVE_PROXY_SECRET, else <state_dir>/secrets/proxy_secret (auto-created,
 # mode 0600; ant-supervisor passes it to Caddy).
 proxy_secret: null

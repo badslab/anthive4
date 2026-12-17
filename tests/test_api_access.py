@@ -644,9 +644,13 @@ def test_identity_voucher_helpers():
 
 def test_caddy_vouches_on_every_proxy_to_ant_serve_and_ant_browse():
     caddyfile = (REPO_ROOT / 'config' / 'Caddyfile').read_text()
-    upstreams = re.findall(r'reverse_proxy \{\$ANTHIVE_(?:API|BROWSE)_HOST[^\n]*\{\n\t*import anthive_upstream', caddyfile)
-    assert len(upstreams) == caddyfile.count('reverse_proxy {$ANTHIVE_API_HOST') + caddyfile.count(
-        'reverse_proxy {$ANTHIVE_BROWSE_HOST') == 4
+    # ant-serve gets ANTHIVE_PROXY_SECRET, ant-browse ANTHIVE_BROWSE_PROXY_SECRET (set to the same value only on
+    # a shared host; tests/test_ant_stack_user_admin.py checks the split)
+    api = re.findall(r'reverse_proxy \{\$ANTHIVE_API_HOST[^\n]*\{\n\t*import anthive_api_upstream\n', caddyfile)
+    browse = re.findall(r'reverse_proxy \{\$ANTHIVE_BROWSE_HOST[^\n]*\{\n\t*import anthive_browse_upstream\n',
+                        caddyfile)
+    assert len(api) == caddyfile.count('reverse_proxy {$ANTHIVE_API_HOST') == 1
+    assert len(browse) == caddyfile.count('reverse_proxy {$ANTHIVE_BROWSE_HOST') == 3
     assert 'request_header -X-Anthive-Proxy' in caddyfile
     assert caddyfile.count('request>headers>X-Anthive-Proxy delete') == 2
 

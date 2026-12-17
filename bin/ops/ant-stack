@@ -1504,7 +1504,9 @@ def render_compose_site(site: dict, read_from=None) -> dict:
         }
         services['api']['networks'] = ['default', 'accounts']
         networks['accounts'] = {'internal': True}
-        # Caddy sends it as X-Anthive-Proxy (config/Caddyfile, anthive_upstream). The value is in stack/.env
+        # Caddy sends it as X-Anthive-Proxy to the api only (config/Caddyfile, anthive_api_upstream); the
+        # browse proxies read ANTHIVE_BROWSE_PROXY_SECRET, which a container site never sets (it has no
+        # local_tools_trusted switch), so web gets "unset" and never learns it. The value is in stack/.env
         # (0600 on these sites): Caddy runs with every capability dropped, so it could not read a 0600 file
         # of the site uid.
         services['caddy']['environment']['ANTHIVE_PROXY_SECRET'] = '${ANTHIVE_PROXY_SECRET}'

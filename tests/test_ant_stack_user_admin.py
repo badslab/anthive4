@@ -13,12 +13,13 @@ import argparse
 import importlib.machinery
 import importlib.util
 import os
+import re
 import sys
 
 import pytest
 import yaml
 
-from tests.test_ant_stack_hardening import REPO, _site, _write_site, ant_stack  # noqa: F401
+from tests.test_ant_stack_hardening import REPO, _deposit_site, _site, _write_site, ant_stack  # noqa: F401
 
 import config
 
@@ -414,13 +415,86 @@ def test_proxy_secret_reaches_only_caddy_and_the_api(tmp_path, ant_stack):
     assert config.read_proxy_secret({'state_dir': str(tmp_path / 'state')}) == value
 
 
-def test_caddy_sends_the_voucher_to_the_api_and_drops_a_client_copy():
+def _caddy_snippets(caddyfile: str) -> dict[str, str]:
+    """Top-level snippet name -> body."""
+    return {match.group(1): match.group(2)
+            for match in re.finditer(r'^\(([\w-]+)\) \{\n(.*?)^\}', caddyfile, flags=re.S | re.M)}
+
+
+def _caddy_proxy_blocks(caddyfile: str) -> list[tuple[str, str]]:
+    """(upstream, block body) of every `reverse_proxy <upstream> { ... }` and bare `reverse_proxy <upstream>`."""
+    blocks = []
+    for match in re.finditer(r'reverse_proxy (\S+)( \{\n)?', caddyfile):
+        body = ''
+        if match.group(2):
+            indent = caddyfile[caddyfile.rindex('\n', 0, match.start()) + 1:match.start()]
+            body = caddyfile[match.end():caddyfile.index(f'\n{indent}}}', match.end())]
+        blocks.append((match.group(1), body))
+    return blocks
+
+
+def test_caddy_vouches_with_the_api_secret_only_towards_ant_serve():
+    """ant-serve's proxy imports anthive_api_upstream (ANTHIVE_PROXY_SECRET), every ant-browse proxy imports
+    anthive_browse_upstream (ANTHIVE_BROWSE_PROXY_SECRET), so the web container never receives the secret
+    that opens the account page. No proxy uses the old shared snippet."""
     caddyfile = (REPO / 'config' / 'Caddyfile').read_text()
-    assert 'header_up X-Anthive-Proxy "{$ANTHIVE_PROXY_SECRET:unset}"' in caddyfile
+    snippets = _caddy_snippets(caddyfile)
+    assert snippets['anthive_api_upstream'].strip() == 'header_up X-Anthive-Proxy "{$ANTHIVE_PROXY_SECRET:unset}"'
+    assert snippets['anthive_browse_upstream'].strip() == (
+        'header_up X-Anthive-Proxy "{$ANTHIVE_BROWSE_PROXY_SECRET:unset}"')
+    assert 'anthive_upstream' not in snippets
+    assert not re.search(r'import anthive_upstream\b', caddyfile)
+    blocks = _caddy_proxy_blocks(caddyfile)
+    api = [body for upstream, body in blocks if '$ANTHIVE_API_HOST' in upstream]
+    browse = [body for upstream, body in blocks if '$ANTHIVE_BROWSE_HOST' in upstream]
+    assert len(api) == 1 and len(browse) == 3
+    assert all('import anthive_api_upstream' in body and 'anthive_browse_upstream' not in body for body in api)
+    assert all('import anthive_browse_upstream' in body and 'anthive_api_upstream' not in body for body in browse)
+    # the only other upstreams are Authelia and (in caddy-mcp.on) ant-mcp; neither gets a voucher
+    others = [upstream for upstream, _ in blocks
+              if '$ANTHIVE_API_HOST' not in upstream and '$ANTHIVE_BROWSE_HOST' not in upstream]
+    assert others == ['{$ANTHIVE_AUTHELIA_HOST:localhost}:{$ANTHIVE_AUTHELIA_PORT:9091}']
+    assert 'X-Anthive-Proxy' not in (REPO / 'config' / 'caddy-mcp.on').read_text()
+    # the client's copy is dropped before any handler of the main listener
     main = caddyfile.split('{$ANTHIVE_LISTEN:', 1)[1]
     assert main.index('request_header -X-Anthive-Proxy') < main.index('handle_path /api/*')
-    api_block = main.split('handle_path /api/* {', 1)[1].split('\n\t}', 1)[0]
-    assert 'import anthive_upstream' in api_block
+
+
+def test_the_tools_listener_sends_no_voucher(tmp_path, ant_stack):
+    """The rendered tools listener proxies to the api with X-Anthive-Internal and imports neither snippet:
+    the account page refuses every request that carries the internal header."""
+    tools = ant_stack.render_caddy_tools(_deposit_site(ant_stack, tmp_path))
+    assert 'reverse_proxy {$ANTHIVE_API_HOST:api}' in tools
+    assert 'X-Anthive-Proxy' not in tools.replace('request_header -X-Anthive-Proxy', '')
+    assert 'import anthive_' not in tools
+
+
+def test_web_never_learns_the_proxy_secret_on_a_users_page_site(tmp_path, ant_stack):
+    """The variable the Caddyfile's ant-browse proxies send is not set for Caddy on a container site (it has
+    no local_tools_trusted switch), and web has the secret neither in its environment nor in its mounts."""
+    site = _site(ant_stack, tmp_path)
+    stack = _render(ant_stack, site)
+    secret_path = tmp_path / 'state' / 'secrets' / 'proxy_secret'
+    value = secret_path.read_text().strip()
+    snippets = _caddy_snippets((REPO / 'config' / 'Caddyfile').read_text())
+    browse_variable = re.search(r'\{\$(\w+):unset\}', snippets['anthive_browse_upstream']).group(1)
+    api_variable = re.search(r'\{\$(\w+):unset\}', snippets['anthive_api_upstream']).group(1)
+    assert browse_variable != api_variable
+    env_text = (stack / '.env').read_text()
+    assert f'{api_variable}="{value}"' in env_text
+    assert browse_variable not in env_text
+    compose_text = (stack / 'compose.site.yaml').read_text()
+    assert browse_variable not in compose_text
+    services = _rendered(stack, 'compose.site.yaml')['services']
+    assert set(services['caddy']['environment']) & {api_variable, browse_variable} == {api_variable}
+    web = services['web']
+    assert not any(value in str(item) or 'PROXY_SECRET' in str(item) for item in (web.get('environment') or {}).items())
+    assert 'LOCAL_TOOLS_TRUSTED' not in str(web.get('environment') or {})
+    for mount in web.get('volumes') or []:
+        source = str(mount.get('source', ''))
+        assert source != str(secret_path) and not source.endswith('/secrets') and source != str(tmp_path / 'state')
+        assert 'proxy_secret' not in str(mount.get('target', ''))
+    assert value not in (stack / 'anthive.yaml').read_text()
 
 
 @pytest.mark.parametrize('value', ['off', False])
@@ -478,3 +552,22 @@ def test_supervisor_gives_caddy_the_secret_ant_serve_reads_where_local_tools_are
     assert (state_dir / 'secrets' / 'proxy_secret').stat().st_mode & 0o777 == 0o600
     assert supervisor.caddy_proxy_secret_env(cfg, True) == env
     assert supervisor.caddy_proxy_secret_env(cfg, False) == {}
+
+
+@pytest.mark.parametrize('trusted, browse_gets_it', [('true', False), ('false', True)])
+def test_supervisor_gives_the_browse_voucher_only_on_a_shared_host(tmp_path, monkeypatch, trusted, browse_gets_it):
+    """ANTHIVE_BROWSE_PROXY_SECRET (the variable of the Caddyfile's ant-browse proxies) is set only where
+    ant-browse checks the voucher, local_tools_trusted false (GitLab #97), and then carries the same secret, so
+    a shared host behaves as before. ANTHIVE_PROXY_SECRET (ant-serve's) is set in both cases."""
+    state_dir = tmp_path / 'state'
+    supervisor = _supervisor(tmp_path, monkeypatch, f"state_dir: {state_dir}\nlocal_tools_trusted: {trusted}\n"
+                                                    "auth:\n  mode: authelia\n")
+    cfg = config.load_config()
+    env = supervisor.caddy_proxy_secret_env(cfg, True)
+    secret = config.read_proxy_secret(cfg)
+    assert env['ANTHIVE_PROXY_SECRET'] == secret
+    if browse_gets_it:
+        assert env['ANTHIVE_BROWSE_PROXY_SECRET'] == secret
+    else:
+        assert 'ANTHIVE_BROWSE_PROXY_SECRET' not in env
+    assert set(env) <= {'ANTHIVE_PROXY_SECRET', 'ANTHIVE_BROWSE_PROXY_SECRET'}

@@ -534,7 +534,14 @@ warnings.
   `ANTHIVE_PROXY_SECRET` through `stack/.env`, which is then written 0600.
   Caddy runs with every capability dropped and possibly as a remapped
   root, so it cannot read a 0600 file owned by the site user. web, mcp
-  and accounts do not get it. The ingest container mounts all of
+  and accounts do not get it. Caddy sends it only to the api
+  (`anthive_api_upstream` in config/Caddyfile); its ant-browse proxies use
+  `anthive_browse_upstream`, which reads `ANTHIVE_BROWSE_PROXY_SECRET`.
+  ant-supervisor sets that variable, to the same value, only on a shared
+  host (`local_tools_trusted: false`), the only place ant-browse checks a
+  voucher. ant-stack has no such switch and never sets it, so the web
+  container receives `unset` and cannot learn the secret from request
+  headers. The ingest container mounts all of
   `state_dir`, as it does for every other secret. `check` reports a
   missing or unreadable proxy secret as a PROBLEM.
 - Renders the `accounts` service in compose with profile `authelia`. It

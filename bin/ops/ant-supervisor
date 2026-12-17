@@ -170,15 +170,24 @@ def accounts_service_args(user_admin: dict, users_file) -> list[str] | None:
 
 
 def caddy_proxy_secret_env(cfg: dict, with_caddy: bool) -> dict[str, str]:
-    """``ANTHIVE_PROXY_SECRET`` for Caddy, which vouches with it for the identity headers it forwards
-    (X-Anthive-Proxy, GitLab #97). Whenever Caddy runs, whatever ``local_tools_trusted`` says: the account
-    page checks the voucher on every site. The secret comes from ``config.get_proxy_secret`` (created once in
-    ``<state_dir>/secrets/proxy_secret``), the same place ant-serve reads it from with
-    ``config.read_proxy_secret``. It never goes on a command line."""
+    """The secrets Caddy vouches with for the identity headers it forwards (X-Anthive-Proxy, GitLab #97).
+
+    ``ANTHIVE_PROXY_SECRET`` (config/Caddyfile ``anthive_api_upstream``, to ant-serve) whenever Caddy runs,
+    whatever ``local_tools_trusted`` says: the account page checks the voucher on every site.
+    ``ANTHIVE_BROWSE_PROXY_SECRET`` (``anthive_browse_upstream``, to ant-browse), the same value, only on a
+    shared host (``local_tools_trusted: false``), the only place ant-browse checks it; elsewhere ant-browse
+    gets "unset" and never learns the secret that opens the account page. The secret comes from
+    ``config.get_proxy_secret`` (created once in ``<state_dir>/secrets/proxy_secret``), the same place
+    ant-serve reads it from with ``config.read_proxy_secret``. It never goes on a command line."""
     if not with_caddy:
         return {}
+    import dataset_access  # noqa: PLC0415
     try:
-        return {'ANTHIVE_PROXY_SECRET': _anthive_config_module.get_proxy_secret(cfg)}
+        secret = _anthive_config_module.get_proxy_secret(cfg)
+        env = {'ANTHIVE_PROXY_SECRET': secret}
+        if dataset_access.identity_requires_proxy(cfg):
+            env['ANTHIVE_BROWSE_PROXY_SECRET'] = secret
+        return env
     except (OSError, _anthive_config_module.ConfigError) as exc:
         print(f"supervisor: WARNING: no proxy secret for Caddy ({exc}); the account page will answer 503 and, "
               "with local_tools_trusted false, signed-in requests will be refused", file=sys.stderr, flush=True)

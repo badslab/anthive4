@@ -596,7 +596,8 @@ in `<state_dir>/accounts/audit.log` (no passwords).
   compose network could claim to be an admin by sending the login headers
   itself; Caddy drops a copy sent by a browser. Caddy gets the secret
   through `<state_dir>/stack/.env`, which is then readable by the site
-  user only. When the secret is missing the page answers 503 and `check`
+  user only, and sends it to the api only: the web container gets the
+  placeholder `unset` instead. When the secret is missing the page answers 503 and `check`
   reports a PROBLEM.
 
 The users file is `<state_dir>/authelia/users/users_database.yml` (since
