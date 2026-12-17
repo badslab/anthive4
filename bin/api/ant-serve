@@ -15992,6 +15992,25 @@ def _join_tables_signature(api_config: Dict[str, Any]) -> Tuple:
     return tuple(sorted(signature, key=str))
 
 
+def _dataset_stored_obs_columns(db_id: str) -> Optional[List[str]]:
+    """Names of the stored obs columns (``__obscat`` and ``__obsnum``) of a dataset, or None when unreadable.
+
+    ``facet_mapping.project_dataset`` needs them to tell a stored ``ant_braak_group`` / ``ant_apoe4_carrier``
+    from one the view computes (GitLab #21). Not part of the cached metadata: that is served by ``/info``, and
+    the stored names include ``obs_hidden`` columns. The projection cache keys on the duckdb mtime, so this
+    runs once per dataset version.
+    """
+    try:
+        with _pooled_db(db_id) as db:
+            rows = db._conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name IN ('__obscat', '__obsnum')").fetchall()
+    except Exception as exc:  # noqa: BLE001 - the projection then falls back to the view names
+        log.warning("facets: stored columns of %s unavailable: %s", db_id, exc)
+        return None
+    return [str(row[0]) for row in rows]
+
+
 def _dataset_facet_projection(db_id: str, with_counts: bool = True,
                               only_facet: Optional[str] = None) -> List[Dict[str, Any]]:
     """Unredacted facet projection of one dataset, cached.
@@ -16026,7 +16045,8 @@ def _dataset_facet_projection(db_id: str, with_counts: bool = True,
             _FACET_PROJECTION_CACHE.move_to_end(key)
             return copy.deepcopy(cached)
     entries = project_dataset(api_config, obs.get('categorical') or [], obs.get('numerical') or [],
-                              group_id=db_id.split('/', 1)[0], store_root=registry.data_folder)
+                              group_id=db_id.split('/', 1)[0], store_root=registry.data_folder,
+                              stored_columns=_dataset_stored_obs_columns(db_id))
     if with_counts and entries:
         try:
             _facet_add_counts(db_id, entries, only_facet=only_facet)

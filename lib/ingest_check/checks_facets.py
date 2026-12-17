@@ -118,7 +118,8 @@ def unmapped_by_facet(ctx) -> Optional[Dict[str, Dict[str, Any]]]:
     try:
         entries = facet_mapping.project_dataset(
             ctx.api, [name for name, kind in columns.items() if kind == 'categorical'],
-            [name for name, kind in columns.items() if kind == 'numerical'], ctx.group_id, ctx.store_root)
+            [name for name, kind in columns.items() if kind == 'numerical'], ctx.group_id, ctx.store_root,
+            stored_columns=list(columns))
         for entry in entries:
             facet = entry['facet']
             if entry['mapping_kind'] not in (facet_mapping.RENAMED, facet_mapping.DERIVED) or facet in DONOR_FACETS:
@@ -204,7 +205,8 @@ def facets_core_present(ctx) -> Outcome:
     if ctx.organism not in ('human', 'mouse'):
         return skip(f'organism {ctx.organism or "unknown"!r}: core facets are required for human and mouse only')
     obs_columns = [str(name) for name in ctx.adata.obs.columns]
-    entries = facet_mapping.project_dataset(ctx.api, obs_columns, [], ctx.group_id, ctx.store_root)
+    entries = facet_mapping.project_dataset(ctx.api, obs_columns, [], ctx.group_id, ctx.store_root,
+                                            stored_columns=obs_columns)
     published = {entry['facet'] for entry in entries if entry['mapping_kind'] is not None}
     published |= {name for name in obs_columns if name.startswith('ant_')}
     try:

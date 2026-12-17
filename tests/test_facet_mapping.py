@@ -219,7 +219,7 @@ _SERVE_WANTED = {
     '_FACET_API_CONFIG_CACHE', '_FACET_PROJECTION_CACHE', '_FACET_PROJECTION_CACHE_MAX',
     '_FACET_PROJECTION_LOCK', '_FACET_VALUE_ROWS_LIMIT', '_FACET_MAPPING_KEYS',
     '_facet_api_config', '_quote_stored_column', '_facet_add_counts',
-    '_dataset_facet_projection', '_facet_entry_for_caller', '_facet_non_carriers',
+    '_dataset_facet_projection', '_dataset_stored_obs_columns', '_facet_entry_for_caller', '_facet_non_carriers',
     'get_dataset_facets', 'get_facet_detail', '_secondary_db_ids', '_join_tables_signature',
     '_scope_param', '_facet_scope_of', '_SCOPE_QUERY_DESC',
 }
@@ -504,3 +504,40 @@ def test_facet_detail_value_distribution_is_cached_until_the_duckdb_changes(serv
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
     assert serve.get('/facets/ant_sex?mapping=false').json() == first
     assert len(serve.registry.opened) > opened_after_first  # fingerprint changed: re-read
+
+
+def test_stored_braak_group_is_native_not_computed(serve, tmp_path):
+    """GitLab #21: a stored ant_braak_group next to a declared ant_braak is served by the view as stored; the
+    route used to call it computed because it passed only the view names."""
+    md = tmp_path / 'ds3.md'
+    md.write_text("---\nid: ds3\napi:\n  obs_rename:\n    braak_num: ant_braak\n---\n")
+    api_config = get_api_config(parse_md_file(md)[0])
+    path = tmp_path / 'ds3.duckdb'
+    conn = duckdb.connect(str(path))
+    conn.execute("CREATE TABLE __cells AS SELECT * FROM (VALUES (0,'c0'),(1,'c1'),(2,'c2')) t(cell_id, cell_name)")
+    conn.execute("CREATE TABLE __obscat AS SELECT * FROM (VALUES (0,'early'),(1,'late'),(2,'late')) "
+                 "t(cell_id, ant_braak_group)")
+    conn.execute("CREATE TABLE __obsnum AS SELECT * FROM (VALUES (0,1.0),(1,5.0),(2,6.0)) t(cell_id, braak_num)")
+    for view, table, sibling, cols, sib in (('obscat', '__obscat', '__obsnum', ['cell_id', 'ant_braak_group'],
+                                             ['cell_id', 'braak_num']),
+                                            ('obsnum', '__obsnum', '__obscat', ['cell_id', 'braak_num'],
+                                             ['cell_id', 'ant_braak_group'])):
+        conn.execute(build_obs_view_sql(view, table, cols, api_config, sibling_underscore_table=sibling,
+                                        sibling_columns=sib))
+    served = {r[0] for r in conn.execute("SELECT column_name FROM information_schema.columns "
+                                         "WHERE table_name = 'obscat'").fetchall()}
+    stored_value = conn.execute("SELECT min(ant_braak_group) FROM obscat").fetchone()[0]
+    conn.close()
+    assert 'ant_braak_group' in served and stored_value == 'early'       # the view serves the stored column
+    registry = serve.registry
+    db_id = 'G1/ds3'
+    registry._db_md_bases[db_id] = md
+    registry.paths[db_id] = path
+    registry.databases[db_id] = str(path)
+    registry.metadata_cache[db_id] = {
+        'id': db_id, 'title': 'Dataset Three', 'group_id': 'G1', 'file_id': 'ds3', 'n_cells': 3,
+        'collection': {'group': 'Group One'},
+        'obs': {'categorical': ['ant_braak_group'], 'numerical': ['ant_braak']}}
+    body = serve.get(f'/databases/{db_id}/facets', headers=USER).json()
+    group = {f['facet']: f for f in body['facets']}['ant_braak_group']
+    assert group['mapping_kind'] == 'native'
