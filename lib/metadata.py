@@ -139,31 +139,18 @@ def parse_md_file(md_path: Path) -> Tuple[Dict[str, Any], str]:
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    """Write ``text`` through a temp file in the same folder and a rename.
+    """Write ``text`` through a temp file in the same folder, fsync and a rename.
 
     A reader (ant-serve's catalog scan, git) sees the old or the new file,
-    never a truncated one; the file's permission bits are kept.
+    never a truncated one; the file's permission bits are kept, and a new
+    file gets 0644. The rename never writes into the old inode, so a hard
+    link to it (an archived version) keeps the old content. Durable through
+    :func:`durable_io.durable_write_text` (GitLab #85).
     """
-    import os
-    import tempfile
+    import durable_io
     path = Path(path)
-    handle, temp_name = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=str(path.parent))
-    try:
-        with os.fdopen(handle, 'w', encoding='utf-8') as file:
-            file.write(text)
-            file.flush()
-            os.fsync(file.fileno())
-        try:
-            os.chmod(temp_name, path.stat().st_mode & 0o7777)
-        except FileNotFoundError:
-            os.chmod(temp_name, 0o644)
-        os.replace(temp_name, path)
-    except BaseException:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
-        raise
+    mode = path.stat().st_mode & 0o7777 if path.exists() else 0o644
+    durable_io.durable_write_text(path, text, mode=mode)
 
 
 def write_md_file(md_path: Path, yaml_dict: Dict[str, Any], markdown_body: str) -> None:

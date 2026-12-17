@@ -40,6 +40,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+import durable_io
+
 DEFAULT_WINDOW = '01:00-06:00'
 WINDOW_RE = re.compile(r'([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)')
 JOURNAL_DIR = 'merge_swaps'
@@ -325,9 +327,7 @@ class H5adMerger:
                         'date': self.clock().isoformat(timespec='seconds')})
         path = self.state_dir / HISTORY_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
-        partial = path.with_suffix('.json.partial')
-        partial.write_text(json.dumps(entries[-HISTORY_KEEP:], indent=1))
-        os.replace(partial, path)
+        durable_io.durable_write_text(path, json.dumps(entries[-HISTORY_KEEP:], indent=1))
 
     # the run ------------------------------------------------------------------
     def run_pending(self, now: bool = False, only: Optional[str] = None,
@@ -369,7 +369,6 @@ class H5adMerger:
 
     # one dataset --------------------------------------------------------------
     def merge_one(self, db_id: str, md: Path, pending: Sequence[Dict[str, Any]]) -> MergeResult:
-        import durable_io  # noqa: PLC0415
         import h5py  # noqa: PLC0415
         import ingest_versions  # noqa: PLC0415
         import md_edit  # noqa: PLC0415

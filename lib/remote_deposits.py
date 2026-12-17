@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import deposit_records as dr
+import durable_io
 
 STATE_FILE = 'remote_deposits.json'
 #: record states the watcher imports (an open deposit is the site's business until it is uploaded)
@@ -111,9 +112,7 @@ class RemoteSites:
     def _save(self, state: Mapping[str, Any]) -> None:
         path = self._state_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        partial = path.with_suffix('.json.partial')
-        partial.write_text(json.dumps(state, indent=1, sort_keys=True))
-        os.replace(partial, path)
+        durable_io.durable_write_text(path, json.dumps(state, indent=1, sort_keys=True))
 
     def _log_once(self, key: str, message: str) -> None:
         if (key, message) not in self._logged:

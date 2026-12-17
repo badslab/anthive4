@@ -6,8 +6,9 @@ journal, GitLab #18). Every write whose loss or truncation would stop or
 corrupt the store goes through these helpers (GitLab #85):
 
 - :func:`durable_write_bytes` / :func:`durable_write_text`: a new file
-  written in full next to the target, fsynced, renamed over the target, and
-  the directory fsynced.
+  written in full next to the target under a unique name, fsynced, renamed
+  over the target, and the directory fsynced. The target's permission bits
+  are kept (a 0600 secret stays 0600) unless ``mode`` says otherwise.
 - :func:`durable_replace`: rename an existing, complete file over a target
   (fsync of the file first, then of both directories).
 - :func:`fsync_file`, :func:`fsync_dir`: the two primitives.
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import errno
 import os
+import tempfile
 from pathlib import Path
 from typing import Optional, Union
 
@@ -50,23 +52,68 @@ def fsync_dir(path: PathLike) -> None:
         os.close(fd)
 
 
-def durable_write_bytes(path: PathLike, data: bytes, partial: Optional[PathLike] = None) -> None:
-    """Write ``data`` to ``path`` so that after a crash ``path`` holds either the old or the new content."""
+def _default_mode(target: Path) -> int:
+    """The target's permission bits, or for a new file what ``open()`` would give (0666 less the umask)."""
+    try:
+        return target.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        return 0o666 & ~_umask()
+
+
+def _umask() -> int:
+    """The process umask, read without changing it (``os.umask`` is process-wide and not thread-safe)."""
+    try:
+        for line in Path('/proc/self/status').read_text().splitlines():
+            if line.startswith('Umask:'):
+                return int(line.split()[1], 8)
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0o022
+
+
+def durable_write_bytes(path: PathLike, data: bytes, partial: Optional[PathLike] = None,
+                        mode: Optional[int] = None) -> None:
+    """Write ``data`` to ``path`` so that after a crash ``path`` holds either the old or the new content.
+
+    Args:
+        path: The target. Its folder is created when missing.
+        data: The complete new content.
+        partial: A fixed temp name, for callers that hold a lock on the target. By default the temp file
+            gets a unique name (``tempfile.mkstemp`` in the target's folder), so two writers never share it.
+        mode: Permission bits of the result. Default: the existing target's bits (a 0600 file stays
+            0600), or 0666 less the umask for a new file.
+
+    The temp file is removed when the write fails; the target is then unchanged.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    temp = Path(partial) if partial is not None else target.with_name(f'.{target.name}.partial')
-    with open(temp, 'wb') as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temp, target)
+    final_mode = _default_mode(target) if mode is None else mode
+    if partial is None:
+        handle, temp_name = tempfile.mkstemp(prefix=f'.{target.name}.', suffix='.partial', dir=str(target.parent))
+        temp = Path(temp_name)
+    else:
+        temp = Path(partial)
+        handle = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(handle, final_mode)
+        with os.fdopen(handle, 'wb') as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp, target)
+    except BaseException:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        raise
     fsync_dir(target.parent)
 
 
 def durable_write_text(path: PathLike, text: str, partial: Optional[PathLike] = None,
-                       encoding: str = 'utf-8') -> None:
+                       encoding: str = 'utf-8', mode: Optional[int] = None) -> None:
     """:func:`durable_write_bytes` for text."""
-    durable_write_bytes(path, text.encode(encoding), partial)
+    durable_write_bytes(path, text.encode(encoding), partial, mode=mode)
 
 
 def durable_replace(source: PathLike, target: PathLike) -> None:
