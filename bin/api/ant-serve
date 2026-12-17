@@ -3274,6 +3274,9 @@ def _resolve_dataset_md_path(db_id: str) -> Tuple[Optional[Path], Optional[str],
     when no existing dataset claims the id — the PUT path needs that to
     decide whether to create.
     """
+    served = _served_dataset_files(db_id)
+    if served is not None:
+        return served['md_path'], served['group_id'], served['file_id']
     from h5adstore import find_h5ad  # noqa: PLC0415
     entry = find_h5ad(registry.data_folder, db_id)
     if entry is None:
@@ -3282,6 +3285,35 @@ def _resolve_dataset_md_path(db_id: str) -> Tuple[Optional[Path], Optional[str],
         parts = db_id.split('/', 1)
         return None, parts[0] if parts else db_id, parts[1] if len(parts) > 1 else ''
     return entry.md_path, entry.group_id, entry.file_id
+
+
+def _served_dataset_files(db_id: str) -> Optional[Dict[str, Any]]:
+    """The ``.md``, ``.h5ad`` path and ids of a dataset the registry serves, else None (GitLab #24).
+
+    The editors used to resolve every id with ``find_h5ad``, a walk of the store per request that could pick
+    another ``.md`` than the catalog scan (an id collision falls back to the path there). The registry's own
+    maps say exactly which file is served; ``find_h5ad`` stays the fallback for ids it does not serve.
+    """
+    md_path = registry._db_md_bases.get(db_id)
+    if md_path is None:
+        return None
+    extra = registry._db_extra.get(db_id) or {}
+    group_id, _, file_id = db_id.partition('/')
+    return {'md_path': Path(md_path), 'h5ad_path': Path(md_path).with_suffix('.h5ad'),
+            'group_id': extra.get('group_id') or group_id, 'file_id': extra.get('file_id') or file_id}
+
+
+def _dataset_h5ad_path(db_id: str) -> Tuple[Path, str]:
+    """``(h5ad path, canonical db_id)`` of a dataset for the ``.h5ad.mus`` editor: the served one first, then
+    ``find_h5ad`` (which also maps the readable ``Study/Name`` form); 404 when neither knows it."""
+    served = _served_dataset_files(db_id)
+    if served is not None:
+        return served['h5ad_path'], db_id
+    from h5adstore import find_h5ad  # noqa: PLC0415
+    entry = find_h5ad(registry.data_folder, db_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"unknown db_id {db_id!r}")
+    return entry.h5ad_path, entry.db_id
 
 
 @app.get("/databases/{db_id:path}/source", tags=["databases"])
@@ -3469,22 +3501,19 @@ def get_dataset_mus_source(db_id: str, request: Request):
     on the existence axis.
     """
     _require_admin(request)
-    from h5adstore import find_h5ad   # noqa: PLC0415
     from mus import parse_mus_file, read_cascade, sidecar_path  # noqa: PLC0415
 
-    entry = find_h5ad(registry.data_folder, db_id)
-    if entry is None:
-        raise HTTPException(status_code=404, detail=f"unknown db_id {db_id!r}")
-    mus_path = sidecar_path(entry.h5ad_path)
+    h5ad_path, canonical_id = _dataset_h5ad_path(db_id)
+    mus_path = sidecar_path(h5ad_path)
     direct_fields = parse_mus_file(mus_path)
     # Cascade-resolved (per-dataset overlays the folder .env cascade).
-    cascade = read_cascade(entry.h5ad_path.parent, root=registry.data_folder)
+    cascade = read_cascade(h5ad_path.parent, root=registry.data_folder)
     resolved = dict(cascade)
     resolved.update(direct_fields)
     rel = mus_path.relative_to(registry.data_folder) if mus_path.is_absolute() and registry.data_folder in mus_path.parents else mus_path.name
     return {
         'exists': mus_path.is_file(),
-        'db_id': entry.db_id,
+        'db_id': canonical_id,
         'path': str(rel),
         'fields': direct_fields,
         'resolved': resolved,
@@ -3520,17 +3549,14 @@ def put_dataset_mus_source(
     Returns {ok, path, written_fields}.
     """
     _require_admin(request)
-    from h5adstore import find_h5ad   # noqa: PLC0415
     from mus import (   # noqa: PLC0415
         parse_mus_file, sidecar_path, write_mus_file,
         is_controlled, validate_value, _as_list,
     )
     import datetime as _dt  # noqa: PLC0415
 
-    entry = find_h5ad(registry.data_folder, db_id)
-    if entry is None:
-        raise HTTPException(status_code=404, detail=f"unknown db_id {db_id!r}")
-    mus_path = sidecar_path(entry.h5ad_path)
+    h5ad_path, _canonical_id = _dataset_h5ad_path(db_id)
+    mus_path = sidecar_path(h5ad_path)
     existing = parse_mus_file(mus_path) if mus_path.is_file() else {}
 
     client_fields = dict(payload.fields or {})
