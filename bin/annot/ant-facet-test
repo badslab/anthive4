@@ -119,7 +119,7 @@ SEED = 20261004
 # All thresholds (MIN_CELLS_PER_SAMPLE, MIN_DONORS_PER_LEVEL, NUMERIC_MIN_REPLICATES, NUMERIC_MIN_DISTINCT,
 # MIN_RESIDUAL_DF, MIN_DONORS_FOR_AGE_PMI, the small-sample flag, the tau values, ...) come from lib/facet_rules.py
 # (shared with `ant ingest-check`).
-COMPOSITION_ALPHA = 0.05
+COMPOSITION_ALPHA = facet_rules.COMPOSITION_ALPHA
 MAX_STRATUM_LEVELS = 40            # per-cell stratifier sanity cap
 # limma treat thresholds (log2 fold change; lib/facet_rules.py). Two-group contrasts: 10 percent.
 # Braak is a per-stage slope: 10 percent over three stages, tau = log2(1.1) / 3 per stage. Age is a
@@ -139,7 +139,7 @@ FACET_COLUMN = {
     'app_nlgf': 'ant_app_nlgf', 'age_adjusted': 'ant_age', 'braak_threshold': 'ant_braak', 'apoe4_dose': 'ant_apoe',
 }
 #: Braak stage at or above which a donor is "high" in the threshold sensitivity contrast (high: III or more).
-BRAAK_HIGH_FROM = 3
+BRAAK_HIGH_FROM = facet_rules.BRAAK_HIGH_FROM
 #: Facets modelled as a numeric trend (one slope) rather than a two-group contrast. ``age_adjusted`` is the age
 #: trend with the pathology (Braak, else the 2x2 disease) in the model, run next to ``age`` (v3b).
 NUMERIC_FACETS = ('braak', 'age', 'age_adjusted', 'apoe4_dose')

@@ -127,6 +127,30 @@ MODULE_PARAMETRIC_MIN_DF = 30
 #: (flag only; the cohort still counts towards m).
 SMALL_LEVEL_REPLICATES = 10
 
+# ── significance and test parameters shared by the facet tools and the readers (GitLab #88) ──────────────────
+#: FDR level of every facet call (gene and module tables, volcano colour, replication tiers).
+Q_THRESHOLD = 0.05
+#: Default label shuffles of the module permutation test (was 1,000 until 2026-10-05).
+N_PERMUTATIONS = 10000
+#: Smallest permutation p value N_PERMUTATIONS shuffles can give; a parametric p below it is floored before
+#: the two p values of a module are compared.
+PERMUTATION_P_FLOOR = 1.0 / (N_PERMUTATIONS + 1)
+#: The parametric and the permutation p values of a module disagree strongly when they differ by this factor
+#: (after the floor) and the smaller one is below ``P_DISAGREE_ALPHA``.
+P_DISAGREE_FOLD = 10.0
+P_DISAGREE_ALPHA = 0.05
+#: A unit is flagged (``p_check_flag``) when at least this share of its modules disagree strongly.
+UNIT_P_CHECK_FRACTION = 0.10
+#: Standardised effect at which both module variants (A and B) must reach the gate for an opposite-sign call
+#: to count.
+AB_EFFECT = 0.2
+#: Significance level of the cell type composition test of ``ant-facet-test``.
+COMPOSITION_ALPHA = 0.05
+#: Braak stage at or above which a donor is "high" in the threshold sensitivity contrast (III or more).
+BRAAK_HIGH_FROM = 3
+#: Control genes per module gene in the score_genes-style scoring of the module tools (scanpy's default).
+CTRL_SIZE = 50
+
 
 def module_gate(facet: str) -> float:
     """Effect gate of a module facet in SD of the donor-level score: per Braak stage, per decade, per e4 allele or per contrast."""

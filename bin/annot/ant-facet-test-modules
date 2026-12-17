@@ -140,9 +140,9 @@ from scores_parquet import scores_path  # type: ignore  # noqa: E402
 TOOL_VERSION = 'ant-facet-test-modules/2.1'
 EFFECT_GATE_STD = facet_rules.MODULE_STD_EFFECT_GATE   # two-group gate; per facet: facet_rules.module_gate
 SEED = aft.SEED                     # 20261004, base seed; unit seeds derive from it
-N_PERMUTATIONS = 10000              # default shuffles (was 1,000 until 2026-10-05; floor of p_perm is 1 / 10,001)
+N_PERMUTATIONS = facet_rules.N_PERMUTATIONS   # default shuffles (floor of p_perm is 1 / 10,001)
 N_BINS = 25                         # scanpy score_genes defaults, as ant-score
-CTRL_SIZE = 50
+CTRL_SIZE = facet_rules.CTRL_SIZE
 MIN_MODULE_GENES = facet_rules.MIN_MODULE_GENES   # both variants, ant-score and ant-score-ext
 MIN_SCORE_COVERAGE = 0.9            # fraction of a sample's cells carrying a score
 DEFAULT_SOURCES = ('geneset', 'ucell')
@@ -151,7 +151,7 @@ METHOD_A = 'cell_mean'
 METHOD_B = 'pseudobulk'
 MIN_RESIDUAL_DF = aft.MIN_RESIDUAL_DF
 MIN_TEST_RESIDUAL_DF = aft.MIN_TEST_RESIDUAL_DF
-Q_THRESHOLD = 0.05
+Q_THRESHOLD = facet_rules.Q_THRESHOLD
 
 ModuleKey = Tuple[str, str, str]    # (source, catalog, module)
 
@@ -160,21 +160,7 @@ ModuleKey = Tuple[str, str, str]    # (source, catalog, module)
 # Statistics (pure functions; unit tested)
 # --------------------------------------------------------------------------
 
-def benjamini_hochberg(p_values: np.ndarray) -> np.ndarray:
-    """BH adjusted p values; NaN stay NaN and do not count towards the family size."""
-    p_values = np.asarray(p_values, dtype=float)
-    adjusted = np.full(p_values.shape, np.nan)
-    valid = ~np.isnan(p_values)
-    if not valid.any():
-        return adjusted
-    values = p_values[valid]
-    order = np.argsort(values)
-    ranked = values[order] * len(values) / (np.arange(len(values)) + 1)
-    ranked = np.minimum.accumulate(ranked[::-1])[::-1]
-    result = np.empty(len(values))
-    result[order] = np.minimum(ranked, 1.0)
-    adjusted[valid] = result
-    return adjusted
+benjamini_hochberg = replication.benjamini_hochberg   # one BH for the whole facet engine (GitLab #88)
 
 
 def build_design(design: pd.DataFrame, batch_used: bool) -> Tuple[np.ndarray, np.ndarray, List[str]]:

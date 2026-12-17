@@ -50,7 +50,7 @@ from facet_results import (
 
 log = logging.getLogger(__name__)
 
-Q_THRESHOLD = 0.05
+Q_THRESHOLD = facet_rules.Q_THRESHOLD
 
 #: Variants of a module result in the order a view prefers them: pseudobulk of raw counts (B), then the mean of
 #: per-cell UCell scores, then the mean of per-cell score_genes scores (both A).
@@ -61,20 +61,20 @@ VARIANT_LABELS = {
     ('cell_mean', 'geneset'): 'mean of per-cell scores (A)',
 }
 #: Effect size (standardised) at which both variants must reach the gate for an opposite-sign call to count.
-AB_EFFECT = 0.2
+AB_EFFECT = facet_rules.AB_EFFECT
 #: Gene-only replication tiers. Modules have no strict or treat tier, so these are always None in a module
 #: variant; the rows of ``top_modules`` (``/facets/{f}/modules/top``) leave them out (2.45.0). The geneset
 #: card variants keep them as None for callers that share code with the gene cards.
 GENE_TIER_KEYS = frozenset({'strict', 'r_strong', 'replicated_strong', 'r_treat', 'replicated_effect'})
 #: Smallest permutation p value a run of 10,000 shuffles can give; a parametric p below it is floored before the
 #: two p values are compared.
-PERMUTATION_P_FLOOR = 1.0 / 10001
+PERMUTATION_P_FLOOR = facet_rules.PERMUTATION_P_FLOOR
 #: The parametric and the permutation p values of a module disagree strongly when they differ by this factor
 #: (after the floor) and the smaller one is below ``P_DISAGREE_ALPHA``.
-P_DISAGREE_FOLD = 10.0
-P_DISAGREE_ALPHA = 0.05
+P_DISAGREE_FOLD = facet_rules.P_DISAGREE_FOLD
+P_DISAGREE_ALPHA = facet_rules.P_DISAGREE_ALPHA
 #: A unit is flagged (``p_check_flag``) when at least this share of its modules disagree strongly.
-UNIT_P_CHECK_FRACTION = 0.10
+UNIT_P_CHECK_FRACTION = facet_rules.UNIT_P_CHECK_FRACTION
 #: Share of mitochondrial (or ribosomal) member genes from which a module is flagged quality-sensitive.
 QUALITY_SHARE = 0.5
 

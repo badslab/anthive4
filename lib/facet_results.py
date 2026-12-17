@@ -130,7 +130,7 @@ GENE_SORTS = ('q', 'effect', 'p', 'gene')
 MODULE_SORTS = ('q', 'q_perm', 'effect', 'module')
 MODULE_Q_BY = ('param', 'perm', 'either')
 
-Q_THRESHOLD = 0.05
+Q_THRESHOLD = facet_rules.Q_THRESHOLD
 
 #: Combination of the m - u + 1 largest cohort p values in the partial conjunction (``lib/replication.py``):
 #: ``simes`` (default: valid under positive dependence, which cohorts that share pathology, cell states and
