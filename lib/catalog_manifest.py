@@ -50,6 +50,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
+from h5adstore import catalog_dataset_mds
 from md_check import generate_file_id, generate_group_id
 from metadata import parse_md_file
 
@@ -97,8 +98,9 @@ def build_manifest(data_folder: Path) -> Dict[str, Any]:
     """Walk ``data_folder`` and produce the manifest dict.
 
     Mirrors ant-serve's ``_scan_databases`` discovery rules:
-      - ``.md`` files (excluding ``index.md`` / ``README.md``) become entries
-      - folders starting with ``_`` or ``.`` are skipped
+      - the dataset ``.md`` files of ``h5adstore.catalog_dataset_mds`` (the
+        catalog scan's walk: no ``_`` folders, no ``static/`` or store-root
+        documents, no ``index.md`` / ``README.md``) become entries
       - file_id comes from frontmatter ``id:`` or falls back to
         ``generate_file_id`` (same as ant-serve)
       - group_id comes from the data_project-level ``index.md``
@@ -108,70 +110,44 @@ def build_manifest(data_folder: Path) -> Dict[str, Any]:
     data_folder = data_folder.resolve()
     data_projects: Dict[str, Dict[str, Any]] = {}
 
-    def walk(d: Path) -> None:
+    # The catalog's own walk (GitLab #90): no ``_`` folders, no ``static/`` or store-root documents, the same
+    # .md files ant-serve serves; inactive datasets are kept and marked (mus surfaces the warning).
+    for item, _resolved, rel in catalog_dataset_mds(data_folder, include_inactive=True):
+        data_project = rel.parts[0]
+
         try:
-            entries = sorted(d.iterdir())
-        except (PermissionError, OSError):
-            return
+            meta, _ = parse_md_file(item)
+        except Exception:
+            continue
 
-        for item in entries:
-            if item.is_dir():
-                name = item.name
-                if name.startswith('_') or name.startswith('.'):
-                    continue
-                walk(item)
-                continue
+        file_id = str(meta.get('id') or '').strip() or generate_file_id(rel.stem)
+        group_id = _read_group_id(item, data_folder, data_project)
+        basename = item.with_suffix('.h5ad').name
+        title = str(meta.get('title') or '').strip() or item.stem
+        inactive = item.with_suffix('.inactive').exists()
 
-            if not item.is_file():
-                continue
-            if item.suffix != '.md':
-                continue
-            if item.name in ('index.md', 'README.md'):
-                continue
+        project_entry = data_projects.setdefault(
+            data_project,
+            {'group_id': group_id, 'datasets': {}},
+        )
+        # If a later entry resolves a non-empty group_id and the
+        # current one is empty, upgrade it. (Shouldn't happen in
+        # practice since data_project-level index.md is consulted
+        # uniformly, but defensive.)
+        if not project_entry.get('group_id') and group_id:
+            project_entry['group_id'] = group_id
 
-            try:
-                rel = item.relative_to(data_folder)
-            except ValueError:
-                continue
-            if len(rel.parts) < 2:
-                # bare .md at the top of data_folder isn't a dataset.
-                continue
-            data_project = rel.parts[0]
+        if file_id in project_entry['datasets']:
+            # ID collision within a data_project — append the stem to
+            # disambiguate, matching ant-serve's path-fallback behaviour.
+            file_id = str(rel.with_suffix(''))
 
-            try:
-                meta, _ = parse_md_file(item)
-            except Exception:
-                continue
+        project_entry['datasets'][file_id] = {
+            'basename': basename,
+            'title': title,
+            'inactive': inactive,
+        }
 
-            file_id = str(meta.get('id') or '').strip() or generate_file_id(rel.stem)
-            group_id = _read_group_id(item, data_folder, data_project)
-            basename = item.with_suffix('.h5ad').name
-            title = str(meta.get('title') or '').strip() or item.stem
-            inactive = item.with_suffix('.inactive').exists()
-
-            project_entry = data_projects.setdefault(
-                data_project,
-                {'group_id': group_id, 'datasets': {}},
-            )
-            # If a later entry resolves a non-empty group_id and the
-            # current one is empty, upgrade it. (Shouldn't happen in
-            # practice since data_project-level index.md is consulted
-            # uniformly, but defensive.)
-            if not project_entry.get('group_id') and group_id:
-                project_entry['group_id'] = group_id
-
-            if file_id in project_entry['datasets']:
-                # ID collision within a data_project — append the stem to
-                # disambiguate, matching ant-serve's path-fallback behaviour.
-                file_id = str(rel.with_suffix(''))
-
-            project_entry['datasets'][file_id] = {
-                'basename': basename,
-                'title': title,
-                'inactive': inactive,
-            }
-
-    walk(data_folder)
     return {
         'version': MANIFEST_VERSION,
         'updated_at': _iso_z(datetime.now(timezone.utc)),
