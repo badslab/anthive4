@@ -258,3 +258,14 @@ def test_verified_false_when_authelia_writes_over_the_change(tmp_path, service, 
 def test_errors_are_json(setup):
     response = setup.patch('/users/jd', headers=_h(), content=b'not json')
     assert response.status_code == 422 and response.json()['error'] == 'invalid_request'
+
+
+@pytest.mark.parametrize('text', ['users:\n  boss: {displayname: "unclosed\n', 'users:\n  boss: oops\n'])
+def test_a_broken_users_file_answers_503_not_500(setup, text):
+    setup.users_file.path.write_text(text)
+    for method, path, body in (('get', '/users', None), ('post', '/users', {'email': 'kim@example.org'}),
+                               ('patch', '/users/jd', {'disabled': True}), ('post', '/users/jd/password', None)):
+        kwargs = {'json': body} if body is not None else {}
+        response = getattr(setup, method)(path, headers=_h(), **kwargs)
+        assert response.status_code == 503, (method, path, response.status_code, response.text)
+        assert response.json()['error'] == 'bad_users_file'

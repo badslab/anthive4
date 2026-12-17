@@ -391,3 +391,28 @@ def test_default_audit_log_location(tmp_path):
     assert au.default_audit_log(stack_layout) == tmp_path / 'state' / 'accounts' / 'audit.log'
     assert au.default_audit_log(tmp_path / 'x.yml', tmp_path / 'st') == tmp_path / 'st' / 'accounts' / 'audit.log'
     assert au.default_audit_log(tmp_path / 'x.yml') is None
+
+
+@pytest.mark.parametrize('text', [
+    'users:\n  boss: {displayname: "unclosed\n',                          # YAML syntax error
+    'users:\n  boss:\n    groups: [admins\n',                             # unclosed flow sequence
+    'users:\n  boss: {email: a@b.org}\n  boss: {email: c@d.org}\n',     # duplicate key
+    'users:\n  boss: just-a-string\n',                                    # entry that is not a mapping
+    'users:\n  boss:\n    - admins\n',                                    # entry that is a list
+    'users:\n  boss: 42\n',
+])
+def test_a_broken_users_file_is_503_bad_users_file(tmp_path, text):
+    path = tmp_path / 'users_database.yml'
+    path.write_text(text)
+    users_file = au.UsersFile(path, audit_log=tmp_path / 'audit.log')
+    calls = [users_file.read, lambda: users_file.get('boss'),
+             lambda: users_file.change(lambda users: au.set_disabled(users, 'boss', True), 'cli', 'cli'),
+             lambda: users_file.change(lambda users: au.add_user(users, 'kim', 'kim@example.org', None, None,
+                                                                 FAKE_HASH), 'cli', 'cli')]
+    for call in calls:
+        with pytest.raises(AccountError) as caught:
+            call()
+        assert (caught.value.status, caught.value.word) == (503, 'bad_users_file')
+    assert path.read_text() == text and not (tmp_path / 'audit.log').exists()
+    assert users_file.verify('boss', {'disabled': False}) is False
+    assert users_file.has_hash('boss', FAKE_HASH) is False

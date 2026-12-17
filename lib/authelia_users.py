@@ -596,7 +596,11 @@ class UsersFile:
             doc = CommentedMap()
             doc['users'] = CommentedMap()
             return handler, doc
-        doc = handler.load(io.BytesIO(data)) if data.strip() else None
+        try:
+            doc = handler.load(io.BytesIO(data)) if data.strip() else None
+        except Exception as error:  # noqa: BLE001 - any parser error (syntax, duplicate key, encoding) is a bad file
+            raise AccountError(503, 'bad_users_file',
+                               f"{self.path} is not valid YAML ({type(error).__name__}); fix it by hand") from None
         if doc is None and create:
             from ruamel.yaml.comments import CommentedMap  # noqa: PLC0415
             doc = CommentedMap()
@@ -609,6 +613,12 @@ class UsersFile:
             doc['users'] = CommentedMap()
         if not isinstance(doc['users'], dict):
             raise AccountError(503, 'bad_users_file', f"'users:' in {self.path} is not a mapping")
+        broken = [str(login) for login, entry in doc['users'].items()
+                  if entry is not None and not isinstance(entry, dict)]
+        if broken:
+            raise AccountError(503, 'bad_users_file',
+                               f"the entry of {', '.join(sorted(broken))} in {self.path} is not a mapping; "
+                               f"fix it by hand")
         return handler, doc
 
     def exists(self) -> bool:
