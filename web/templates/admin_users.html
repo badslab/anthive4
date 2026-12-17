@@ -1,0 +1,418 @@
+{% extends "base.html" %}
+
+{% block title %}Users · anthive{% endblock %}
+
+{% block content %}
+<style>
+  .ua-page { max-width: 1100px; }
+  .ua-page h1 { font-size: 20px; font-weight: 600; margin: 4px 0 6px; }
+  .ua-line { font-size: 14px; margin: 0 0 12px; color: var(--text); }
+  .ua-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; }
+  .ua-bar input[type=search] { font-family: var(--font); font-size: 13px; padding: 6px 9px; border: 1px solid var(--border);
+                               border-radius: 5px; flex: 0 1 280px; min-width: 0; }
+  .ua-count { font-size: 12px; color: var(--text-muted); }
+  .ua-btn { font-family: var(--font); font-size: 13px; padding: 5px 11px; border-radius: 5px;
+            border: 1px solid var(--border); background: var(--bg); color: var(--text); cursor: pointer; }
+  .ua-btn:hover { background: var(--hover); }
+  .ua-btn.primary { background: var(--link); border-color: var(--link); color: #fff; }
+  .ua-btn.danger { color: var(--accent-red); border-color: #e7c3c3; }
+  .ua-btn.small { font-size: 12px; padding: 2px 9px; }
+  .ua-btn:disabled { opacity: .55; cursor: default; }
+  .ua-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin: 0 0 14px; }
+  .ua-form { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 8px 12px; align-items: center; font-size: 13px; }
+  .ua-form label { color: var(--text-muted); }
+  .ua-form input[type=text], .ua-form input[type=email] { font-family: var(--font); font-size: 13px; padding: 5px 8px;
+                               border: 1px solid var(--border); border-radius: 5px; max-width: 380px; width: 100%; }
+  .ua-groups { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .ua-groups label { color: var(--text); white-space: nowrap; }
+  .ua-groups label.unknown { color: var(--text-muted); font-style: italic; }
+  .ua-note { font-size: 12px; color: var(--text-muted); }
+  .ua-flash { font-size: 13px; margin: 6px 0; min-height: 1em; color: var(--link); }
+  .ua-flash.err { color: #b91c1c; }
+  .ua-flash.warn { color: #92400e; }
+  #ua-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+  #ua-table th, #ua-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top;
+                               overflow-wrap: anywhere; }
+  #ua-table th { font-size: 10px; text-transform: uppercase; letter-spacing: .4px; color: var(--text-muted); font-weight: 600; }
+  #ua-table tr.disabled td { color: var(--text-muted); }
+  #ua-table tr.target td { background: var(--accent-cream); }
+  .ua-login { font-family: var(--font-mono); font-size: 12px; }
+  .ua-pill { display: inline-block; border-radius: 8px; padding: 0 7px; font-size: 11px; margin: 0 3px 2px 0; background: var(--hover); }
+  .ua-pill.admins { background: #fef3c7; color: #92400e; }
+  .ua-status.off { color: #b91c1c; font-weight: 600; }
+  .ua-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+  .ua-edit td { background: var(--hover); }
+  dialog.ua-dialog { max-width: 640px; width: 92vw; border: 1px solid var(--border); border-radius: 8px; padding: 16px 18px; }
+  dialog.ua-dialog h2 { font-size: 16px; margin: 0 0 8px; }
+  dialog.ua-dialog p { font-size: 13px; line-height: 1.5; margin: 0 0 8px; }
+  .ua-secret { font-family: var(--font-mono); font-size: 15px; background: var(--hover); border: 1px solid var(--border);
+               border-radius: 5px; padding: 6px 10px; user-select: all; overflow-wrap: anywhere; }
+  .ua-mail { width: 100%; min-height: 220px; font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--border);
+             border-radius: 5px; padding: 8px; box-sizing: border-box; }
+  .ua-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+  @media (max-width: 760px) {
+    .ua-form { grid-template-columns: 1fr; }
+    #ua-table .ua-col-email, #ua-table .ua-col-name { display: none; }
+  }
+</style>
+
+{% from "_macros.html" import breadcrumb, review_banner, doc_block, doc_toggle %}
+{{ breadcrumb([("admin", None), ("users", None)]) }}
+
+<div class="ua-page">
+  {{ review_banner('user-admin') }}
+  <h1 id="ua-title">Users {{ doc_toggle('ua-about', 'About this page') }}</h1>
+  <p class="ua-line">The local accounts of this site. Add users, change their groups, disable accounts and set new passwords.</p>
+  {% call doc_block('About this page', id='ua-about') %}
+  <p>Every change is written to the users file that the login portal (Authelia) reads, and logged with your name in the
+    site's account audit log. The page never shows a stored password; a new password is shown once, in a dialog, and
+    is gone when you close it.</p>
+  <ul>
+    <li><strong>Disable, never delete.</strong> A login owns deposits, artefacts, MCP links and journal entries, so
+      accounts are disabled, not deleted. Disabling stops password checks at once, revokes the user's MCP links at
+      once, and ends an open browser session at the portal's next profile refresh (a few minutes). Enabling does not
+      bring MCP links back.</li>
+    <li><strong>Guards.</strong> You cannot remove <code>admins</code> from your own account or disable yourself, and
+      the last enabled admin stays. Only the groups this site uses can be added; a group in the file that the site
+      does not know is shown in grey and can only be removed.</li>
+    <li><strong>Passwords.</strong> The login portal cannot force a change at the next sign-in, so a password you
+      generate stays valid until the user changes it in their
+      <a href="/authelia/settings">account settings</a>. The e-mail text asks them to do so.
+      {% if reset_by_mail %}This site sends mail, so a user who forgot their password can also use
+      <em>Forgot password</em> on the login page.{% endif %}</li>
+    {% if two_factor %}<li><strong>Second factor.</strong> This page asks for a second factor (an authenticator app
+      or a security key). If your session drops back to a password only, the page sends you through the login
+      portal again.</li>{% endif %}
+    <li><strong>Check after a change.</strong> The portal sometimes writes the users file itself (when a user changes
+      a password). Two seconds after each change the server reads the file again; if the change is gone the page
+      says so, and you make it again.</li>
+  </ul>
+  {% endcall %}
+
+  <div class="ua-flash" id="ua-flash" role="status"></div>
+
+  <div class="ua-bar">
+    <input type="search" id="ua-filter" placeholder="Filter by login, name, e-mail or group" aria-label="Filter users">
+    <span class="ua-count" id="ua-count"></span>
+    <span style="flex:1"></span>
+    <button type="button" class="ua-btn primary" id="ua-add-open">Add a user</button>
+  </div>
+
+  <div class="ua-card" id="ua-add" hidden>
+    <form id="ua-add-form" autocomplete="off">
+      <div class="ua-form">
+        <label for="ua-add-email">E-mail</label>
+        <input type="email" id="ua-add-email" required maxlength="200" placeholder="jane.doe@example.org">
+        <label for="ua-add-login">Login</label>
+        <div><input type="text" id="ua-add-login" maxlength="32" placeholder="made from the e-mail when empty">
+          <div class="ua-note">Lower-case letters, digits, dash and underscore; starts with a letter. Cannot be changed later.</div></div>
+        <label for="ua-add-name">Display name</label>
+        <input type="text" id="ua-add-name" maxlength="200" placeholder="made from the e-mail when empty">
+        <span>Groups</span>
+        <div class="ua-groups" id="ua-add-groups"></div>
+      </div>
+      <div class="ua-row">
+        <button type="submit" class="ua-btn primary" id="ua-add-submit">Add and make a password</button>
+        <button type="button" class="ua-btn" id="ua-add-cancel">Cancel</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="ua-state" class="ua-note">loading…</div>
+  <table id="ua-table" hidden>
+    <colgroup><col style="width:13%"><col class="ua-col-name" style="width:17%"><col class="ua-col-email" style="width:22%">
+      <col style="width:19%"><col style="width:8%"><col style="width:21%"></colgroup>
+    <thead><tr><th>Login</th><th class="ua-col-name">Name</th><th class="ua-col-email">E-mail</th><th>Groups</th><th>Status</th><th></th></tr></thead>
+    <tbody id="ua-rows"></tbody>
+  </table>
+</div>
+
+<dialog class="ua-dialog" id="ua-pw-dialog" aria-labelledby="ua-pw-title">
+  <h2 id="ua-pw-title">New password</h2>
+  <p id="ua-pw-who"></p>
+  <div class="ua-row"><span class="ua-secret" id="ua-pw-value"></span>
+    <button type="button" class="ua-btn" id="ua-pw-copy">Copy</button></div>
+  <p>This password stays valid until the user changes it. Ask them to sign in and set their own password in their
+    account settings at once.</p>
+  <p id="ua-pw-verified" class="ua-flash warn" hidden></p>
+  <p><strong>E-mail to send</strong> (it holds the password: send it only to this person)</p>
+  <textarea class="ua-mail" id="ua-pw-mail" readonly></textarea>
+  <div class="ua-row">
+    <button type="button" class="ua-btn" id="ua-pw-mail-copy">Copy the e-mail</button>
+    <span style="flex:1"></span>
+    <button type="button" class="ua-btn primary" id="ua-pw-close">Done</button>
+  </div>
+</dialog>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var ACTOR = {{ actor|tojson }}, SITE_URL = {{ site_url|tojson }}, RESET_BY_MAIL = {{ reset_by_mail|tojson }};
+  var data = { users: [], groups: [] }, editing = null;
+
+  function flash(message, kind) {
+    var el = $('ua-flash');
+    el.textContent = message || '';
+    el.className = 'ua-flash' + (kind ? ' ' + kind : '');
+  }
+  function reauthenticate() {
+    // A 401 means the session is gone or dropped to a password only: back through the portal.
+    location.href = '/authelia/?rd=' + encodeURIComponent(location.href);
+  }
+  function api(method, path, body) {
+    var opts = { method: method, credentials: 'same-origin', cache: 'no-store' };
+    if (body) { opts.headers = { 'Content-Type': 'application/json' }; opts.body = JSON.stringify(body); }
+    return fetch('/api/admin/users' + path, opts).then(function (r) {
+      if (r.status === 401) { reauthenticate(); throw new Error('Signing in again…'); }
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) { var e = new Error(j.detail ? String(j.detail) : 'Server error (HTTP ' + r.status + ').');
+                     e.status = r.status; e.body = j; throw e; }
+        return j;
+      });
+    });
+  }
+  function el(tag, attrs, text) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      if (k === 'className') node.className = attrs[k]; else node.setAttribute(k, attrs[k]);
+    });
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+  function lower(list) { return (list || []).map(function (g) { return String(g).toLowerCase(); }); }
+
+  // Group tick boxes: the known groups, plus the groups the user has that the site does not know (grey, may go).
+  function groupBoxes(container, current, isSelf) {
+    container.textContent = '';
+    var have = lower(current), known = lower(data.groups);
+    var names = data.groups.slice();
+    (current || []).forEach(function (g) { if (known.indexOf(String(g).toLowerCase()) < 0) names.push(g); });
+    names.forEach(function (name) {
+      var isKnown = known.indexOf(String(name).toLowerCase()) >= 0;
+      var label = el('label', { className: isKnown ? '' : 'unknown',
+                                title: isKnown ? '' : 'Not a group this site uses: it can be removed, not added' });
+      var box = el('input', { type: 'checkbox', value: name });
+      box.checked = have.indexOf(String(name).toLowerCase()) >= 0;
+      if (!isKnown && !box.checked) box.disabled = true;
+      if (isSelf && String(name).toLowerCase() === 'admins') {
+        box.disabled = true; label.title = 'You cannot remove admins from your own account';
+      }
+      label.appendChild(box); label.appendChild(document.createTextNode(' ' + name));
+      container.appendChild(label);
+    });
+  }
+  function ticked(container) {
+    return Array.prototype.slice.call(container.querySelectorAll('input[type=checkbox]'))
+      .filter(function (box) { return box.checked; }).map(function (box) { return box.value; });
+  }
+
+  function welcomeMail(user, password) {
+    var host = SITE_URL.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+    var settings = SITE_URL.replace(/\/+$/, '') + '/authelia/settings';
+    return 'To: ' + user.email + '\n' +
+      'Subject: Your login for the Anthive data browser (' + host + ')\n\n' +
+      'Dear ' + (user.displayname || user.login) + ',\n\n' +
+      'You have an account on the Anthive single-cell data browser at ' + host + '.\n\n' +
+      '  Website:   ' + SITE_URL + '\n' +
+      '  Username:  ' + user.login + '\n' +
+      '  Password:  ' + password + '\n\n' +
+      'This password stays valid until you change it. Please sign in and set\n' +
+      'your own password in your account settings (' + settings + ').\n' +
+      'Keep these credentials private; do not forward this email.\n\n' +
+      'Kind regards,\nThe Anthive team';
+  }
+  function copyText(text, btn) {
+    var done = function () { var old = btn.textContent; btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = old; }, 1400); };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(done, function () {});
+    } else {
+      var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) {} document.body.removeChild(ta);
+    }
+  }
+  function showPassword(answer, heading) {
+    var user = answer.user || {};
+    $('ua-pw-title').textContent = heading;
+    $('ua-pw-who').textContent = 'Login ' + user.login + ' (' + (user.email || 'no e-mail') + ')';
+    $('ua-pw-value').textContent = answer.password;
+    $('ua-pw-mail').value = welcomeMail(user, answer.password);
+    var warn = $('ua-pw-verified');
+    warn.hidden = answer.verified !== false;
+    warn.textContent = answer.verified === false
+      ? 'The password was not in the users file two seconds later (the login portal may have written its own copy). Make a new password again before you send this.'
+      : '';
+    var dialog = $('ua-pw-dialog');
+    if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', '');
+  }
+  function closePassword() {
+    // drop the password from the page
+    $('ua-pw-value').textContent = ''; $('ua-pw-mail').value = '';
+    var dialog = $('ua-pw-dialog');
+    if (dialog.close) dialog.close(); else dialog.removeAttribute('open');
+  }
+  $('ua-pw-dialog').addEventListener('close', function () { $('ua-pw-value').textContent = ''; $('ua-pw-mail').value = ''; });
+  $('ua-pw-close').addEventListener('click', closePassword);
+  $('ua-pw-copy').addEventListener('click', function () { copyText($('ua-pw-value').textContent, $('ua-pw-copy')); });
+  $('ua-pw-mail-copy').addEventListener('click', function () { copyText($('ua-pw-mail').value, $('ua-pw-mail-copy')); });
+
+  function afterChange(answer, what) {
+    var notes = [what];
+    if (answer.mcp_links_revoked) notes.push('their MCP links were revoked');
+    if (answer.mcp_link_groups_updated) notes.push('their MCP links carry the new groups');
+    if (answer.mcp_links_error) { flash(notes.join('; ') + '. ' + answer.mcp_links_error, 'warn'); return; }
+    if (answer.verified === false) {
+      flash(notes.join('; ') + '. The change was not in the users file two seconds later; check the row and make it again.', 'warn');
+      return;
+    }
+    flash(notes.join('; ') + '.');
+  }
+
+  function render() {
+    var words = $('ua-filter').value.toLowerCase().split(/\s+/).filter(Boolean);
+    var body = $('ua-rows'); body.textContent = '';
+    var shown = 0;
+    data.users.forEach(function (user) {
+      var text = [user.login, user.displayname, user.email].concat(user.groups || []).join(' ').toLowerCase();
+      if (!words.every(function (w) { return text.indexOf(w) >= 0; })) return;
+      shown++;
+      var isSelf = user.login === ACTOR;
+      var row = el('tr', { id: 'user-' + user.login, className: user.disabled ? 'disabled' : '' });
+      row.appendChild(el('td', { className: 'ua-login' }, user.login + (isSelf ? ' (you)' : '')));
+      row.appendChild(el('td', { className: 'ua-col-name' }, user.displayname));
+      row.appendChild(el('td', { className: 'ua-col-email' }, user.email));
+      var groupsCell = el('td');
+      (user.groups || []).forEach(function (g) {
+        groupsCell.appendChild(el('span', { className: 'ua-pill' + (String(g).toLowerCase() === 'admins' ? ' admins' : '') }, g));
+      });
+      row.appendChild(groupsCell);
+      row.appendChild(el('td', { className: 'ua-status' + (user.disabled ? ' off' : '') }, user.disabled ? 'disabled' : 'active'));
+      var actions = el('td'), wrap = el('div', { className: 'ua-actions' });
+      var edit = el('button', { type: 'button', className: 'ua-btn small' }, editing === user.login ? 'Close' : 'Edit');
+      edit.addEventListener('click', function () { editing = editing === user.login ? null : user.login; render(); });
+      var pw = el('button', { type: 'button', className: 'ua-btn small' }, 'New password');
+      pw.addEventListener('click', function () { newPassword(user); });
+      wrap.appendChild(edit); wrap.appendChild(pw);
+      if (!isSelf) {
+        var toggle = el('button', { type: 'button', className: 'ua-btn small' + (user.disabled ? '' : ' danger') },
+                        user.disabled ? 'Enable' : 'Disable');
+        toggle.addEventListener('click', function () { setDisabled(user, !user.disabled); });
+        wrap.appendChild(toggle);
+      }
+      actions.appendChild(wrap); row.appendChild(actions);
+      body.appendChild(row);
+      if (editing === user.login) body.appendChild(editRow(user, isSelf));
+    });
+    $('ua-count').textContent = shown === data.users.length ? data.users.length + ' accounts'
+      : shown + ' of ' + data.users.length + ' accounts';
+  }
+
+  function editRow(user, isSelf) {
+    var row = el('tr', { className: 'ua-edit' }), cell = el('td', { colspan: '6' });
+    var form = el('div', { className: 'ua-form' });
+    var name = el('input', { type: 'text', maxlength: '200' }); name.value = user.displayname || '';
+    var email = el('input', { type: 'email', maxlength: '200' }); email.value = user.email || '';
+    var groups = el('div', { className: 'ua-groups' });
+    groupBoxes(groups, user.groups, isSelf);
+    form.appendChild(el('label', {}, 'Display name')); form.appendChild(name);
+    form.appendChild(el('label', {}, 'E-mail')); form.appendChild(email);
+    form.appendChild(el('span', {}, 'Groups')); form.appendChild(groups);
+    var bar = el('div', { className: 'ua-row' });
+    var save = el('button', { type: 'button', className: 'ua-btn primary' }, 'Save');
+    save.addEventListener('click', function () {
+      var change = {};
+      if (name.value.trim() !== (user.displayname || '')) change.displayname = name.value.trim();
+      if (email.value.trim() !== (user.email || '')) change.email = email.value.trim();
+      var now = ticked(groups);
+      if (lower(now).sort().join(',') !== lower(user.groups).sort().join(',')) change.groups = now;
+      if (!Object.keys(change).length) { flash('Nothing changed.'); return; }
+      save.disabled = true;
+      api('PATCH', '/' + encodeURIComponent(user.login), change).then(function (answer) {
+        editing = null; replace(answer.user); afterChange(answer, 'Saved ' + user.login);
+      }).catch(function (error) { save.disabled = false; flash(error.message, 'err'); });
+    });
+    bar.appendChild(save);
+    cell.appendChild(form); cell.appendChild(bar); row.appendChild(cell);
+    return row;
+  }
+
+  function replace(user) {
+    if (!user) return;
+    data.users = data.users.map(function (u) { return u.login === user.login ? user : u; });
+    if (!data.users.some(function (u) { return u.login === user.login; })) data.users.push(user);
+    data.users.sort(function (a, b) { return a.login < b.login ? -1 : a.login > b.login ? 1 : 0; });
+    render();
+  }
+
+  function setDisabled(user, disabled) {
+    var question = disabled
+      ? 'Disable ' + user.login + '? Their logins stop, their MCP links are revoked at once, and an open session ends within minutes. Nothing they own is deleted.'
+      : 'Enable ' + user.login + ' again? Their old MCP links stay revoked.';
+    if (!window.confirm(question)) return;
+    api('PATCH', '/' + encodeURIComponent(user.login), { disabled: disabled }).then(function (answer) {
+      replace(answer.user); afterChange(answer, (disabled ? 'Disabled ' : 'Enabled ') + user.login);
+    }).catch(function (error) { flash(error.message, 'err'); });
+  }
+
+  function newPassword(user) {
+    var question = 'Make a new password for ' + user.login + '? Their current password stops working at once.';
+    if (RESET_BY_MAIL) {
+      question = user.login + ' can set a new password with "Forgot password" on the login page; this site sends that mail. '
+        + 'Make a password here only if that does not work. ' + question;
+    }
+    if (!window.confirm(question)) return;
+    api('POST', '/' + encodeURIComponent(user.login) + '/password').then(function (answer) {
+      replace(answer.user); flash('');
+      showPassword(answer, 'New password for ' + user.login);
+    }).catch(function (error) { flash(error.message, 'err'); });
+  }
+
+  // Add a user
+  function openAdd(show) {
+    $('ua-add').hidden = !show;
+    if (show) { groupBoxes($('ua-add-groups'), ['users'], false); $('ua-add-email').focus(); }
+  }
+  $('ua-add-open').addEventListener('click', function () { openAdd($('ua-add').hidden); });
+  $('ua-add-cancel').addEventListener('click', function () { openAdd(false); });
+  $('ua-add-form').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var body = { email: $('ua-add-email').value.trim(), groups: ticked($('ua-add-groups')) };
+    if ($('ua-add-login').value.trim()) body.login = $('ua-add-login').value.trim();
+    if ($('ua-add-name').value.trim()) body.displayname = $('ua-add-name').value.trim();
+    var submit = $('ua-add-submit'); submit.disabled = true;
+    api('POST', '', body).then(function (answer) {
+      submit.disabled = false;
+      $('ua-add-form').reset(); openAdd(false);
+      replace(answer.user); flash('Added ' + answer.user.login + '.');
+      showPassword(answer, 'Account ' + answer.user.login + ' added');
+    }).catch(function (error) {
+      submit.disabled = false;
+      var j = error.body || {};
+      if (j.error === 'login_taken' && j.suggestion) {
+        $('ua-add-login').value = j.suggestion;
+        flash(error.message + ' The next free login, ' + j.suggestion + ', is filled in: add again to use it.', 'warn');
+      } else if (j.error === 'email_taken' && j.login) {
+        flash(error.message, 'err');
+        $('ua-filter').value = j.login; render();
+        var row = $('user-' + j.login); if (row) { row.classList.add('target'); row.scrollIntoView({ block: 'center' }); }
+      } else {
+        flash(error.message, 'err');
+      }
+    });
+  });
+
+  $('ua-filter').addEventListener('input', render);
+
+  api('GET', '').then(function (answer) {
+    data = { users: answer.users || [], groups: answer.groups || [] };
+    data.users.sort(function (a, b) { return a.login < b.login ? -1 : a.login > b.login ? 1 : 0; });
+    $('ua-state').hidden = true; $('ua-table').hidden = false;
+    render();
+  }).catch(function (error) {
+    $('ua-state').textContent = error.status === 404
+      ? 'The account routes are not available on this server (the accounts service is not configured).'
+      : error.message;
+    $('ua-state').className = 'ua-flash err';
+  });
+})();
+</script>
+{% endblock %}

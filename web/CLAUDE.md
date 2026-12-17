@@ -32,6 +32,7 @@ web/
     edit_collection.html   # /admin/edit/{group} — index.md editor
     edit_dataset.html      # /admin/edit/{group}/{file} — .md + .mus editor
     account_mcp.html       # /account/mcp — the user's MCP links (+ all users' links for admins)
+    admin_users.html       # /admin/users — local Authelia accounts (admins, auth.mode authelia + accounts service)
   anthive_logo.png  # large logo (ant in a teal ring, hex cells), 512 px RGBA; about + front door
   topbar_logo.png   # small round icon, 56 px RGBA, drawn at 28 px in the top bar (Jinja global)
   favicons/         # favicon.ico/svg/png, apple-touch, manifest icons + site.webmanifest
@@ -91,6 +92,7 @@ for now an SVG wrapping a 256 px PNG.
 | `/genes/{gene[,gene…]}` | single-gene atlas OR multi-gene heatmap (comma list) | `genes.html` |
 | `/privacy` | privacy note: browser storage, server records, what reaches an AI provider over MCP (draft) | `privacy.html` |
 | `/admin/edit/{group}` · `/admin/edit/{group}/{file}` | index.md · dataset .md/.mus editors (admin) | `edit_*.html` |
+| `/admin/users` | the admin page for local Authelia accounts (doc/DESIGN_user_admin.md, preview `user-admin`): list with filter, add (one-time password dialog with Copy and the ant-adduser e-mail text), groups as tick boxes (known groups; unknown ones grey, removable only), name and e-mail, new password, disable and enable (no delete). `Depends(_require_user_admin)`: 404 unless `_user_admin_on()` (`config.get_user_admin_settings` enabled, read once into `_user_admin_cfg`, and `auth.mode` authelia or undeclared), 403 for anyone but a named admin. All data comes client-side from same-origin `/api/admin/users` (ant-serve forwards to the accounts service); DOM built with `textContent` only; the password leaves the page when the dialog closes; a 401 reloads through `/authelia/?rd=` (the two-factor rule). The user-menu entry `#user-admin-menu-link` is rendered server-side only when `user_admin_link(request)` (Jinja global). Help items `#help-account-password` (sites with local accounts) and `#help-user-admin` (admins with the page on) in the account section. Tests: the `user_admin` tests at the end of `tests/test_web_browser.py` | `admin_users.html` |
 | `/account/mcp` | the signed-in user's named MCP links: add (with label) / show / copy / rotate / revoke each, the "Set up with one paste" agent prompt (`#mcp-paste`), client setup snippets for a chosen link; admins also get the "All users' links" section (`#all`). 401 without `Remote-User` | `account_mcp.html` |
 | `/admin/mcp-links` | 307 redirect to `/account/mcp#all` | none |
 | `/api-guide` | how to use the REST API: login (basic auth on /api, netrc, env vars), curl first steps, pyvark, vark, admin-only endpoints and limits, API version; links on to `/api/docs`. Target of the user-menu entry `API` (`#api-menu-link`); the top bar has no API link (removed 2026-10-22, the dropdown renders in every auth mode, so the page stays reachable on auth.mode none too). Examples use `mcp.public_base_url` or the request host, always https; text adapts to `auth.mode` | `api_guide.html` |
