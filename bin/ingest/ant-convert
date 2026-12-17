@@ -252,8 +252,9 @@ def check_pending_state(
         raise ConversionError(
             "ERROR: [ant-convert] Refusing to rebuild — pending obs columns "
             "would be lost.\n"
-            "Action: run 'ant-merge-h5ad' first to sync these columns into "
-            "the h5ad,\n"
+            "Action: run 'ant ingest-watch merge-pending --now --db-id <id>' "
+            "first to sync these columns\n"
+            "        into the h5ad (versioned merge),\n"
             "        OR pass --force-discard-pending to overwrite anyway "
             "(columns lost!)."
         )

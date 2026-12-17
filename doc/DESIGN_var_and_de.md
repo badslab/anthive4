@@ -225,7 +225,7 @@ authoritative answer to "which `__genes` table?" is "this duckdb's".
 For `.obs` annotations the pattern is:
 
 ```
-ant-score writes to duckdb (fast)  ──▶  __pending_cols  ──▶  ant-merge-h5ad later
+ant-score writes to duckdb (fast)  ──▶  __pending_cols  ──▶  merge-pending later
 ```
 
 The duckdb is the **live** copy; the h5ad is the **eventual** copy of
@@ -244,7 +244,7 @@ DE is different:
   an arbitrary in-`uns` schema that nothing else reads.
 
 **So DE does NOT round-trip to the h5ad.** No `__pending_cols` entry,
-no `ant-merge-h5ad` reflection.
+no merge-pending reflection.
 
 ### Backup story — `.de.parquet` sidecar
 

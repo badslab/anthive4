@@ -336,15 +336,23 @@ Replace its current "edit h5ad + queue rebuild" path with `AnnotationWriter`. Th
 `--rebuild` flag is **kept** for the rare case where someone needs a fresh duckdb
 (rename/delete columns, change of underlying h5ad).
 
-### `ant-merge-h5ad` (new — the cold path)
+### `ant ingest-watch merge-pending` (the cold path)
+
+The first version of this section described an in-place tool, `ant-merge-h5ad`. It is replaced by the
+watcher's versioned merge (`lib/h5ad_merge.py`, design section 26.3 of `doc/DESIGN_dataset_ingestion.md`),
+which bumps the dataset version, archives the old h5ad, updates the `.md` sha256, pushes to S3 and takes the
+watcher lock. `ant-merge-h5ad` stays as a thin wrapper (GitLab #17).
 
 ```
-ant-merge-h5ad <dataset.md>           # merge pending cols from duckdb → h5ad
-ant-merge-h5ad --all                  # walk h5adstore, merge every dirty dataset
-ant-merge-h5ad --dry-run <dataset.md> # report what would change
+ant ingest-watch merge-pending --now --db-id <id>   # merge one dataset
+ant ingest-watch merge-pending --now                # every dataset with pending columns
+ant-merge-h5ad <id-or-path>                         # wrapper, one call per dataset
+ant-merge-h5ad --dry-run <id-or-path>               # print the command, run nothing
 ```
 
-Procedure:
+The procedure below is the original design; the sanity checks (steps 1 to 4) and the clearing of
+`__pending_cols` (step 7) still hold, while the write itself now goes to a new version through the swap
+journal:
 
 1. Open duckdb read-only, read `__pending_cols` → expected list
 2. Open h5ad read-only, list `obs/` keys → existing list
@@ -354,15 +362,14 @@ Procedure:
 5. For each pending column: read values from duckdb, write into h5ad/obs/
 6. Update `obs.attrs['column-order']`
 7. Reopen duckdb r/w, `DELETE FROM __pending_cols WHERE col_name IN (...)`
-8. Touch h5ad mtime so `ant-sync push` picks it up
+8. Push the new version (the versioned merge does this itself)
 
-Cadence: **manual for now** — no cron. You run it before a push. We'll
-revisit cadence once we see how often the dirty window matters in practice.
+Cadence is the watcher's `ingest_watch.merge_window`, or by hand with `--now`.
 
 ### `make sync-update` (existing — semantics extended)
 
-For now: pull → build-stale → push. The user runs `ant-merge-h5ad --all` by
-hand when they want pending columns to ride along on the next push.
+For now: pull → build-stale → push. The user runs `ant ingest-watch merge-pending --now` by
+hand when they want pending columns merged before the next push.
 
 (Once we want this automated: insert `merge-pending` between `build-stale`
 and `push`. Trivially additive — the merge step is idempotent on `clean`
@@ -377,7 +384,7 @@ Three potential writers, one reader (ant-serve):
 | ant-serve | yes | no | persistent read-only handle pool |
 | ant-score | yes | yes | short transactional write |
 | ant-starcat | yes | yes | short transactional write |
-| ant-merge-h5ad | yes | reads duckdb; writes h5ad | duckdb read-only |
+| merge-pending (watcher) | yes | reads duckdb; writes a new h5ad version | duckdb read-only |
 | ant-convert (rebuild) | no | rewrites duckdb file | exclusive |
 
 Mechanism:
@@ -539,10 +546,9 @@ the catalog from a fixed host path, not because of their packages.
 2. **starcat column naming**: `starcat__<CATALOG>__<PROGRAM>` with `__` as
    separator. First catalog tag is `MICROGLIA_V1`. Bare-identifier-safe; no
    quoting needed. (Rejected `::`/`.` form because of SQL operator collision.)
-3. **Merge cadence**: manual for now. User runs `ant-merge-h5ad` by hand
-   before a push. Revisit once we see how the dirty window behaves.
-4. **Push integration**: `ant-merge-h5ad` does not push; `ant-sync push` does
-   that on its normal schedule.
+3. **Merge cadence**: superseded. The watcher merges in its `merge_window`, or by hand with
+   `ant ingest-watch merge-pending --now`.
+4. **Push integration**: superseded. The versioned merge pushes the new h5ad and duckdb itself.
 5. **Mouse datasets**: same pipeline, but human-only first iteration. No
    mouse catalog exists yet; `ant-starcat` refuses non-human input with a
    clear error.
@@ -552,7 +558,7 @@ the catalog from a fixed host path, not because of their packages.
 1. `lib/anthive_db.py` — `AnnotationWriter` + `__pending_cols` table creation
 2. `bin/ingest/ant-convert` — refuse-on-pending guard + `--force-discard-pending`
 3. `bin/annot/ant-annotate` — tsv ingest + status + rollback
-4. `bin/ingest/ant-merge-h5ad` — cold-path merge with sanity check
+4. `bin/ingest/ant-merge-h5ad` — cold-path merge with sanity check (since replaced by the versioned merge, the script is a wrapper)
 5. `bin/annot/ant-score` — switch its write path to `AnnotationWriter`
 6. `bin/annot/ant-starcat` + `envs/anthive-starcat/` — first real user
 7. Pick one human microglia dataset, run end-to-end (annotate → merge → push),
@@ -610,7 +616,7 @@ DuckDB raises `IOException: Conflicting lock`, the writer POSTs the release
 endpoint, waits for `ok=True`, retries the r/w open, and on `__exit__`
 issues a restore.
 
-The CLI tools (`ant-annotate`, `ant-score`, `ant-starcat`, `ant-merge-h5ad`)
+The CLI tools (`ant-annotate`, `ant-score`, `ant-starcat`)
 resolve the URL from `anthive.yaml` (`rest_api_host` + `rest_api_port`) and
 the db_id from the dataset's `.md` / `index.md`. `--no-coordinate` opts out
 (use when ant-serve is not running). 503s during writing show up to API

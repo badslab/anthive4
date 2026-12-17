@@ -109,7 +109,7 @@ All three write-tools use `lib/anthive_db.AnnotationWriter`:
 3. Insert the new values.
 4. Record an entry in `__pending_cols` (col_name, target_table, kind,
    added_at, annotator, run_id, catalog, source_hash) — the audit trail
-   `ant-merge-h5ad` reads.
+   the versioned merge (`lib/h5ad_merge.py`) and `ant-convert`'s guard read.
 5. Refresh the `obsnum` / `obscat` **views** (so `o.*` sees the new column).
 6. All-or-nothing per `with` block. Auto-rollback on exception or no-commit.
 
@@ -126,8 +126,8 @@ auto-handles the release/restore POST cycle when given `db_id` and
 ## After scoring
 
 The new columns are queryable immediately on the duckdb (so plotting
-endpoints work) but are NOT in the `.h5ad` yet. Run `bin/ingest/ant-merge-h5ad`
-to push them into the .h5ad before the next `ant-convert` rebuild.
+endpoints work) but are NOT in the `.h5ad` yet. Run `ant ingest-watch merge-pending --now --db-id <id>`
+(the versioned merge) to push them into the .h5ad before the next `ant-convert` rebuild.
 
 ## Heuristics in ant-suggest-tops
 

@@ -1,8 +1,8 @@
 """Versioned merge of pending obs columns into the h5ad, run by the watcher in a quiet window (design 26.3).
 
 Obs columns written to a served duckdb (``AnnotationWriter``: obs-columns deposits, ant-score, ant-annotate)
-are listed in ``__pending_cols`` until the h5ad, the long-term source of truth, has them. ``ant-merge-h5ad``
-writes them into the h5ad in place; the watcher instead makes a new dataset version:
+are listed in ``__pending_cols`` until the h5ad, the long-term source of truth, has them. The old ``ant-merge-h5ad``
+wrote them in place; it is now a wrapper around this module, which makes a new dataset version:
 
 1. Gates: inside ``ingest_watch.merge_window`` (default ``01:00-06:00`` local time) unless ``--now``; no
    deposit for the dataset open or waiting; the host's load and free memory under the fleet's limits
@@ -393,8 +393,8 @@ class H5adMerger:
         diagnosis = pending_state_diagnosis(duckdb_path, h5_keys)
         if diagnosis['unrecorded'] or diagnosis['missing_from_duckdb']:
             raise MergeError(f'divergent pending state (columns not recorded: {diagnosis["unrecorded"][:5]}; '
-                             f'recorded but missing: {diagnosis["missing_from_duckdb"][:5]}): an admin looks with '
-                             f'ant-merge-h5ad --dry-run')
+                             f'recorded but missing: {diagnosis["missing_from_duckdb"][:5]}): an admin looks at '
+                             f'the duckdb __pending_cols table and the h5ad obs keys')
         import duckdb  # noqa: PLC0415
         connection = duckdb.connect(str(duckdb_path), read_only=True)
         try:

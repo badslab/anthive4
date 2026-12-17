@@ -13,7 +13,7 @@ cryptography>=42
 duckdb>=1.3,<1.6  # override (headers: duckdb>=1.3,<1.6)
 fastapi>=0.141.1
 fastembed>=0.9.1,<0.10  # override (headers: fastembed>=0.9.1,<0.10)
-h5py>=3.8,<4  # override (headers: h5py>=3.0,<4; h5py>=3.0.0,<4; h5py>=3.8.0,<4)
+h5py>=3.8,<4  # override (headers: h5py>=3.0.0,<4; h5py>=3.8.0,<4)
 httpx>=0.27.0
 jinja2>=3.1.0
 markdown>=3.5.0

@@ -1,7 +1,7 @@
 """The writer lock of a served duckdb: an exclusive flock on ``<stem>.duckdb.lock``.
 
 Every tool that writes a duckdb in the store takes this lock (``AnnotationWriter``, ``DEWriter``,
-``ingest_pipeline.writer_lock``, ``ant-annotate``, ``ant-merge-h5ad``, ``ant-drop-indexes``). The lock file
+``ingest_pipeline.writer_lock``, ``ant-annotate``, ``ant-drop-indexes``). The lock file
 is only an anchor and is removed on release, so no 0-byte ``.lock`` files stay in the store (2.47.0
 scratch-site check).
 

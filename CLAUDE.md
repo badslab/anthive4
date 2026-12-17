@@ -24,16 +24,16 @@ commit that removed `frontend/streamlit/`.
 ```
 .h5ad  ──ant-convert──▶  .duckdb  ──ant-serve──▶  REST API ──▶ web UI / MCP / notebooks
   ▲                         ▲
-  │  ant-merge-h5ad         │  ant-score / ant-starcat / ant-annotate
-  └─────────(pending)───────┘   write obs columns here first (fast path),
+  │  ant ingest-watch       │  ant-score / ant-starcat / ant-annotate
+  └──merge-pending (versioned)┘  write obs columns here first (fast path),
                                  sync back to .h5ad later (cold path)
 ```
 
 - `.h5ad` is the long-term source of truth (raw + log-norm expression).
 - `.duckdb` is the served derivative AND the live annotation target.
 - Annotators write obs columns to the duckdb via `ALTER TABLE` (seconds), mark
-  them in `__pending_cols`, and `ant-merge-h5ad` reflects them back into the
-  h5ad later. See `doc/DESIGN_annotation_updates.md`.
+  them in `__pending_cols`, and `ant ingest-watch merge-pending` (the versioned merge; `ant-merge-h5ad`
+  is a wrapper around it) reflects them back into the h5ad later. See `doc/DESIGN_annotation_updates.md`.
 
 ## Sub-project seams (scoped by nested CLAUDE.md)
 
@@ -84,7 +84,7 @@ and `.duckdb` are synced to S3 via `bin/ops/ant-sync` (never committed).
   with inline PEP-723 dependencies in the shebang header. Adding a dependency
   = editing that script's `# dependencies = [...]` block, NOT a shared venv.
   A missing dep there fails silently as an `ImportError` caught by a
-  `try/except` (this has bitten us — e.g. `pyyaml` missing in `ant-merge-h5ad`).
+  `try/except` (this has bitten us — e.g. `pyyaml` missing in a tool header).
 - **The `ant` dispatcher** in `bin/ant` walks all subfolders to find an
   `ant-<cmd>` script, so `ant convert ...` works the same after the reorg.
 - **`sys.path` shim**: scripts use `script_dir.parent.parent / 'lib'` (now
