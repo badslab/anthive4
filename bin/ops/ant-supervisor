@@ -169,6 +169,22 @@ def accounts_service_args(user_admin: dict, users_file) -> list[str] | None:
     return ['--host', url.hostname or '127.0.0.1', '--port', str(url.port or 8095)]
 
 
+def caddy_proxy_secret_env(cfg: dict, with_caddy: bool) -> dict[str, str]:
+    """``ANTHIVE_PROXY_SECRET`` for Caddy, which vouches with it for the identity headers it forwards
+    (X-Anthive-Proxy, GitLab #97). Whenever Caddy runs, whatever ``local_tools_trusted`` says: the account
+    page checks the voucher on every site. The secret comes from ``config.get_proxy_secret`` (created once in
+    ``<state_dir>/secrets/proxy_secret``), the same place ant-serve reads it from with
+    ``config.read_proxy_secret``. It never goes on a command line."""
+    if not with_caddy:
+        return {}
+    try:
+        return {'ANTHIVE_PROXY_SECRET': _anthive_config_module.get_proxy_secret(cfg)}
+    except (OSError, _anthive_config_module.ConfigError) as exc:
+        print(f"supervisor: WARNING: no proxy secret for Caddy ({exc}); the account page will answer 503 and, "
+              "with local_tools_trusted false, signed-in requests will be refused", file=sys.stderr, flush=True)
+        return {}
+
+
 def _caddy_env_for_mode(prod: bool) -> dict[str, str]:
     """Env vars consumed by config/Caddyfile to pick dev vs prod listener.
 
@@ -503,13 +519,8 @@ async def _main() -> None:
     if not _JUPYTER_UI:                  # ui.jupyter false: /jupyter/ answers 404 (config/caddy-jupyter.off)
         caddy_env = {**caddy_env, 'ANTHIVE_JUPYTER_SNIPPET': 'caddy-jupyter.off'}
     # Caddy vouches for the identity headers it forwards with X-Anthive-Proxy (GitLab #97); ant-serve and
-    # ant-browse check it when local_tools_trusted is false. The secret never goes on a command line.
-    if args.caddy:
-        try:
-            caddy_env = {**caddy_env, 'ANTHIVE_PROXY_SECRET': _anthive_config_module.get_proxy_secret(_CFG)}
-        except (OSError, _anthive_config_module.ConfigError) as exc:
-            print(f"supervisor: WARNING: no proxy secret for Caddy ({exc}); with local_tools_trusted false "
-                  "signed-in requests will be refused", file=sys.stderr, flush=True)
+    # ant-browse check it when local_tools_trusted is false, the account page always.
+    caddy_env = {**caddy_env, **caddy_proxy_secret_env(_CFG, args.caddy)}
     if caddy_env:
         SERVICES['caddy']['env'] = caddy_env
 

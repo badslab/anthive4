@@ -458,3 +458,22 @@ def test_check_wants_the_proxy_secret(tmp_path, ant_stack):
     problems = ant_stack.check(site, running=True)
     assert any('secrets/proxy_secret' in problem for problem in problems)
     assert any('secrets/proxy_secret' in problem for problem in ant_stack.blocking_for_up(problems))
+
+
+def test_supervisor_gives_caddy_the_secret_ant_serve_reads_where_local_tools_are_trusted(tmp_path, monkeypatch):
+    """A dev box with the account page on and local_tools_trusted left at its default (true) still hands Caddy
+    the voucher, and ant-serve's non-creating read finds the same value in the same state_dir."""
+    state_dir = tmp_path / 'state'
+    supervisor = _supervisor(tmp_path, monkeypatch, f"state_dir: {state_dir}\nauth:\n  mode: authelia\n"
+                                                    f"accounts_url: http://127.0.0.1:18095\n"
+                                                    f"authelia_users_file: {tmp_path / 'users_database.yml'}\n")
+    cfg = config.load_config()
+    assert cfg.get('local_tools_trusted', True) is True
+    assert config.read_proxy_secret(cfg) is None
+    env = supervisor.caddy_proxy_secret_env(cfg, True)
+    secret = env['ANTHIVE_PROXY_SECRET']
+    assert len(secret) >= 32
+    assert config.read_proxy_secret(cfg) == secret
+    assert (state_dir / 'secrets' / 'proxy_secret').stat().st_mode & 0o777 == 0o600
+    assert supervisor.caddy_proxy_secret_env(cfg, True) == env
+    assert supervisor.caddy_proxy_secret_env(cfg, False) == {}
