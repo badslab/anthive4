@@ -29,7 +29,7 @@ the spec drifting away from the running code.
 
 ---
 
-## 2.50.0 (unreleased)
+## 2.50.0 (2026-12-17)
 
 The in-app chat assistant is removed. AI use goes through the MCP server and the personal MCP links
 (`doc/MCP_LINKS.md`). The routes `POST /chat`, `GET /chat/status`, `POST /chat/ack`, `GET /chat/feedback`,
@@ -48,7 +48,32 @@ That is why this is a minor step and not a major one.
 - `/me/mcp` and its sibling routes keep their 401 for a request without `Remote-User`; only the helper
   behind it was renamed.
 
-## 2.49.0 (unreleased)
+Users page (`doc/DESIGN_user_admin.md`). Sites that sign in through Authelia get five admin routes:
+`GET /admin/users`, `GET /admin/users/groups`, `POST /admin/users`, `PATCH /admin/users/{login}` and
+`POST /admin/users/{login}/password`. They exist only where the accounts service is configured
+(`accounts_url`, `auth.user_admin` not `off`); elsewhere they are a plain 404. They are hidden from the
+schema and meant for the web UI's Users page only: no client, MCP tool or skill uses them. Each call needs an
+admin with a `Remote-User` and Caddy's proxy voucher (`X-Anthive-Proxy`); a call carrying
+`X-Anthive-Internal` is refused (403). Answers are `no-store`, errors `{error, message}`: 403 `not_admin`
+or `not_vouched`, 409 when the users file changed underneath, 429 above the rate limits, 503
+`accounts_unavailable`. A disabled user loses their MCP links, and a group change reaches them.
+
+Other changes in this release:
+
+- With `local_tools_trusted: false` (shared hosts), ant-serve and ant-browse accept `Remote-User` /
+  `Remote-Groups` only with Caddy's voucher or the internal secret; anything else is a 401 (GitLab #97).
+  The default (true) changes nothing.
+- `GET /groups/{id}` no longer answers 500 when a dataset `.md` was removed before the next rescan
+  (GitLab #50).
+- `/databases/{id}/source` and the `.mus` routes edit the `.md` the catalog serves for that id, not the
+  first match of a store walk (GitLab #24).
+- Facet projections tell a stored `ant_braak_group` / `ant_apoe4_carrier` from a computed one (GitLab #21).
+- MCP tools quote every id they put into an API path, so a `?`, `#`, `/` or `..` in an id can no longer
+  reach another route (GitLab #48).
+- `ant-merge-h5ad` now runs the watcher's versioned merge (`ant ingest-watch merge-pending --now`); the
+  in-place merge is gone (GitLab #17).
+
+## 2.49.0 (not released on its own; shipped in 2.50.0)
 
 Minor, additive. Nothing is removed or renamed. The dataset journal (`doc/DESIGN_dataset_journal.md`):
 notes, reports and usage events per dataset, collection, gene set, facet and artefact, plus download
