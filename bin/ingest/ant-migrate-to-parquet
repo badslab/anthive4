@@ -51,6 +51,7 @@ script_dir = Path(__file__).parent.resolve()
 lib_dir = script_dir.parent.parent / 'lib'
 sys.path.insert(0, str(lib_dir))
 
+import duckdb_lock  # noqa: E402
 from config import get_config
 from h5adstore import iter_h5adstore
 from metadata import parse_md_file, MetadataError
@@ -460,54 +461,72 @@ def migrate_dataset(
         log.info(f"  [dry-run] would migrate {len(to_migrate)} layer(s) to Parquet")
         return True
 
-    # Coordinate with ant-serve: release before opening r/w.
-    # We retry the open with exponential backoff to handle the drain window.
-    if coordinate and db_id:
-        log.info("  Releasing from ant-serve …")
-        _release_db(api_url, db_id)
-        time.sleep(1.0)
-
-    success = True
-    # Retry the r/w open — ant-serve's drain_timeout may need a few seconds
-    conn = None
-    for retry_delay in (0, 2, 5, 10, 20):
-        if retry_delay > 0:
-            log.info(f"  Retrying open in {retry_delay}s …")
-            time.sleep(retry_delay)
-        try:
-            conn = duckdb.connect(str(duckdb_path), read_only=False)
-            break
-        except Exception as exc:
-            last_exc = exc
-    if conn is None:
-        log.error(f"  Cannot open r/w {duckdb_path.name}: {last_exc}")
-        if coordinate and db_id:
-            _restore_db(api_url, db_id)
+    # The served duckdb is written in place: take the writer lock that AnnotationWriter, ant-convert and
+    # ant-drop-indexes take, and refuse while ant-convert rebuilds it (GitLab #87).
+    rebuilding = duckdb_path.with_name(duckdb_path.name + '.rebuilding')
+    if rebuilding.exists():
+        log.error(f"  {duckdb_path.name} is being rebuilt (sentinel {rebuilding.name}); skipped")
         return False
-
+    lock_path = duckdb_lock.lock_path_for(duckdb_path)
     try:
-        for layer_key in to_migrate:
-            result = _migrate_layer(conn, duckdb_path, layer_key,
-                                    dry_run=dry_run, log=log)
-            if not result['success']:
-                success = False
-
-        if success:
-            # NOTE: DuckDB does not reclaim pages on DROP TABLE, so VACUUM
-            # here is a slow no-op (potentially minutes on huge files). To
-            # actually shrink the .duckdb, re-run `ant-convert` on the h5ad
-            # — that produces a fresh compact file. We only checkpoint to
-            # flush the WAL for cleanliness.
-            conn.execute("CHECKPOINT")
-            log.info("  CHECKPOINT")
-
-    finally:
-        conn.close()
+        lock_handle = duckdb_lock.acquire(lock_path, timeout=600)
+    except duckdb_lock.LockBusy as exc:
+        log.error(f"  the writer lock of {duckdb_path.name} stayed busy ({exc}); skipped")
+        return False
+    try:
+        if rebuilding.exists():
+            log.error(f"  {duckdb_path.name} is being rebuilt (sentinel {rebuilding.name}); skipped")
+            return False
+        # Coordinate with ant-serve: release before opening r/w.
+        # We retry the open with exponential backoff to handle the drain window.
         if coordinate and db_id:
-            log.info("  Restoring to ant-serve …")
-            _restore_db(api_url, db_id)
+            log.info("  Releasing from ant-serve …")
+            _release_db(api_url, db_id)
+            time.sleep(1.0)
 
-    return success
+        success = True
+        # Retry the r/w open — ant-serve's drain_timeout may need a few seconds
+        conn = None
+        for retry_delay in (0, 2, 5, 10, 20):
+            if retry_delay > 0:
+                log.info(f"  Retrying open in {retry_delay}s …")
+                time.sleep(retry_delay)
+            try:
+                conn = duckdb.connect(str(duckdb_path), read_only=False)
+                break
+            except Exception as exc:
+                last_exc = exc
+        if conn is None:
+            log.error(f"  Cannot open r/w {duckdb_path.name}: {last_exc}")
+            if coordinate and db_id:
+                _restore_db(api_url, db_id)
+            return False
+
+        try:
+            for layer_key in to_migrate:
+                result = _migrate_layer(conn, duckdb_path, layer_key,
+                                        dry_run=dry_run, log=log)
+                if not result['success']:
+                    success = False
+
+            if success:
+                # NOTE: DuckDB does not reclaim pages on DROP TABLE, so VACUUM
+                # here is a slow no-op (potentially minutes on huge files). To
+                # actually shrink the .duckdb, re-run `ant-convert` on the h5ad
+                # — that produces a fresh compact file. We only checkpoint to
+                # flush the WAL for cleanliness.
+                conn.execute("CHECKPOINT")
+                log.info("  CHECKPOINT")
+
+        finally:
+            conn.close()
+            if coordinate and db_id:
+                log.info("  Restoring to ant-serve …")
+                _restore_db(api_url, db_id)
+
+        return success
+    finally:
+        duckdb_lock.release(lock_handle, lock_path)
 
 
 def _setup_log(log_path: Path) -> logging.Logger:

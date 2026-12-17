@@ -87,7 +87,49 @@ def test_every_writer_of_the_duckdb_lock_uses_duckdb_lock():
     from pathlib import Path
     repo = Path(__file__).resolve().parent.parent
     for rel in ('lib/anthive_db.py', 'lib/de_storage.py', 'lib/ingest_pipeline.py', 'bin/annot/ant-annotate',
-                'bin/ingest/ant-merge-h5ad', 'bin/ingest/ant-drop-indexes'):
+                'bin/ingest/ant-merge-h5ad', 'bin/ingest/ant-drop-indexes', 'bin/ingest/ant-convert',
+                'bin/ingest/ant-migrate-to-parquet'):
         source = (repo / rel).read_text()
         assert 'duckdb_lock' in source, rel
         assert 'fcntl.LOCK_EX' not in source, rel
+
+
+def test_migrate_to_parquet_waits_for_the_writer_lock_and_the_rebuild_sentinel(tmp_path, monkeypatch):
+    """ant-migrate-to-parquet writes the served duckdb in place: never while another writer holds the lock or
+    ant-convert rebuilds it (GitLab #87)."""
+    import importlib.machinery
+    import importlib.util
+    import logging
+    from pathlib import Path
+
+    import duckdb
+
+    script = Path(__file__).resolve().parent.parent / 'bin' / 'ingest' / 'ant-migrate-to-parquet'
+    loader = importlib.machinery.SourceFileLoader('ant_migrate_to_parquet', str(script))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+
+    db_path = tmp_path / 'x.duckdb'
+    with duckdb.connect(str(db_path)) as conn:
+        conn.execute('CREATE TABLE __layer__counts (cell_id INTEGER, gene_id INTEGER, value FLOAT)')
+    opened = []
+    real_connect = module.duckdb.connect
+
+    def record(path, read_only=False, **kwargs):
+        if not read_only:
+            opened.append(path)
+        return real_connect(path, read_only=read_only, **kwargs)
+    monkeypatch.setattr(module.duckdb, 'connect', record)
+    monkeypatch.setattr(module.duckdb_lock, 'acquire', lambda *args, **kwargs: (_ for _ in ()).throw(
+        duckdb_lock.LockBusy('held by ant-score')))
+    kwargs = dict(dry_run=False, verify_only=False, coordinate=False, api_url='', log=logging.getLogger('t'))
+    assert module.migrate_dataset(db_path, ['counts'], 'G/x', **kwargs) is False
+    assert opened == []
+
+    monkeypatch.undo()
+    monkeypatch.setattr(module.duckdb, 'connect', record)
+    (tmp_path / 'x.duckdb.rebuilding').write_text('123')
+    assert module.migrate_dataset(db_path, ['counts'], 'G/x', **kwargs) is False
+    assert opened == []
+    assert not (tmp_path / 'x.duckdb.lock').exists()
