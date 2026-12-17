@@ -45,6 +45,7 @@ import errno
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -55,6 +56,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from artefacts import SYSTEM_OWNERS
+
+log = logging.getLogger('authelia_users')
 
 # ── rules ─────────────────────────────────────────────────────────────────────
 
@@ -713,7 +716,12 @@ class UsersFile:
                 finally:
                     tmp.unlink(missing_ok=True)
                 fsync_dir(self.path.parent)
-                audit(self.audit_log, {'actor': actor, 'source': source, **record})
+                try:
+                    audit(self.audit_log, {'actor': actor, 'source': source, **record})
+                except Exception as error:  # noqa: BLE001 - the change is on disk: report it, do not lose it
+                    # A 500 here would lose a generated password whose hash is already in the file.
+                    log.error("audit line not written for %s on %s by %s (%s: %s)", record.get('action'),
+                              record.get('target'), actor, type(error).__name__, error)
                 return record
             raise AccountError(409, 'concurrent_change',
                                "the users file kept changing while this change was written; try again")

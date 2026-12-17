@@ -269,3 +269,21 @@ def test_a_broken_users_file_answers_503_not_500(setup, text):
         response = getattr(setup, method)(path, headers=_h(), **kwargs)
         assert response.status_code == 503, (method, path, response.status_code, response.text)
         assert response.json()['error'] == 'bad_users_file'
+
+
+def test_a_failed_audit_write_still_returns_the_new_password(tmp_path, service, fast_bcrypt):
+    path = tmp_path / 'users_database.yml'
+    path.write_text(USERS)
+    blocker = tmp_path / 'accounts'
+    blocker.write_text('a file where the audit folder should be')
+    users_file = au.UsersFile(path, audit_log=blocker / 'audit.log')
+    client = TestClient(service.create_app(users_file, SECRET, GROUPS, verify_delay=0))
+    response = client.post('/users/jd/password', headers=_h())
+    assert response.status_code == 200, response.text
+    password = response.json()['password']
+    import bcrypt
+    import yaml
+    digest = yaml.safe_load(path.read_text())['users']['jd']['password']
+    assert bcrypt.checkpw(password.encode(), digest.encode())
+    added = client.post('/users', headers=_h(), json={'email': 'kim@example.org'})
+    assert added.status_code == 201 and added.json()['password']

@@ -472,3 +472,20 @@ def test_ordinary_names_and_addresses_still_pass():
     assert au.validate_display_name('  Zoë Ångström-Dupont (lab) ') == 'Zoë Ångström-Dupont (lab)'
     assert au.validate_display_name('محمد') == 'محمد'
     assert au.validate_email(' first.last+tag@sub.example.org ') == 'first.last+tag@sub.example.org'
+
+
+def test_a_failed_audit_write_after_the_rename_is_logged_not_raised(tmp_path, caplog):
+    # The rename has happened: raising now would make the service answer 500 and lose a generated password
+    # whose hash is already in the file. The change is returned and the failure is logged at ERROR.
+    path = tmp_path / 'users_database.yml'
+    path.write_text(USERS_YAML)
+    blocker = tmp_path / 'not-a-folder'
+    blocker.write_text('a file where the audit folder should be')
+    users_file = au.UsersFile(path, audit_log=blocker / 'audit.log')
+    caplog.set_level('ERROR', logger='authelia_users')
+    record = users_file.change(lambda users: au.set_password_hash(users, 'jd', FAKE_HASH), 'boss', 'web')
+    assert record['changes'] == {'password': 'reset'}
+    assert users_file.has_hash('jd', FAKE_HASH)
+    errors = [entry for entry in caplog.records if entry.levelname == 'ERROR']
+    assert errors and 'audit line not written' in errors[0].getMessage()
+    assert FAKE_HASH not in caplog.text
