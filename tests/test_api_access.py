@@ -658,7 +658,10 @@ USER_ADMIN_NAMES = (
     '_user_admin_actor', '_accounts_call', '_login_path', '_user_admin_answer', '_mcp_side_effects',
     'UserAdminCreate', 'UserAdminChange', 'admin_users_list', 'admin_users_groups', 'admin_users_create',
     'admin_users_change', 'admin_users_password', 'USER_ADMIN_ROUTES', '_register_user_admin_routes',
+    '_UserAdminRefused', '_user_admin_refused', '_USER_ADMIN_PROXY_SECRET', '_user_admin_proxy_secret',
 )
+#: An admin as Caddy forwards one: the identity headers plus Caddy's voucher.
+VOUCHED_ADMIN = {**ADMIN, 'X-Anthive-Proxy': PROXY}
 USER_ADMIN_ROUTES = (('get', '/admin/users', None), ('get', '/admin/users/groups', None),
                      ('post', '/admin/users', {'email': 'kim@example.org'}),
                      ('patch', '/admin/users/jd', {'disabled': True}), ('post', '/admin/users/jd/password', None))
@@ -685,6 +688,7 @@ def _serve_user_admin(tmp_path, auth_mode='authelia', enabled=True, accounts=Non
     client = _serve(tmp_path, auth_mode=auth_mode, client_host=client_host, shared_host=shared_host)
     namespace = client.namespace
     namespace.update(BaseModel=BaseModel, Field=Field)
+    namespace['get_config']().setdefault('proxy_secret', PROXY)       # what Caddy sends (never a real file)
     tree = ast.parse(SERVE_PATH.read_text())
     body = []
     for node in tree.body:
@@ -732,7 +736,7 @@ def test_user_admin_routes_admit_only_a_named_admin(tmp_path):
         for headers in refused:
             response = client.request(method.upper(), path, headers=headers, json=body)
             assert response.status_code in (401, 403), (method, path, headers, response.status_code)
-        response = client.request(method.upper(), path, headers=ADMIN, json=body)
+        response = client.request(method.upper(), path, headers=VOUCHED_ADMIN, json=body)
         assert response.status_code == 200, (method, path, response.text)
         assert response.headers['cache-control'] == 'no-store'
     assert {call[2] for call in client.calls} == {'root'}           # the actor is the signed-in admin
@@ -758,6 +762,60 @@ def test_user_admin_routes_admit_only_a_named_admin(tmp_path):
         assert shared.request(method.upper(), path, headers=vouched, json=body).status_code == 200, path
 
 
+def test_user_admin_routes_need_the_proxy_voucher_even_where_local_tools_are_trusted(tmp_path):
+    """Mark's decision: /admin/users needs Caddy's voucher on every site with the page, not only on a shared
+    host. local_tools_trusted is true here (the default), so the identity guard lets bare headers through."""
+    client = _serve_user_admin(tmp_path)
+    assert dataset_access.local_tools_trusted(client.namespace['get_config']()) is True
+    cases = [
+        (ADMIN, 403, 'not_vouched'),                                                  # no voucher
+        ({**ADMIN, 'X-Anthive-Proxy': 'wrong'}, 403, 'not_vouched'),                 # wrong voucher
+        ({**ADMIN, 'X-Anthive-Proxy': PROXY + 'x'}, 403, 'not_vouched'),
+        ({**ADMIN, 'X-Anthive-Proxy': ''}, 403, 'not_vouched'),
+        ({**ADMIN, 'X-Anthive-Proxy': 'pé'.encode('latin-1')}, 403, 'not_vouched'),     # not ASCII
+        ({**VOUCHED_ADMIN, 'X-Anthive-Internal': INTERNAL}, 403, None),               # voucher plus internal
+        ({'X-Anthive-Proxy': PROXY}, 403, None),                                      # voucher, no admin
+        ({**USER, 'X-Anthive-Proxy': PROXY}, 403, None),
+    ]
+    for method, path, body in USER_ADMIN_ROUTES:
+        for headers, status, word in cases:
+            response = client.request(method.upper(), path, headers=headers, json=body)
+            assert response.status_code == status, (method, path, headers, response.status_code)
+            if word:
+                assert response.json()['error'] == word and PROXY not in response.text
+                assert response.headers['cache-control'] == 'no-store'
+        assert client.request(method.upper(), path, headers=VOUCHED_ADMIN, json=body).status_code == 200, path
+    assert {call[2] for call in client.calls} == {'root'}
+
+
+def test_user_admin_without_a_proxy_secret_is_a_site_fault(tmp_path, caplog):
+    client = _serve_user_admin(tmp_path)
+    client.namespace['_user_admin_proxy_secret'] = lambda: None
+    for method, path, body in USER_ADMIN_ROUTES:
+        for headers in (VOUCHED_ADMIN, {**ADMIN, 'X-Anthive-Proxy': 'unset'}, ADMIN):
+            response = client.request(method.upper(), path, headers=headers, json=body)
+            assert response.status_code == 503, (method, path, response.status_code)
+            assert response.json()['error'] == 'accounts_unavailable'
+    assert client.calls == [] and 'no proxy secret' in caplog.text
+
+
+def test_read_proxy_secret_never_creates_one(tmp_path, monkeypatch):
+    import config
+    monkeypatch.delenv('ANTHIVE_PROXY_SECRET', raising=False)
+    cfg = {'state_dir': str(tmp_path / 'state')}
+    assert config.read_proxy_secret(cfg) is None
+    assert not (tmp_path / 'state').exists()                        # nothing made up behind Caddy's back
+    (tmp_path / 'state' / 'secrets').mkdir(parents=True)
+    (tmp_path / 'state' / 'secrets' / 'proxy_secret').write_text('  \n')
+    assert config.read_proxy_secret(cfg) is None                     # empty is missing
+    (tmp_path / 'state' / 'secrets' / 'proxy_secret').write_text('from-the-file\n')
+    assert config.read_proxy_secret(cfg) == 'from-the-file'
+    assert config.get_proxy_secret(cfg) == 'from-the-file'           # the same value Caddy is given
+    monkeypatch.setenv('ANTHIVE_PROXY_SECRET', 'from-env')
+    assert config.read_proxy_secret(cfg) == 'from-env'
+    assert config.read_proxy_secret({**cfg, 'proxy_secret': 'from-config'}) == 'from-config'
+
+
 def test_user_admin_routes_use_the_named_admin_guard_in_the_source():
     source = SERVE_PATH.read_text()
     for name in ('admin_users_list', 'admin_users_groups', 'admin_users_create', 'admin_users_change',
@@ -779,14 +837,14 @@ def test_user_admin_absent_in_other_modes(tmp_path, auth_mode):
     assert client.registered is False
     assert not [route for route in client.app.routes if getattr(route, 'path', '').startswith('/admin/users')]
     for method, path, body in USER_ADMIN_ROUTES:
-        assert client.request(method.upper(), path, headers=ADMIN, json=body).status_code in (404, 405), path
+        assert client.request(method.upper(), path, headers=VOUCHED_ADMIN, json=body).status_code in (404, 405), path
     assert '/admin/users' not in _schema_paths(client)
 
 
 def test_user_admin_absent_without_accounts_url(tmp_path):
     client = _serve_user_admin(tmp_path, enabled=False)
     assert client.registered is False
-    assert client.get('/admin/users', headers=ADMIN).status_code == 404
+    assert client.get('/admin/users', headers=VOUCHED_ADMIN).status_code == 404
 
 
 def test_user_admin_routes_stay_out_of_the_schema(tmp_path):
@@ -828,7 +886,7 @@ def test_user_admin_setting_refuses_unknown_values():
 
 def test_disabling_revokes_mcp_links_and_group_changes_reach_them(tmp_path):
     client = _serve_user_admin(tmp_path)
-    assert client.patch('/admin/users/jd', headers=ADMIN, json={'disabled': True}).json()['mcp_links_revoked']
+    assert client.patch('/admin/users/jd', headers=VOUCHED_ADMIN, json={'disabled': True}).json()['mcp_links_revoked']
     assert client.links.calls == [('revoke', 'jd')]
 
     def groups_changed(method, path, actor, body=None):
@@ -836,7 +894,7 @@ def test_disabling_revokes_mcp_links_and_group_changes_reach_them(tmp_path):
                      'changes': {'groups': [['users'], ['users', 'curators']]}, 'verified': True}
     client.namespace['_accounts_call'] = groups_changed
     client.links.calls.clear()
-    answer = client.patch('/admin/users/jd', headers=ADMIN, json={'groups': ['users', 'curators']}).json()
+    answer = client.patch('/admin/users/jd', headers=VOUCHED_ADMIN, json={'groups': ['users', 'curators']}).json()
     assert answer['mcp_link_groups_updated'] and client.links.calls == [('groups', 'jd', ['users', 'curators'])]
 
     def enabled(method, path, actor, body=None):
@@ -844,7 +902,7 @@ def test_disabling_revokes_mcp_links_and_group_changes_reach_them(tmp_path):
                      'changes': {'disabled': [True, False]}, 'verified': True}
     client.namespace['_accounts_call'] = enabled
     client.links.calls.clear()
-    client.patch('/admin/users/jd', headers=ADMIN, json={'disabled': False})
+    client.patch('/admin/users/jd', headers=VOUCHED_ADMIN, json={'disabled': False})
     assert client.links.calls == []                                   # enabling restores no link
 
 
@@ -852,7 +910,7 @@ def test_service_refusals_pass_through_and_leave_mcp_links_alone(tmp_path):
     def refused(method, path, actor, body=None):
         return 409, {'error': 'last_admin', 'detail': 'this would leave the site without an enabled admin'}
     client = _serve_user_admin(tmp_path, accounts=refused)
-    response = client.patch('/admin/users/boss', headers=ADMIN, json={'disabled': True})
+    response = client.patch('/admin/users/boss', headers=VOUCHED_ADMIN, json={'disabled': True})
     assert response.status_code == 409 and response.json()['error'] == 'last_admin'
     assert client.links.calls == []
 
@@ -884,25 +942,25 @@ def test_forwarding_to_the_real_accounts_service(tmp_path, monkeypatch, caplog):
     client = _serve_user_admin(tmp_path, accounts='real')
     namespace = client.namespace
     caplog.set_level(logging.DEBUG)
-    listing = client.get('/admin/users', headers=ADMIN)
+    listing = client.get('/admin/users', headers=VOUCHED_ADMIN)
     assert listing.status_code == 200, listing.text
     body = listing.json()
     assert body['actor'] == 'root' and body['two_factor'] is True and body['users'][0]['login'] == 'root'
     assert '$2b$' not in listing.text
-    created = client.post('/admin/users', headers=ADMIN, json={'email': 'kim.lee@example.org'})
+    created = client.post('/admin/users', headers=VOUCHED_ADMIN, json={'email': 'kim.lee@example.org'})
     assert created.status_code == 201 and created.headers['cache-control'] == 'no-store'
     password = created.json()['password']
     assert len(password) == 20 and password not in caplog.text
-    refused = client.patch('/admin/users/root', headers=ADMIN, json={'groups': ['users']})
+    refused = client.patch('/admin/users/root', headers=VOUCHED_ADMIN, json={'groups': ['users']})
     assert refused.status_code == 409 and refused.json()['error'] == 'self_lockout'
-    assert client.post('/admin/users/nobody/password', headers=ADMIN).status_code == 404
+    assert client.post('/admin/users/nobody/password', headers=VOUCHED_ADMIN).status_code == 404
     namespace['_accounts_secret'] = lambda: 'wrong-secret'
-    wrong = client.get('/admin/users', headers=ADMIN)
+    wrong = client.get('/admin/users', headers=VOUCHED_ADMIN)
     assert wrong.status_code == 503 and 'secret' in wrong.json()['detail']
 
     def unreachable(timeout=None):
         raise httpx.ConnectError('down')
     monkeypatch.setattr(httpx, 'Client', unreachable)
     namespace['_accounts_secret'] = lambda: ACCOUNTS_SECRET
-    down = client.get('/admin/users', headers=ADMIN)
+    down = client.get('/admin/users', headers=VOUCHED_ADMIN)
     assert down.status_code == 503 and down.json()['error'] == 'accounts_unavailable'

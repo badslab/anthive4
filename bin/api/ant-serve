@@ -2885,6 +2885,7 @@ def admin_revoke_one_mcp_link(user: str, link_id: int, request: Request):
 # auth.user_admin not off), read once at start by _register_user_admin_routes;
 # on every other site they answer FastAPI's plain 404. Every call needs a named
 # human admin (_require_admin plus Remote-User; never _require_admin_or_local)
+# whose identity headers carry Caddy's voucher (X-Anthive-Proxy) on every site,
 # and is forwarded to bin/api/ant-accounts with the accounts secret and the
 # admin as the actor. That service enforces the rules and writes the audit log.
 # The two-factor step is Authelia's access_control rule for these paths
@@ -2913,15 +2914,56 @@ def _accounts_secret() -> str:
     return get_or_create_secret('accounts_secret', None, 'ANTHIVE_ACCOUNTS_SECRET', cfg)
 
 
+class _UserAdminRefused(HTTPException):
+    """A refusal of the user admin routes, answered as ``{"error": word, "detail": text}`` like the accounts
+    service's own errors (the page shows ``detail``)."""
+
+    def __init__(self, status_code: int, error: str, detail: str) -> None:
+        super().__init__(status_code=status_code, detail=detail)
+        self.error = error
+
+
+async def _user_admin_refused(_request: Request, exc: _UserAdminRefused) -> JSONResponse:
+    return JSONResponse({'error': exc.error, 'detail': exc.detail}, status_code=exc.status_code,
+                        headers={'Cache-Control': 'no-store'})
+
+
+_USER_ADMIN_PROXY_SECRET: Dict[str, str] = {}
+
+
+def _user_admin_proxy_secret() -> Optional[str]:
+    """The secret Caddy sends as X-Anthive-Proxy (``config.read_proxy_secret``: config, env, or the file in
+    <state_dir>/secrets/). Never created here: a secret ant-serve made up would not be Caddy's. A found value
+    is kept for the life of the process; a missing one is looked up again on the next call."""
+    if 'value' not in _USER_ADMIN_PROXY_SECRET:
+        from config import read_proxy_secret  # noqa: PLC0415
+        value = read_proxy_secret(get_config())
+        if not value:
+            return None
+        _USER_ADMIN_PROXY_SECRET['value'] = value
+    return _USER_ADMIN_PROXY_SECRET['value']
+
+
 def _user_admin_actor(request: Request) -> str:
     """The admin making the call. A caller with the internal secret but no user, a loopback tool and a
     forged X-Remote-* header all get 403: account changes always need a named human admin.
 
     A request that carries X-Anthive-Internal is refused too, whatever else it carries: Caddy strips that
     header from browser requests, so it only comes from ant-mcp or a tool, and account changes come from the
-    browser through Caddy only."""
+    browser through Caddy only. And the identity headers must carry Caddy's voucher (X-Anthive-Proxy) on
+    every site, whatever local_tools_trusted says: without it anyone who reaches port 8080 could name
+    themselves an admin. No voucher secret at all is a site fault (503), never a reason to let a call pass."""
     if 'x-anthive-internal' in request.headers:
         raise HTTPException(status_code=403, detail="account changes come from the web page, not from tools")
+    proxy_secret = _user_admin_proxy_secret()
+    if not proxy_secret:
+        log.error("user-admin: no proxy secret (proxy_secret, ANTHIVE_PROXY_SECRET or "
+                  "<state_dir>/secrets/proxy_secret); the account page is refused until the site provides one")
+        raise _UserAdminRefused(503, 'accounts_unavailable',
+                                "the account page is not set up on this site (no proxy secret); "
+                                "the site's administrator must fix this")
+    if not dataset_access.identity_is_vouched(request.headers, proxy_secret=proxy_secret, internal_secret=None):
+        raise _UserAdminRefused(403, 'not_vouched', "account changes are accepted only through the site's proxy")
     _require_admin(request)
     user = (request.headers.get('Remote-User') or '').strip()
     if not user:
@@ -3057,6 +3099,7 @@ def _register_user_admin_routes(target=None) -> bool:
     for method, path, handler in USER_ADMIN_ROUTES:
         if (method, path) not in present:
             target.add_api_route(path, handler, methods=[method], tags=[_USER_ADMIN_TAG], include_in_schema=False)
+    target.add_exception_handler(_UserAdminRefused, _user_admin_refused)
     return True
 
 

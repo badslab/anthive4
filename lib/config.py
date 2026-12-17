@@ -1528,6 +1528,23 @@ def get_proxy_secret(cfg: Optional[Dict[str, Any]] = None) -> str:
     return get_or_create_secret('proxy_secret', cfg.get('proxy_secret'), 'ANTHIVE_PROXY_SECRET', cfg)
 
 
+def read_proxy_secret(cfg: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """The proxy secret if one exists (``proxy_secret`` in config, env ``ANTHIVE_PROXY_SECRET``, or a
+    non-empty ``<state_dir>/secrets/proxy_secret``), else None. Unlike ``get_proxy_secret`` it never creates
+    the file: ant-serve uses it for the user admin routes, where a secret of its own would not match the
+    one Caddy sends (in a container ant-serve's secrets/ folder is an empty tmpfs plus the bound files)."""
+    cfg = cfg if cfg is not None else load_config()
+    if cfg.get('proxy_secret'):
+        return str(cfg['proxy_secret'])
+    if os.environ.get('ANTHIVE_PROXY_SECRET'):
+        return os.environ['ANTHIVE_PROXY_SECRET']
+    try:
+        value = (get_state_dir(cfg, create=False) / 'secrets' / 'proxy_secret').read_text().strip()
+    except OSError:
+        return None
+    return value or None
+
+
 def internal_auth_headers() -> Dict[str, str]:
     """``{'X-Anthive-Internal': secret}`` when an internal secret is
     configured (config, env, or an existing secrets file), else ``{}``.
