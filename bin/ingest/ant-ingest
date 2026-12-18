@@ -1135,24 +1135,30 @@ def cmd_prune(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
                if key in incoming_keys and head_etag(client, bucket, key) not in (None, etag)]
     for key in changed:
         _warn(f'kept {key}: its ETag changed since it was ingested (a newer upload)')
-    deleted_remote = _bulk_delete(client, bucket, [key for key in incoming_keys if key not in changed] + orphan_keys,
-                                  roots=(args.incoming_prefix, args.site_catalog_prefix))
+    wanted = [key for key in incoming_keys if key not in changed] + orphan_keys
+    deleted = _bulk_delete(client, bucket, wanted, roots=(args.incoming_prefix, args.site_catalog_prefix))
+    not_deleted = set(wanted) - deleted
 
-    # Clear processed entries from the ledger.
+    # Clear processed entries from the ledger: only those whose incoming keys are all gone (a refused key or a
+    # failed batch keeps its entry for the next prune).
     if not args.include_catalog_orphans:
-        # Only clear successful ingest entries; orphan mode doesn't touch them.
-        ledger['datasets'] = []
+        ledger['datasets'] = [entry for entry in datasets
+                              if not_deleted & set(entry.get('s3_incoming_keys') or [])]
+        if ledger['datasets']:
+            _warn(f'{len(ledger["datasets"])} ledger entr{"y" if len(ledger["datasets"]) == 1 else "ies"} kept: '
+                  f'some of their S3 keys were not deleted')
     _save_ledger(data_folder, ledger)
 
     _ok(f'removed {deleted_local} local file(s)')
-    _ok(f'removed {deleted_remote} S3 key(s)')
+    _ok(f'removed {len(deleted)} S3 key(s)')
     return 0
 
 
-def _bulk_delete(client, bucket: str, keys: List[str], roots: Tuple[str, ...] = ()) -> int:
+def _bulk_delete(client, bucket: str, keys: List[str], roots: Tuple[str, ...] = ()) -> set:
     """Delete S3 keys through the gate (lib/s3_gate.py), 1000 at a time (boto3 limit). A key the gate refuses
-    (``_shared/``, another site's prefix, outside this site's roots) is kept and named. ``roots`` are the
-    incoming and catalog prefixes this run works below. Returns count deleted."""
+    (``_shared/``, another site's prefix, outside this site's roots) is kept and named; a failed batch is
+    reported and the next batch still runs. ``roots`` are the incoming and catalog prefixes this run works
+    below. Returns the keys deleted."""
     gate = s3_gate.gate_for(client, bucket, extra_roots=roots)
     allowed: List[str] = []
     for key in keys:
@@ -1162,13 +1168,18 @@ def _bulk_delete(client, bucket: str, keys: List[str], roots: Tuple[str, ...] = 
             _warn(f'kept {key}: {exc.reason}')
             continue
         allowed.append(key)
-    try:
-        deleted, errors = gate.delete_objects(allowed)
-    except (ClientError, s3_gate.GateRefused) as exc:
-        _err(f'bulk delete failed: {exc}')
-        return 0
-    for key, message in errors:
-        _warn(f'delete failed for {key}: {message}')
+    deleted: set = set()
+    for start in range(0, len(allowed), 1000):
+        batch = allowed[start:start + 1000]
+        try:
+            _count, errors = gate.delete_objects(batch)
+        except (ClientError, s3_gate.GateRefused) as exc:
+            _err(f'bulk delete of {len(batch)} key(s) failed: {exc}')
+            continue
+        failed = {key for key, _message in errors}
+        for key, message in errors:
+            _warn(f'delete failed for {key}: {message}')
+        deleted.update(key for key in batch if key not in failed)
     return deleted
 
 

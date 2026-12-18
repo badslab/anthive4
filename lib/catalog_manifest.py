@@ -207,17 +207,35 @@ def write_manifest(
     return manifest
 
 
-def write_shared_records(data_folder: Path, s3_client, bucket: str, cfg: Dict[str, Any] = None) -> str:
-    """The site registry record and the shared reference list (doc/DESIGN_shared_bucket.md), written with the
-    manifest: only by a site with ``shared_bucket.enabled`` or with ``.md`` files that name a shared folder.
-    A failure is reported, never raised (the manifest is written already); returns a one-line status."""
+class SiteRegistrationError(RuntimeError):
+    """This site could not register in ``_shared/_sites/`` (another site holds its id with another prefix, or
+    the registry object is unreadable): the other sites' delete gates do not know its prefix."""
+
+
+def write_shared_records(data_folder: Path, s3_client, bucket: str, cfg: Dict[str, Any] = None,
+                         strict: bool = False) -> str:
+    """The site registry record (every site, always) and the shared reference list (a site with
+    ``shared_bucket.enabled`` or ``.md`` files that name a shared folder), written with the manifest
+    (doc/DESIGN_shared_bucket.md). Returns a one-line status. A refused registration (a site id taken by
+    another prefix) is printed as an ERROR and, with ``strict``, raised as :class:`SiteRegistrationError`;
+    other failures are warnings (the manifest is written already, and the gc fails closed on a missing list)."""
+    import s3_gate  # noqa: PLC0415
     import shared_data  # noqa: PLC0415
     try:
         body = shared_data.write_site_records(Path(data_folder), s3_client, bucket, cfg)
+    except s3_gate.GateRefused as exc:
+        message = (f'site not registered: {exc.reason}. Until this is fixed the other sites on the bucket do '
+                   f'not know this site\'s prefix and their deletes do not avoid it')
+        print(f'ERROR: {message}')
+        if strict:
+            raise SiteRegistrationError(message) from exc
+        return message
     except Exception as exc:  # noqa: BLE001 - the gc fails closed on a missing or old list
-        message = f'shared refs not written ({exc}); `ant shared gc` stays blocked until they are'
+        message = f'site record or shared refs not written ({exc}); `ant shared gc` stays blocked until they are'
         print(f'WARNING: {message}')
+        if strict:
+            raise SiteRegistrationError(message) from exc
         return message
     if body is None:
-        return 'shared refs: this site does not share datasets (nothing written)'
-    return f'shared refs: {len(body["folders"])} folder(s) referenced'
+        return 'site registered; this site does not share datasets (no shared refs written)'
+    return f'site registered; shared refs: {len(body["folders"])} folder(s) referenced'

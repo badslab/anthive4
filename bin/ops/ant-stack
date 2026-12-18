@@ -2155,26 +2155,50 @@ def _probe_client(site: dict):
 
 
 def shared_registry_advice(site: dict) -> list[str]:
-    """With s3.shared.enabled: can this site read the registry of sites (``_shared/_sites/``) that the S3 delete
-    gate reads? A site at the bucket root refuses every S3 delete while it cannot (lib/s3_gate.py), a prefixed
-    one deletes below its own prefix only. Advice, never blocking: the probe needs the network and boto3."""
+    """Probe the registry of sites (``_shared/_sites/``) that every site's S3 delete gate reads (lib/s3_gate.py),
+    on every S3 site: a site at the bucket root refuses every S3 delete while it cannot read it.
+
+    - unreadable, or an object in it names no usable prefix: advice ``shared_registry_unreadable`` (the probe
+      needs the network and boto3, so it never blocks);
+    - this site's id is registered with another prefix: problem ``shared_site_id_taken``. Registration then
+      fails, so the other sites' gates do not know this site's prefix; give the site its own ``site.name``
+      (or ``datasets.site_id``)."""
     s3 = site.get('s3') or {}
-    if not s3.get('enabled') or not (s3.get('shared') or {}).get('enabled'):
+    if not s3.get('enabled'):
         return []
+    view = None
     try:
         import s3_gate  # noqa: PLC0415
-        error = s3_gate.read_registry(_probe_client(site), s3.get('bucket')).error
+        view = s3_gate.read_registry(_probe_client(site), s3.get('bucket'))
+        error = view.error
     except ImportError as exc:
         error = f'the probe could not run ({exc}); run `ant-stack ingest -- ant shared status`'
     except Exception as exc:  # noqa: BLE001 - a client that cannot even be built
         error = f'cannot read the site registry ({exc})'
-    if error is None:
-        return []
+    problems: list[str] = []
     root = '' if site_s3_prefix(site) else (' This site has no s3.prefix, so it refuses every S3 delete '
-                                             '(deposit clean-up, version purge) until the registry is readable.')
-    return [Problem(f"s3.shared.enabled is on but {error}. The S3 delete gate and `ant shared gc` read the "
-                    f"registry of sites in bucket {s3.get('bucket')!r}; the ingest key pair needs list and get "
-                    f"rights there.{root}", id='shared_registry_unreadable', scope=ADVICE_SCOPE)]
+                                             '(deposit clean-up, version purge) until that is fixed.')
+    if error is None and view is not None and view.unusable:
+        error = f'{", ".join(view.unusable)} names no usable prefix'
+    if error is not None:
+        problems.append(Problem(f"the registry of sites in bucket {s3.get('bucket')!r}: {error}. The S3 delete gate "
+                                f"and `ant shared gc` read it; the ingest key pair needs list and get rights there."
+                                f"{root}", id='shared_registry_unreadable', scope=ADVICE_SCOPE))
+        return problems
+    import config as config_module  # noqa: PLC0415
+    datasets = site.get('datasets') or {}
+    site_id = config_module.deposit_site_id(
+        {'datasets_deposit_site_id': str(datasets.get('site_id') or site['site']['name'])})
+    key = f'{s3_gate.SITES_DIR}{site_id}.json'
+    registered = view.prefixes.get(key)
+    mine = (site_s3_prefix(site), s3_gate.normalise_prefix(watch_prefixes(site)[1]))
+    if registered is not None and registered != mine:
+        problems.append(Problem(
+            f"site id {site_id!r} is registered in {key} with prefix {registered[0]!r}, this site has "
+            f"{mine[0]!r}: this site cannot register, so the other sites' delete gates do not know its prefix. "
+            f"Give each site on the bucket its own site.name (or datasets.site_id); remove a stale record with "
+            f"`ant-stack ingest -- ant shared forget-site {site_id} --apply`", id='shared_site_id_taken'))
+    return problems
 
 
 def _check_s3(site: dict) -> list[str]:

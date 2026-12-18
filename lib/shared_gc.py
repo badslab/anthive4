@@ -258,11 +258,14 @@ def forget_site(s3: Any, bucket: str, site_id: str, cfg: Optional[Dict[str, Any]
     view = s3_gate.read_registry(s3, bucket)
     if view.error is not None:
         raise GcError(view.error)
-    if site_id not in view.sites:
-        raise GcError(f'site {site_id!r} is not registered (registered: {", ".join(sorted(view.sites)) or "none"})')
     key = f'{s3_gate.SITES_DIR}{site_id}.json'
+    listed = set(view.prefixes) | set(view.unusable)
+    if key not in listed:
+        names = sorted(name[len(s3_gate.SITES_DIR):].removesuffix('.json') for name in listed)
+        raise GcError(f'site {site_id!r} is not registered (registered: {", ".join(names) or "none"})')
     if not apply:
-        log(f'would remove {key} (prefix {view.sites[site_id].prefix!r}); --apply removes it')
+        prefix = view.prefixes.get(key, ('(none usable)',))[0]
+        log(f'would remove {key} (prefix {prefix!r}); --apply removes it')
         return key
     _gc_gate(s3, bucket, cfg).delete_object(key)
     s3_gate.forget_cached_registry()

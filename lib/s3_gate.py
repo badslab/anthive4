@@ -128,13 +128,37 @@ class SiteRecord:
                    last_seen=str(data.get('last_seen') or ''), tool_version=str(data.get('tool_version') or ''))
 
 
+def record_prefixes(raw: bytes, key: str) -> Optional[Tuple[str, str]]:
+    """``(prefix, catalog_prefix)`` of any registry object that names a usable ``prefix``, whatever its format
+    (a newer release's record still marks its prefix as foreign); None when it names none."""
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get('prefix'), str):
+        return None
+    values = []
+    for name in ('prefix', 'catalog_prefix'):
+        value = normalise_prefix(data.get(name) if isinstance(data.get(name), str) else data.get('prefix'))
+        if (value and key_problem(value + 'x')) or value.startswith(SHARED_ROOT):
+            return None
+        values.append(value)
+    return values[0], values[1]
+
+
 @dataclass
 class RegistryView:
-    """What one listing of ``_shared/_sites/`` gave: the records and, when the listing failed, why."""
+    """What one listing of ``_shared/_sites/`` gave: the records and, when the listing failed, why.
+
+    ``sites`` holds the records that parse as ``anthive.site/1``; ``prefixes`` every registry object's
+    prefixes (also of a record in another format), keyed by its object key; ``unusable`` the objects that name
+    no usable prefix (a root site refuses deletes while there is one)."""
 
     sites: Dict[str, SiteRecord] = field(default_factory=dict)
     error: Optional[str] = None
-    problems: List[str] = field(default_factory=list)   # records that did not parse (left out)
+    problems: List[str] = field(default_factory=list)   # records that did not parse as anthive.site/1
+    prefixes: Dict[str, Tuple[str, str]] = field(default_factory=dict)
+    unusable: List[str] = field(default_factory=list)
     read_at: float = 0.0
 
 
@@ -150,6 +174,11 @@ def read_registry(s3: Any, bucket: str) -> RegistryView:
             if not key.endswith('.json') or '/' in key[len(SITES_DIR):]:
                 continue
             raw = s3.get_object(Bucket=bucket, Key=key)['Body'].read()
+            prefixes = record_prefixes(raw, key)
+            if prefixes is None:
+                view.unusable.append(key)
+            else:
+                view.prefixes[key] = prefixes
             try:
                 record = SiteRecord.from_json(raw, key)
             except (ValueError, UnicodeDecodeError) as exc:
@@ -162,11 +191,14 @@ def read_registry(s3: Any, bucket: str) -> RegistryView:
 
 
 _REGISTRY_CACHE: 'weakref.WeakKeyDictionary[Any, Dict[str, RegistryView]]' = weakref.WeakKeyDictionary()
+#: seconds a failed registry read is reused (a prefixed site whose read fails must not LIST before every delete)
+FAILED_READ_CACHE_SECONDS = 60.0
 _REGISTRY_LOCK = threading.Lock()
 
 
 def cached_registry(s3: Any, bucket: str, max_age: float) -> RegistryView:
-    """:func:`read_registry`, reused for ``max_age`` seconds per (client, bucket). A failed read is not cached."""
+    """:func:`read_registry`, reused for ``max_age`` seconds per (client, bucket); a failed read for at most
+    :data:`FAILED_READ_CACHE_SECONDS`."""
     now = time.time()
     with _REGISTRY_LOCK:
         try:
@@ -174,15 +206,16 @@ def cached_registry(s3: Any, bucket: str, max_age: float) -> RegistryView:
         except TypeError:          # a client that takes no weak reference: never cached
             per_client = {}
         cached = per_client.get(bucket)
-        if cached is not None and cached.error is None and now - cached.read_at < max_age:
-            return cached
+        if cached is not None:
+            limit = max_age if cached.error is None else min(max_age, FAILED_READ_CACHE_SECONDS)
+            if now - cached.read_at < limit:
+                return cached
     view = read_registry(s3, bucket)
-    if view.error is None:
-        with _REGISTRY_LOCK:
-            try:
-                _REGISTRY_CACHE.setdefault(s3, {})[bucket] = view
-            except TypeError:
-                pass
+    with _REGISTRY_LOCK:
+        try:
+            _REGISTRY_CACHE.setdefault(s3, {})[bucket] = view
+        except TypeError:
+            pass
     return view
 
 
@@ -210,6 +243,9 @@ class SiteIdentity:
     catalog_prefix: str
     roots: Tuple[str, ...]
     registry_cache_seconds: float = 300.0
+    #: the config names this bucket as its data bucket, so ``prefix`` is known; extra roots then count only
+    #: below ``roots``
+    data_bucket: bool = False
 
 
 def site_identity(cfg: Optional[Dict[str, Any]] = None, bucket: Optional[str] = None) -> SiteIdentity:
@@ -247,7 +283,8 @@ def site_identity(cfg: Optional[Dict[str, Any]] = None, bucket: Optional[str] = 
     except Exception:  # noqa: BLE001
         cache_seconds = 300.0
     return SiteIdentity(site_id=site_id, prefix=prefix, catalog_prefix=catalog_prefix, roots=roots,
-                        registry_cache_seconds=cache_seconds)
+                        registry_cache_seconds=cache_seconds,
+                        data_bucket=bool(data_bucket) and (bucket is None or bucket == data_bucket))
 
 
 # ── the gate ────────────────────────────────────────────────────────────────────
@@ -276,17 +313,21 @@ class S3Gate:
     @classmethod
     def for_config(cls, s3: Any, bucket: str, cfg: Optional[Dict[str, Any]] = None,
                    extra_roots: Iterable[str] = (), capability: Optional[object] = None) -> 'S3Gate':
-        """The gate of the site the config describes. ``extra_roots`` narrows nothing: it only adds roots a
-        caller knows are its own (an explicit ``--catalog-prefix``); a root below ``_shared/`` or below a
-        registered foreign prefix is still refused at check time."""
+        """The gate of the site the config describes. ``extra_roots`` are prefixes a caller names as its own
+        (an explicit ``--catalog-prefix``, the pipeline's incoming and catalog prefixes). When the config names
+        this bucket as its data bucket, an extra root counts only below a root the config gives (a site at the
+        bucket root may name any prefix), so a prefixed site can never make another site's prefix its own. A
+        config without the data bucket (the api, a central watcher's ingestion bucket, a pipeline configured by
+        its caller) takes the caller's prefixes as they are. A key below ``_shared/`` or below a registered
+        foreign prefix is refused at check time whatever the roots say."""
         identity = site_identity(cfg, bucket)
-        # '' is kept: a caller whose own catalog prefix is the bucket root declares a root site (which then
-        # fails closed without a readable registry)
-        extra = tuple(normalise_prefix(root) for root in extra_roots if root is not None)
+        extra = tuple(normalise_prefix(value) for value in extra_roots if value is not None)
+        if identity.data_bucket:
+            extra = tuple(root for root in extra if any(root.startswith(own) for own in identity.roots))
         if extra:
             identity = SiteIdentity(identity.site_id, identity.prefix, identity.catalog_prefix,
                                     tuple(sorted(set(identity.roots) | set(extra))),
-                                    identity.registry_cache_seconds)
+                                    identity.registry_cache_seconds, identity.data_bucket)
         return cls(s3, bucket, identity, capability=capability)
 
     # registry -------------------------------------------------------------------
@@ -297,18 +338,16 @@ class S3Gate:
         return self._registry
 
     def foreign_prefixes(self, view: Optional[RegistryView] = None) -> List[Tuple[str, str]]:
-        """(site id, prefix) of every other registered site with a non-empty prefix (both its s3 prefix and
-        catalog prefix). A record with this site's own id, or with this site's own prefix (a stale record of
-        an earlier site id) is not foreign."""
+        """(registry key, prefix) of every non-empty prefix in the registry (s3 and catalog prefix of every
+        object that names one, whatever its format) that is not this site's own prefix. The site id plays no
+        part: sites on one host default to the same id, and a record is foreign by its prefix alone."""
         view = view or self.registry()
         own = {self.identity.prefix, self.identity.catalog_prefix}
         foreign: List[Tuple[str, str]] = []
-        for record in view.sites.values():
-            if record.site_id == self.identity.site_id:
-                continue
-            for value in {record.prefix, record.catalog_prefix}:
+        for key, values in sorted(view.prefixes.items()):
+            for value in sorted(set(values)):
                 if value and value not in own:
-                    foreign.append((record.site_id, value))
+                    foreign.append((key, value))
         return foreign
 
     # deletes --------------------------------------------------------------------
@@ -330,9 +369,19 @@ class S3Gate:
                 raise GateRefused(key, f'this site owns the bucket root and {view.error}: it cannot tell '
                                        f'another site\'s keys from its own')
             log.warning('s3_gate: %s; deleting below this site\'s own prefix only', view.error)
-        for site_id, prefix in self.foreign_prefixes(view):
-            if key.startswith(prefix):
-                raise GateRefused(key, f'below the prefix {prefix!r} of site {site_id!r}')
+        elif view.unusable:
+            if root_site:
+                raise GateRefused(key, f'this site owns the bucket root and the registry holds '
+                                       f'{", ".join(view.unusable)}, which names no usable prefix: it cannot tell '
+                                       f'that site\'s keys from its own')
+            log.warning('s3_gate: registry objects without a usable prefix: %s', ', '.join(view.unusable))
+        # a site nested below another site's prefix (``anthive/inner/`` below ``anthive/``) owns its own keys:
+        # the longer prefix wins, and only the config's own prefixes count for that, never a caller's extra root
+        own_depth = max((len(own) for own in (self.identity.prefix, self.identity.catalog_prefix)
+                         if own and key.startswith(own)), default=0)
+        for record_key, prefix in self.foreign_prefixes(view):
+            if key.startswith(prefix) and len(prefix) > own_depth:
+                raise GateRefused(key, f'below the prefix {prefix!r} of the site registered in {record_key}')
         if root_site:
             return
         if not any(key.startswith(root) for root in roots):
@@ -489,12 +538,12 @@ class S3Gate:
                 raise
             existing = None
         if existing is not None:
-            try:
-                old = SiteRecord.from_json(existing, key)
-            except (ValueError, UnicodeDecodeError):
-                old = None
-            if old is not None and (old.prefix, old.catalog_prefix) != (record.prefix, record.catalog_prefix):
-                raise GateRefused(key, f'site id {record.site_id!r} is registered with prefix {old.prefix!r}; '
+            old = record_prefixes(existing, key)
+            if old is None:
+                raise GateRefused(key, f'{key} exists and names no usable prefix (another format?): not '
+                                       f'overwritten; look at it, then remove it with `ant shared forget-site`')
+            if old != (record.prefix, record.catalog_prefix):
+                raise GateRefused(key, f'site id {record.site_id!r} is registered with prefix {old[0]!r}; '
                                        f'this site has {record.prefix!r}. Give each site its own site.name '
                                        f'(datasets.site_id), or remove the stale record with '
                                        f'`ant shared forget-site {record.site_id} --apply`')

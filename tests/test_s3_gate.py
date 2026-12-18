@@ -273,3 +273,118 @@ def test_site_id_collision_is_refused():
     s3_gate.register_site(s3, 'b', _cfg('anthive', 'same'))
     with pytest.raises(s3_gate.GateRefused, match='site id'):
         s3_gate.register_site(s3, 'b', _cfg('intern', 'same'))
+
+
+# ── review round 2026-12-18: the gate fails closed ───────────────────────────
+
+
+def test_record_of_a_newer_format_still_names_its_prefix():
+    """Review finding 2: a record the strict parser rejects is still foreign by its prefix."""
+    s3 = FakeS3()
+    s3.put(f'{s3_gate.SITES_DIR}future.json', json.dumps({'format': 'anthive.site/7', 'site_id': 'future',
+                                                          'prefix': 'future/', 'new_field': [1]}).encode())
+    view = s3_gate.read_registry(s3, 'b')
+    assert view.sites == {} and view.prefixes == {f'{s3_gate.SITES_DIR}future.json': ('future/', 'future/')}
+    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev'))
+    gate.check_delete('G1/a.h5ad')
+    with pytest.raises(s3_gate.GateRefused, match='future'):
+        gate.check_delete('future/G1/a.h5ad')
+
+
+def test_record_without_a_usable_prefix_stops_a_root_site():
+    """Review finding 2: a record that names no prefix makes a root site refuse every delete."""
+    s3 = FakeS3()
+    s3.put(f'{s3_gate.SITES_DIR}odd.json', b'{"format": "anthive.site/9", "where": {"s3": "x/"}}')
+    s3.put(f'{s3_gate.SITES_DIR}garbage.json', b'not json')
+    view = s3_gate.read_registry(s3, 'b')
+    assert sorted(view.unusable) == [f'{s3_gate.SITES_DIR}garbage.json', f'{s3_gate.SITES_DIR}odd.json']
+    root = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev'))
+    with pytest.raises(s3_gate.GateRefused, match='no usable prefix'):
+        root.check_delete('G1/a.h5ad')
+    prefixed = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive', 'anthive'))
+    prefixed.check_delete('anthive/G1/a.h5ad')
+
+
+def test_same_site_id_with_another_prefix_is_still_foreign():
+    """Review finding 3: sites default to the host name; a record is foreign by its prefix, not its id."""
+    s3 = FakeS3()
+    _register(s3, 'host1', 'intern')
+    root = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'host1'))
+    root.check_delete('G1/a.h5ad')
+    with pytest.raises(s3_gate.GateRefused, match='intern/'):
+        root.check_delete('intern/G1/a.h5ad')
+
+
+def test_writing_over_a_record_without_usable_prefix_is_refused():
+    s3 = MetaFakeS3()
+    s3.put(f'{s3_gate.SITES_DIR}same.json', b'{"format": "anthive.site/9"}')
+    with pytest.raises(s3_gate.GateRefused, match='usable prefix'):
+        s3_gate.register_site(s3, 'b', _cfg('anthive', 'same'))
+    assert s3.objects[f'{s3_gate.SITES_DIR}same.json']['body'] == b'{"format": "anthive.site/9"}'
+
+
+def test_nested_site_owns_its_own_keys():
+    s3 = FakeS3()
+    _register(s3, 'anthive', 'anthive')
+    _register(s3, 'inner', 'anthive/inner')
+    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive/inner', 'inner'))
+    gate.check_delete('anthive/inner/G1/a.h5ad')
+    with pytest.raises(s3_gate.GateRefused):
+        gate.check_delete('anthive/G1/a.h5ad')
+    # an extra root a caller names never claims the outer site's keys
+    widened = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive/inner', 'inner'), extra_roots=('anthive/G1/',))
+    with pytest.raises(s3_gate.GateRefused):
+        widened.check_delete('anthive/G1/a.h5ad')
+
+
+def test_extra_roots_count_only_below_the_site_roots():
+    """Review finding 4: a prefixed site cannot make another prefix its own with --catalog-prefix."""
+    gate = s3_gate.S3Gate.for_config(FakeS3(), 'b', _cfg('anthive', 'anthive'), extra_roots=('', 'intern/'))
+    gate.check_delete('anthive/G1/a.h5ad')
+    for key in ('intern/G1/a.h5ad', 'G1/a.h5ad'):
+        with pytest.raises(s3_gate.GateRefused):
+            gate.check_delete(key)
+
+
+def test_version_purge_root_is_the_plan_catalog_prefix_not_the_key(tmp_path, monkeypatch):
+    """Review finding 4: the purge no longer makes the key's own prefix a root."""
+    s3 = FakeS3()
+    _register(s3, 'intern', 'intern')
+    monkeypatch.setattr(s3_gate, 'site_identity',
+                        lambda cfg=None, bucket=None: s3_gate.SiteIdentity('anthive', 'anthive/', 'anthive/',
+                                                                           ('anthive/',), 0.0, True))
+    for prefix in ('intern/', 'other/'):
+        key = f'{prefix}G1/_versions/a/1.0.0/a.h5ad'
+        s3.put(key, b'x')
+        plan = ingest_versions.PurgePlan(db_id='G1/a', dataset_dir=tmp_path, rel_dir='G1', basename='a',
+                                         current_version='2.0.0', keep=1, remove_versions=['1.0.0'],
+                                         s3_keys=[key], catalog_prefix=prefix)
+        with pytest.raises(s3_gate.GateRefused):
+            ingest_versions.purge(plan, s3, 'b')
+        assert key in s3.objects
+    key = 'anthive/G1/_versions/a/1.0.0/a.h5ad'
+    s3.put(key, b'x')
+    plan = ingest_versions.PurgePlan(db_id='G1/a', dataset_dir=tmp_path, rel_dir='G1', basename='a',
+                                     current_version='2.0.0', keep=1, remove_versions=['1.0.0'],
+                                     s3_keys=[key], catalog_prefix='anthive/')
+    ingest_versions.purge(plan, s3, 'b')
+    assert key not in s3.objects
+
+
+def test_failed_registry_read_is_cached_briefly(monkeypatch):
+    """Review finding 12: a prefixed site does not LIST on every delete while the registry is unreadable."""
+    s3 = MetaFakeS3()
+    s3.list_error = RuntimeError('AccessDenied')
+    clock = [1000.0]
+    monkeypatch.setattr(s3_gate.time, 'time', lambda: clock[0])
+    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive', 'anthive'))
+    for name in ('a', 'b', 'c'):
+        gate.check_delete(f'anthive/G1/{name}')
+    lists = [call for call in s3.calls if call == ('list', s3_gate.SITES_DIR)]
+    assert len(lists) <= 1
+    clock[0] += s3_gate.FAILED_READ_CACHE_SECONDS + 1
+    s3.list_error = None
+    _register(s3, 'intern', 'intern')
+    gate.check_delete('anthive/G1/d')
+    assert len([call for call in s3.calls if call == ('list', s3_gate.SITES_DIR)]) == len(lists) + 1
+    assert s3_gate.cached_registry(s3, 'b', 300).error is None

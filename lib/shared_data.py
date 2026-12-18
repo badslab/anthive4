@@ -335,18 +335,19 @@ def read_refs(s3: Any, bucket: str, prefix: str) -> Dict[str, Any]:
 
 def write_site_records(store_root: Path, s3: Any, bucket: str, cfg: Optional[Dict[str, Any]] = None,
                        extra: Iterable[str] = (), force: bool = False) -> Optional[Dict[str, Any]]:
-    """Register this site and write its reference list, when it takes part (``shared_bucket.enabled``), when
-    its ``.md`` files name a shared folder, or with ``force``. Returns the refs body, or None when the site
-    does not take part (a single site with no shared datasets writes nothing new)."""
+    """Register this site (always: another site's delete gate learns this site's prefix only from the
+    registry), then write its reference list when it takes part (``shared_bucket.enabled``), when its ``.md``
+    files name a shared folder, or with ``force``. Returns the refs body, or None when no list was written.
+    Raises :class:`s3_gate.GateRefused` when the site id is registered with another prefix."""
     import config as config_module  # noqa: PLC0415
 
     cfg = cfg if cfg is not None else config_module.get_config()
     extra = list(extra)
+    identity = s3_gate.site_identity(cfg, bucket)
+    s3_gate.register_site(s3, bucket, cfg)
     enabled = config_module.get_shared_bucket_settings(cfg)['enabled']
     if not (force or enabled or extra or build_refs(store_root)):
         return None
-    identity = s3_gate.site_identity(cfg, bucket)
-    s3_gate.register_site(s3, bucket, cfg)
     return write_refs(s3, bucket, identity.catalog_prefix, store_root, identity.site_id, extra)
 
 
