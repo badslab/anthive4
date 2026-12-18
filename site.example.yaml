@@ -82,8 +82,9 @@ auth:
   # in the `admins` group, seeded from `users` below).
   admins: [admin]
   # Users seeded at `init` (authelia users_database / basic auth list).
-  # Passwords are generated and printed once, or set with
-  # `ant-stack passwd <name>`; only hashes are stored.
+  # Passwords are generated into <state_dir>/secrets/initial-passwords.txt
+  # (not printed; each line goes once that password is changed), or set
+  # with `ant-stack passwd <name>`; only hashes are stored otherwise.
   users:
     - name: admin
       displayname: Administrator
@@ -141,7 +142,8 @@ ports:
 run_as:
   # UID/GID the anthive containers run as. Must be able to read the data
   # stores and own state_dir. null = the user running ant-stack. Never 0:
-  # `ant-stack check` refuses containers that would run as root.
+  # every ant-stack command that renders or starts a container refuses
+  # uid 0 and gid 0 (so `sudo ant-stack ...` needs run_as).
   uid: null
   gid: null
 

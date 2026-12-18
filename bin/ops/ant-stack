@@ -98,7 +98,7 @@ if str(REPO / 'lib') not in sys.path:
     sys.path.insert(0, str(REPO / 'lib'))
 # never a login: the artefact system owners and the actor labels of the server's logs (lib/authelia_users.py)
 from authelia_users import RESERVED_LOGINS  # noqa: E402
-from durable_io import fsync_dir  # noqa: E402
+from durable_io import durable_write_bytes, durable_write_text, fsync_dir  # noqa: E402
 TLS_MODES = ('internal', 'acme', 'off')
 # What the api container may do on S3 (s3.api_access). The serving stack
 # needs no S3 keys when the data is local; ingest and host-side sync always
@@ -166,18 +166,29 @@ class Problem(str):
     stable ``id`` and a ``scope``. ``up`` and ``init`` decide what blocks them by scope, never by searching
     the text (GitLab #35: filtering on the word "ingest" dropped real deposit-key problems).
 
+    Every problem `check` returns is a Problem with its own id (GitLab #93; ``PROBLEM_ID_RE``, lower case
+    words joined by ``_``); one id may be used at several places for the same fault (the central watcher
+    checks of datasets and artefacts). Ids are stable: a caller or a test that needs to tell problems apart
+    matches the id, never the text.
+
     Scopes: ``site`` blocks every command; ``ingest_image`` (the ingest image is missing) blocks only
-    `check`, since `up` never starts the ingest image. A plain str in a problem list counts as ``site``."""
+    `check`, since `up` never starts the ingest image. A plain str in a problem list counts as ``site``,
+    and so does a Problem turned into a plain str by a string operation (``+``, ``strip()``): that fails
+    closed, it blocks."""
 
     id: str
     scope: str
 
-    def __new__(cls, text: str, id: str = 'problem', scope: str = 'site') -> 'Problem':
+    def __new__(cls, text: str, id: str, scope: str = 'site') -> 'Problem':
+        if not PROBLEM_ID_RE.fullmatch(id):
+            raise ValueError(f"bad problem id {id!r}")
         obj = super().__new__(cls, text)
         obj.id = id
         obj.scope = scope
         return obj
 
+
+PROBLEM_ID_RE = re.compile(r'[a-z][a-z0-9]*(_[a-z0-9]+)*')
 
 # Scopes that do not stop `up` / `init` (they only matter to `check` and `ingest`). ``users_file_move``:
 # the Authelia users file is still in its old place, which `up` and `init` fix themselves.
@@ -218,7 +229,10 @@ def site_path(args: argparse.Namespace) -> Path:
     return Path(raw).expanduser().resolve()
 
 
-def load_site(path: Path) -> dict:
+def load_site(path: Path, allow_root: bool = False) -> dict:
+    """Read and validate site.yaml. Every command loads the site through here, so this is where a site
+    whose containers would run as root is refused (``refuse_root``); only commands that neither write
+    under state_dir nor start a container pass ``allow_root`` (`build`, `config-path`)."""
     if not path.exists():
         raise SiteError(f"{path} not found; run `ant-stack init` first")
     defaults = yaml.safe_load(EXAMPLE.read_text()) or {}
@@ -232,7 +246,30 @@ def load_site(path: Path) -> dict:
         site['auth']['users'] = user['auth']['users'] or []
     site = validate_site(site, path)
     site['_key_problems'], site['_key_warnings'] = site_key_findings(user, defaults)
+    if not allow_root:
+        refuse_root(site)
     return site
+
+
+ROOT_MESSAGE = ("the containers would run as root ({what}): run ant-stack as the user that owns the stores, "
+                "or set run_as.uid / run_as.gid in site.yaml to that user")
+
+
+def runs_as_root(site: dict) -> str | None:
+    """'uid 0', 'gid 0' or 'uid 0, gid 0' when the containers would run as root or with group root, else None."""
+    parts = [f"{name} 0" for name, value in (('uid', site['_uid']), ('gid', site['_gid'])) if value == 0]
+    return ', '.join(parts) or None
+
+
+def refuse_root(site: dict) -> None:
+    """Raise SiteError when the containers would run as uid 0 or gid 0 (GitLab #39).
+
+    run_as defaults to the user running ant-stack, so `sudo ant-stack ingest` (or watch, publish-library,
+    up) without run_as would run the containers as root and write root-owned files into the stores and
+    state_dir. It used to be refused only by `check`, which ingest, watch and publish-library never run."""
+    what = runs_as_root(site)
+    if what:
+        raise SiteError(ROOT_MESSAGE.format(what=what))
 
 
 REMOVED_CHAT_SERVICE_MESSAGE = ("site.yaml: services.chat is ignored: the in-app chat assistant was removed "
@@ -285,7 +322,10 @@ def site_key_findings(user: dict, schema: dict) -> tuple[list[str], list[str]]:
             where = '.'.join((*trail, str(key)))
             if key not in allowed:
                 message = f"site.yaml: unknown key {where}{hint(key, allowed)}"
-                (problems if trail and trail[0] in STRICT_SECTIONS else warnings).append(message)
+                if trail and trail[0] in STRICT_SECTIONS:
+                    problems.append(Problem(message, id='site_key_unknown'))
+                else:
+                    warnings.append(message)
                 continue
             if isinstance(value, dict) and isinstance(known.get(key), dict):
                 walk(value, known[key], (*trail, str(key)))
@@ -525,24 +565,15 @@ def stack_dir(site: dict) -> Path:
 # ── secrets ──────────────────────────────────────────────────────────────
 
 def _write_secret(path: Path, value: str, overwrite: bool = False) -> bool:
-    """Write a 0600 secret. The content goes to a temporary file in the same folder that is renamed over
-    ``path``, so a reader (Authelia watching users_database.yml, a container reading a key) never sees a
-    truncated or half-written file (GitLab #78). Authelia watches the folder and reloads on the rename."""
+    """Write a 0600 secret. The content goes to a temporary file with a unique name in the same folder that
+    is fsynced and renamed over ``path``, then the folder is fsynced (``durable_io``, GitLab #85), so a
+    reader (a container reading a key) never sees a truncated or half-written file (GitLab #78) and a power
+    loss leaves the old or the new secret, never an empty one. The mode is set to 0600 explicitly."""
     if path.exists() and not overwrite:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(path.parent, 0o700)
-    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, 'w') as handle:
-            handle.write(value if value.endswith('\n') else value + '\n')
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+    durable_write_text(path, value if value.endswith('\n') else value + '\n', mode=0o600)
     return True
 
 
@@ -604,19 +635,82 @@ def ensure_secrets(site: dict) -> list[str]:
             new_passwords.append(f"{name}\t{password}")
     if new_passwords:
         _save_user_hashes(site, hashes)
-        passwords_file = state / 'secrets' / 'initial-passwords.txt'
+        passwords_file = initial_passwords_path(site)
         existing = passwords_file.read_text() if passwords_file.exists() else ''
         _write_secret(passwords_file, existing + '\n'.join(new_passwords) + '\n', overwrite=True)
         if not existing:
             created.append('secrets/initial-passwords.txt')
         else:
             _say(f"added {len(new_passwords)} initial password(s) to secrets/initial-passwords.txt")
-        for line in new_passwords:
-            user, password = line.split('\t')
-            _say(f"initial password for {user}: {password}  (also in secrets/initial-passwords.txt)")
-        _say("hand the passwords over, then delete secrets/initial-passwords.txt (the ingest container sees "
-             "all of state_dir); `ant-stack check` reminds you while it exists")
+        # GitLab #78: the passwords are never printed (terminal scrollback, cron mail, CI and journal logs);
+        # they are only in the 0600 file.
+        names = ', '.join(line.split('\t')[0] for line in new_passwords)
+        _say(f"initial password(s) for {names}: in {passwords_file} (mode 600, not printed). Hand them over; "
+             f"`ant-stack check` removes each one once it has been changed and deletes the file when none is "
+             f"left. Or delete secrets/initial-passwords.txt yourself once they are handed over (the ingest "
+             f"container sees all of state_dir)")
     return created
+
+
+def initial_passwords_path(site: dict) -> Path:
+    return site['_state'] / 'secrets' / 'initial-passwords.txt'
+
+
+def _initial_password_still_works(name: str, password: str, seeds: dict, authelia_users) -> bool:
+    """False only when the initial password provably no longer logs ``name`` in: the live hash (Authelia's
+    users file, else secrets/users.yaml, which `passwd` changes and Caddy's basic list is rendered from)
+    is another one. An account not (yet) in the users file keeps its line: `init` writes the password
+    before `up` seeds the account."""
+    seed = seeds.get(name)
+    if not seed:
+        return True
+    if authelia_users is not None:
+        logins, users_file = authelia_users
+        if name in logins and not users_file.has_hash(name, seed):
+            return False        # changed in Authelia (settings page, reset mail) or on the Users page
+    try:
+        return bcrypt.checkpw(password.encode(), str(seed).encode())
+    except ValueError:
+        return True             # not a bcrypt hash: cannot tell, keep the line
+
+
+def prune_initial_passwords(site: dict) -> list[str]:
+    """Drop the lines of secrets/initial-passwords.txt whose password no longer works, and delete the file
+    when none is left (GitLab #78: it holds plain text passwords and the ingest container sees it). Run by
+    `check` (so also by `up` and `init`) and `passwd`. Returns the users whose line was removed."""
+    path = initial_passwords_path(site)
+    try:
+        text = path.read_text()
+    except OSError:
+        return []
+    seeds = _load_user_hashes(site)
+    authelia_users = None
+    if site['auth']['mode'] == 'authelia':
+        users_file = _authelia_users_file(site)
+        if users_file.exists():
+            try:
+                authelia_users = ({record['login'] for record in users_file.read()}, users_file)
+            except Exception as error:  # noqa: BLE001 - an unreadable users file: change nothing
+                _warn(f"secrets/initial-passwords.txt not checked: the Authelia users file cannot be read "
+                      f"({type(error).__name__})")
+                return []
+    kept, removed = [], []
+    for line in text.splitlines():
+        name, tab, password = line.partition('\t')
+        if tab and not _initial_password_still_works(name, password, seeds, authelia_users):
+            removed.append(name)
+        elif line.strip():
+            kept.append(line)
+    if not removed:
+        return []
+    if kept:
+        _write_secret(path, '\n'.join(kept) + '\n', overwrite=True)
+    else:
+        path.unlink()
+        fsync_dir(path.parent)
+    _say(f"removed the initial password of {', '.join(removed)} from secrets/initial-passwords.txt (changed since)"
+         + ('' if kept else '; no initial password is left, so the file is deleted'))
+    return removed
 
 
 # Days after which `check` warns that secrets/initial-passwords.txt is still there.
@@ -626,7 +720,7 @@ INITIAL_PASSWORDS_MAX_DAYS = 7
 def _check_initial_passwords(site: dict) -> str | None:
     """A warning when secrets/initial-passwords.txt is older than INITIAL_PASSWORDS_MAX_DAYS: it holds
     plaintext passwords, and the ingest container mounts all of state_dir."""
-    path = site['_state'] / 'secrets' / 'initial-passwords.txt'
+    path = initial_passwords_path(site)
     try:
         age_days = (time.time() - path.stat().st_mtime) / 86400
     except OSError:
@@ -1301,11 +1395,12 @@ def user_admin_rule_findings(site: dict, configuration: str | None) -> list[str]
     if not user_admin_enabled(site) or user_admin_mode(site) != 'two_factor':
         return []
     if configuration is None:
-        return ["authelia/configuration.yml is missing (run `ant-stack render`)"]
+        return [Problem("authelia/configuration.yml is missing (run `ant-stack render`)",
+                        id='authelia_config_missing')]
     try:
         doc = yaml.safe_load(configuration) or {}
     except yaml.YAMLError as error:
-        return [f"authelia/configuration.yml does not parse: {error}"]
+        return [Problem(f"authelia/configuration.yml does not parse: {error}", id='authelia_config_unparsable')]
     rules = ((doc.get('access_control') or {}).get('rules')) or []
     needed = set(USER_ADMIN_RESOURCES)
     hosts = set(_hostnames(site))
@@ -1316,9 +1411,10 @@ def user_admin_rule_findings(site: dict, configuration: str | None) -> list[str]
         domains = {domains} if isinstance(domains, str) else set(domains or [])
         if needed <= set(rule.get('resources') or []) and hosts <= domains:
             return []
-    return ["authelia/configuration.yml has no two_factor rule for /admin/users and /api/admin/users "
-            "(auth.user_admin is two_factor): the account page would need only a password. Run "
-            "`ant-stack render`, or set auth.user_admin: one_factor if that is what you want"]
+    return [Problem("authelia/configuration.yml has no two_factor rule for /admin/users and /api/admin/users "
+                    "(auth.user_admin is two_factor): the account page would need only a password. Run "
+                    "`ant-stack render`, or set auth.user_admin: one_factor if that is what you want",
+                    id='user_admin_rule_missing')]
 
 
 def accounts_audit_log(site: dict) -> Path:
@@ -1546,18 +1642,10 @@ def _live_path(site: dict, rel: str) -> Path:
 
 
 def _atomic_write(path: Path, data: bytes, mode: int = 0o644) -> None:
-    """Write ``data`` to a temporary file next to ``path`` and rename it into place."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    try:
-        with os.fdopen(fd, 'wb') as handle:
-            handle.write(data)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+    """Write a rendered file with ``mode`` set explicitly: a temp file with a unique name next to ``path``,
+    fsynced, renamed into place, then the folder fsynced (``durable_io``, GitLab #85). A power loss right
+    after `up` leaves the old or the new config, never a zero-length one."""
+    durable_write_bytes(path, data, mode=mode)
 
 
 # Files Caddy reads from stack/caddy/ (bind-mounted read-only): readable by every uid, because the
@@ -1961,7 +2049,8 @@ def _check_s3(site: dict) -> list[str]:
             if not path.is_file() or not path.read_text().strip():
                 why = ("s3.enabled is true" if access == 'write'
                        else "s3.api_access is read")
-                problems.append(f"{why} but {path} is missing or empty (put the key in that file, chmod 600)")
+                problems.append(Problem(f"{why} but {path} is missing or empty (put the key in that file, chmod 600)",
+                                        id='s3_key_missing'))
     if library.get('s3_autopush') and s3['api_access'] != 'write':
         _warn("library.s3_autopush is on but s3.api_access is not write: uploaded PDFs reach S3 only "
               "with the next `ant-stack publish-library` (recommended: s3_autopush: false)")
@@ -1984,8 +2073,9 @@ def _check_datasets(site: dict) -> list[str]:
         _say("dataset deposits: off (services.dataset_deposit)")
         return problems
     if not _can_presign(site):
-        problems.append("services.dataset_deposit is on but s3.enabled is false: deposits are presigned S3 uploads "
-                        "(a site with datasets.central_watcher needs only the ingestion key pair instead)")
+        problems.append(Problem("services.dataset_deposit is on but s3.enabled is false: deposits are presigned S3 uploads "
+                                "(a site with datasets.central_watcher needs only the ingestion key pair instead)",
+                                id='deposits_need_s3'))
         return problems
     if site['auth']['mode'] == 'none':
         _warn("services.dataset_deposit is on but auth.mode is none: nobody can deposit (a login is required)")
@@ -1994,8 +2084,9 @@ def _check_datasets(site: dict) -> list[str]:
         return problems + _check_central(site, central, groups)
     source = _deposit_key_source(site)
     if source is None:
-        problems.append(f"services.dataset_deposit is on but neither secrets/{S3_INCOMING_KEY_FILES[0]} (+ "
-                        f"{S3_INCOMING_KEY_FILES[1]}) nor the read-write pair exists")
+        problems.append(Problem(f"services.dataset_deposit is on but neither secrets/{S3_INCOMING_KEY_FILES[0]} (+ "
+                                f"{S3_INCOMING_KEY_FILES[1]}) nor the read-write pair exists",
+                                id='deposits_key_missing'))
         return problems
     if source == 'write':
         _warn(f"dataset deposits presign with the read-write S3 keys, so the api container holds them; put a key "
@@ -2017,21 +2108,24 @@ def _check_datasets(site: dict) -> list[str]:
          f"  it reaches the api at {watcher_api_url(site)} (Caddy's tools listener, ports.tools) with the internal "
          f"secret {secret}, shares {site['_state'] / 'ingest'} with the api and watches {incoming!r}")
     if secret.is_file() and not _readable_by(secret, site['_uid'], site['_gid']):
-        problems.append(f"{secret} is not readable by uid {site['_uid']}: the watcher cannot call the api")
+        problems.append(Problem(f"{secret} is not readable by uid {site['_uid']}: the watcher cannot call the api",
+                                id='watcher_secret_unreadable'))
     watcher_config = datasets.get('watcher_config')
     if watcher_config:
         path = Path(str(watcher_config)).expanduser()
         try:
             block = (yaml.safe_load(path.read_text()) or {}).get('ingest_watch') or {}
         except (OSError, yaml.YAMLError) as exc:
-            problems.append(f"datasets.watcher_config {path} cannot be read: {exc}")
+            problems.append(Problem(f"datasets.watcher_config {path} cannot be read: {exc}",
+                                    id='watcher_config_unreadable'))
             return problems
         theirs = (str(block.get('prefix') or '__incoming/').strip('/') + '/',
                   (str(block.get('catalog_prefix') or '').strip('/') + '/') if str(block.get('catalog_prefix') or '').strip('/') else '')
         if theirs != (incoming, catalog):
-            problems.append(f"the watcher config {path} uses prefix {theirs[0]!r} and catalog_prefix {theirs[1]!r}, "
-                            f"the api {incoming!r} and {catalog!r}: deposits would never be seen or reused; make "
-                            f"them equal (datasets.incoming_prefix / datasets.catalog_prefix)")
+            problems.append(Problem(f"the watcher config {path} uses prefix {theirs[0]!r} and catalog_prefix {theirs[1]!r}, "
+                                    f"the api {incoming!r} and {catalog!r}: deposits would never be seen or reused; make "
+                                    f"them equal (datasets.incoming_prefix / datasets.catalog_prefix)",
+                                    id='watcher_prefix_mismatch'))
     return problems
 
 
@@ -2045,11 +2139,13 @@ def _check_central(site: dict, central: dict, groups: str) -> list[str]:
     secrets_dir = site['_state'] / 'secrets'
     missing = [name for name in S3_INGEST_KEY_FILES if not _read_secret(secrets_dir / name)]
     if missing:
-        problems.append(f"datasets.central_watcher is set but secrets/{' and secrets/'.join(missing)} are missing: "
-                        f"the key pair of the ingestion bucket {central['ingestion_bucket']!r}")
+        problems.append(Problem(f"datasets.central_watcher is set but secrets/{' and secrets/'.join(missing)} are missing: "
+                                f"the key pair of the ingestion bucket {central['ingestion_bucket']!r}",
+                                id='central_ingest_key_missing'))
     if not central.get('watcher_public_keys'):
-        problems.append("datasets.central_watcher.watcher_public_keys is empty: the site cannot check the "
-                        "watcher's results (run `ant ingest-watch result-key` on the watcher host)")
+        problems.append(Problem("datasets.central_watcher.watcher_public_keys is empty: the site cannot check the "
+                                "watcher's results (run `ant ingest-watch result-key` on the watcher host)",
+                                id='central_watcher_keys_empty'))
     site_id = (site.get('datasets') or {}).get('site_id') or site['site']['name']
     secret = secrets_dir / DEPOSIT_SITE_SECRET_FILE
     incoming, _catalog = watch_prefixes(site)
@@ -2062,9 +2158,10 @@ def _check_central(site: dict, central: dict, groups: str) -> list[str]:
              f"(mode 600, owned by the watcher's user) with the line \"{central.get('key_id') or 'k1'} "
              f"<contents of {secret}>\"")
     else:
-        problems.append(f"datasets.central_watcher is set but the site secret {secret} is missing: run "
-                        f"`ant-stack up` (or init), which creates it on the host; then copy it to the watcher host "
-                        f"as <sites_dir>/{site_id}.keys (mode 600), line \"{central.get('key_id') or 'k1'} <secret>\"")
+        problems.append(Problem(f"datasets.central_watcher is set but the site secret {secret} is missing: run "
+                                f"`ant-stack up` (or init), which creates it on the host; then copy it to the watcher host "
+                                f"as <sites_dir>/{site_id}.keys (mode 600), line \"{central.get('key_id') or 'k1'} <secret>\"",
+                                id='central_site_secret_missing'))
     if not (site.get('s3') or {}).get('enabled'):
         _say("dataset deposits: s3.enabled is false, which is fine here: only the ingestion key pair is used. A "
              "metadata-only update reuses the published h5ad from the catalogue bucket, which that pair usually "
@@ -2100,13 +2197,14 @@ def _check_artefacts(site: dict) -> list[str]:
     secrets_dir = site['_state'] / 'secrets'
     present = [bool(_read_secret(secrets_dir / name)) for name in S3_ARTEFACTS_READ_KEY_FILES]
     if any(present) and not all(present):
-        problems.append(f"only one of secrets/{S3_ARTEFACTS_READ_KEY_FILES[0]} and {S3_ARTEFACTS_READ_KEY_FILES[1]} "
-                        f"exists: give both (the artefact read key pair) or neither")
+        problems.append(Problem(f"only one of secrets/{S3_ARTEFACTS_READ_KEY_FILES[0]} and {S3_ARTEFACTS_READ_KEY_FILES[1]} "
+                                f"exists: give both (the artefact read key pair) or neither",
+                                id='artefacts_read_pair_half'))
     caddyfile = REPO / 'config' / 'Caddyfile'
     try:
         if 'resp_headers>Location' not in caddyfile.read_text():
-            problems.append(f"{caddyfile} has no log filter for the Location header: signed artefact and download "
-                            f"URLs would be written to the access log")
+            problems.append(Problem(f"{caddyfile} has no log filter for the Location header: signed artefact and download "
+                                    f"URLs would be written to the access log", id='caddy_location_filter_missing'))
     except OSError:
         pass
     if not block.get('enabled'):
@@ -2115,8 +2213,9 @@ def _check_artefacts(site: dict) -> list[str]:
         return problems
     central = _central_block(site)
     if not _can_presign(site):
-        problems.append("artefacts.enabled is on but s3.enabled is false: artefact deposits are presigned S3 uploads "
-                        "(a site with datasets.central_watcher needs only the ingestion key pair instead)")
+        problems.append(Problem("artefacts.enabled is on but s3.enabled is false: artefact deposits are presigned S3 uploads "
+                                "(a site with datasets.central_watcher needs only the ingestion key pair instead)",
+                                id='artefacts_need_s3'))
     else:
         if site['auth']['mode'] == 'none':
             _warn("artefacts.enabled is on but auth.mode is none: nobody can deposit artefacts (a login is required)")
@@ -2126,25 +2225,29 @@ def _check_artefacts(site: dict) -> list[str]:
             if not (site.get('services') or {}).get('dataset_deposit'):
                 missing = [name for name in S3_INGEST_KEY_FILES if not _read_secret(secrets_dir / name)]
                 if missing:
-                    problems.append(f"artefacts.enabled is on and datasets.central_watcher is set but secrets/"
-                                    f"{' and secrets/'.join(missing)} are missing: the key pair of the ingestion "
-                                    f"bucket {central['ingestion_bucket']!r}")
+                    problems.append(Problem(f"artefacts.enabled is on and datasets.central_watcher is set but secrets/"
+                                            f"{' and secrets/'.join(missing)} are missing: the key pair of the ingestion "
+                                            f"bucket {central['ingestion_bucket']!r}",
+                                            id='central_ingest_key_missing'))
                 site_id = (site.get('datasets') or {}).get('site_id') or site['site']['name']
                 if not central.get('watcher_public_keys'):
-                    problems.append("datasets.central_watcher.watcher_public_keys is empty: the site cannot check "
-                                    "the watcher's results (run `ant ingest-watch result-key` on the watcher host)")
+                    problems.append(Problem("datasets.central_watcher.watcher_public_keys is empty: the site cannot check "
+                                            "the watcher's results (run `ant ingest-watch result-key` on the watcher host)",
+                                            id='central_watcher_keys_empty'))
                 if not (secrets_dir / DEPOSIT_SITE_SECRET_FILE).is_file():
-                    problems.append(f"datasets.central_watcher is set but the site secret "
-                                    f"{secrets_dir / DEPOSIT_SITE_SECRET_FILE} is missing: run `ant-stack up` (or "
-                                    f"init), then copy it to the watcher host as <sites_dir>/{site_id}.keys")
+                    problems.append(Problem(f"datasets.central_watcher is set but the site secret "
+                                            f"{secrets_dir / DEPOSIT_SITE_SECRET_FILE} is missing: run `ant-stack up` (or "
+                                            f"init), then copy it to the watcher host as <sites_dir>/{site_id}.keys",
+                                            id='central_site_secret_missing'))
             _say(f"artefact deposits: uploads are presigned into s3://{central['ingestion_bucket']}/"
                  f"{DEPOSIT_STAGING_PREFIX}{(site.get('datasets') or {}).get('site_id') or site['site']['name']}/ "
                  f"with the ingestion key pair, never into the data bucket")
         else:
             source = _deposit_key_source(site)
             if source is None:
-                problems.append(f"artefacts.enabled is on but neither secrets/{S3_INCOMING_KEY_FILES[0]} (+ "
-                                f"{S3_INCOMING_KEY_FILES[1]}) nor the read-write pair exists for presigning")
+                problems.append(Problem(f"artefacts.enabled is on but neither secrets/{S3_INCOMING_KEY_FILES[0]} (+ "
+                                        f"{S3_INCOMING_KEY_FILES[1]}) nor the read-write pair exists for presigning",
+                                        id='artefacts_key_missing'))
             elif not _deposit_enabled(site):        # the dataset check says these two otherwise
                 if source == 'write':
                     _warn(f"artefact deposits presign with the read-write S3 keys, so the api container holds them; "
@@ -2293,12 +2396,14 @@ def _check_extra_mounts(site: dict) -> list[str]:
     for index, mount in enumerate(mounts):
         field = f"data.extra_mounts[{index}]"
         if not mount.exists():
-            problems.append(f"{field}: {mount} does not exist")
+            problems.append(Problem(f"{field}: {mount} does not exist", id='extra_mount_missing'))
             continue
         if _is_within(mount, state):
-            problems.append(f"{field}: {mount} is inside state_dir {state} (secrets live there)")
+            problems.append(Problem(f"{field}: {mount} is inside state_dir {state} (secrets live there)",
+                                    id='extra_mount_inside_state'))
         elif _is_within(state, mount):
-            problems.append(f"{field}: {mount} contains state_dir {state}; mounting it would expose the secrets")
+            problems.append(Problem(f"{field}: {mount} contains state_dir {state}; mounting it would expose the secrets",
+                                    id='extra_mount_contains_state'))
         for other_field, other in others:
             if _is_within(mount, other) or _is_within(other, mount):
                 _warn(f"{field}: {mount} overlaps {other_field} {other}; the mounts are nested, "
@@ -2369,14 +2474,14 @@ def _check_caddy_readable(site: dict) -> None:
     folder = stack_dir(site) / 'caddy'
     if not folder.is_dir():
         return
-    problems = []
+    unreadable = []
     if (folder.stat().st_mode & 0o005) != 0o005:
-        problems.append(f"{folder} (folder needs o+rx)")
+        unreadable.append(f"{folder} (folder needs o+rx)")
     for path in sorted(p for p in folder.iterdir() if p.is_file()):
         if not path.stat().st_mode & 0o004:
-            problems.append(str(path))
-    if problems:
-        _warn("Caddy may not be able to read " + ', '.join(problems) + " (under docker userns-remap its root is "
+            unreadable.append(str(path))
+    if unreadable:
+        _warn("Caddy may not be able to read " + ', '.join(unreadable) + " (under docker userns-remap its root is "
               "another uid); run `ant-stack render` to reset the modes")
 
 
@@ -2400,22 +2505,20 @@ def check(site: dict, running: bool = False) -> list[str]:
     for warning in site.get('_key_warnings') or []:
         _warn(warning)
     if not shutil.which('docker'):
-        problems.append("docker is not installed or not on PATH")
+        problems.append(Problem("docker is not installed or not on PATH", id='docker_missing'))
     else:
         result = subprocess.run(['docker', 'compose', 'version', '--short'],
                                 capture_output=True, text=True)
         if result.returncode != 0:
-            problems.append("docker compose v2 plugin not available")
+            problems.append(Problem("docker compose v2 plugin not available", id='docker_compose_missing'))
         space_warning = image_space_warning(site, only_missing=True)
         if space_warning:
             _warn(space_warning)
     uid, gid = site['_uid'], site['_gid']
-    if uid == 0:
-        # GitLab #39: `sudo ant-stack up` without run_as ran every app container as root, writing root-owned
-        # files into the stores and the state folder.
-        problems.append(Problem("the containers would run as root (uid 0): run ant-stack as the user that owns "
-                                "the stores, or set run_as.uid / run_as.gid in site.yaml to that user",
-                                id='run_as_root'))
+    root = runs_as_root(site)
+    if root:
+        # GitLab #39: load_site refuses this already; kept for a site loaded with allow_root
+        problems.append(Problem(ROOT_MESSAGE.format(what=root), id='run_as_root'))
     for field, path in (('data.h5adstore', site['_h5adstore']),
                         ('data.genesetstore', site['_genesetstore']),
                         ('data.starcatstore', site['_starcatstore']),
@@ -2424,28 +2527,30 @@ def check(site: dict, running: bool = False) -> list[str]:
         if path is None:
             continue
         if not path.is_dir():
-            problems.append(f"{field}: {path} is not a directory")
+            problems.append(Problem(f"{field}: {path} is not a directory", id='data_path_not_a_directory'))
         elif not _readable_by(path, uid, gid):
-            problems.append(f"{field}: {path} is not readable by uid {uid}")
+            problems.append(Problem(f"{field}: {path} is not readable by uid {uid}", id='data_path_unreadable'))
     if site['_h5adstore'] and site['_h5adstore'].is_dir() and not site['data'].get('readonly'):
         if not os.access(site['_h5adstore'], os.W_OK):
-            problems.append(f"data.h5adstore {site['_h5adstore']} is not writable (set data.readonly: true "
-                            f"for a read-only mirror)")
+            problems.append(Problem(f"data.h5adstore {site['_h5adstore']} is not writable (set data.readonly: true "
+                                    f"for a read-only mirror)", id='h5adstore_not_writable'))
     state = site['_state']
     if not state.is_dir():
-        problems.append(f"state_dir {state} does not exist (run `ant-stack init`)")
+        problems.append(Problem(f"state_dir {state} does not exist (run `ant-stack init`)", id='state_dir_missing'))
     else:
         if state.stat().st_uid != uid:
-            problems.append(f"state_dir {state} is owned by uid {state.stat().st_uid}, containers run as {uid}")
+            problems.append(Problem(f"state_dir {state} is owned by uid {state.stat().st_uid}, containers run as {uid}",
+                                    id='state_dir_owner'))
         if state.stat().st_mode & 0o077:
-            problems.append(f"state_dir {state} is readable by others (chmod 700)")
+            problems.append(Problem(f"state_dir {state} is readable by others (chmod 700)", id='state_dir_open'))
         for secret in ('secrets/internal_secret', 'secrets/mcp_token_secret'):
             if not (state / secret).exists():
-                problems.append(f"missing {secret} (run `ant-stack init`)")
+                problems.append(Problem(f"missing {secret} (run `ant-stack init`)", id='site_secret_missing'))
         if site['auth']['mode'] == 'authelia':
             for secret in ('jwt', 'session', 'storage'):
                 if not (state / 'authelia' / 'secrets' / secret).exists():
-                    problems.append(f"missing authelia/secrets/{secret} (run `ant-stack init`)")
+                    problems.append(Problem(f"missing authelia/secrets/{secret} (run `ant-stack init`)",
+                                            id='authelia_secret_missing'))
             if _smtp_needs_password(site):
                 smtp_file = state / SMTP_PASSWORD_FILE
                 try:
@@ -2453,17 +2558,19 @@ def check(site: dict, running: bool = False) -> list[str]:
                 except OSError:
                     has_password = False
                 if not has_password:
-                    problems.append(f"auth.smtp has a username but {smtp_file} is missing or empty: Authelia "
-                                    f"cannot log in to the mail server, so password-reset mail fails (put the "
-                                    f"SMTP password in that file, chmod 600)")
+                    problems.append(Problem(f"auth.smtp has a username but {smtp_file} is missing or empty: Authelia "
+                                            f"cannot log in to the mail server, so password-reset mail fails (put the "
+                                            f"SMTP password in that file, chmod 600)", id='smtp_password_missing'))
                 elif not _readable_by(smtp_file, uid, gid):
-                    problems.append(f"{smtp_file} is not readable by uid {uid} (Authelia runs as that uid)")
+                    problems.append(Problem(f"{smtp_file} is not readable by uid {uid} (Authelia runs as that uid)",
+                                            id='smtp_password_unreadable'))
             problems += _check_user_admin(site)
     problems += _check_s3(site)
     problems += _check_datasets(site)
     problems += _check_artefacts(site)
     problems += _check_journal(site)
     _check_secret_permissions(site)
+    prune_initial_passwords(site)
     _check_initial_passwords(site)
     _check_proxy_trust(site)
     store = site['_h5adstore']
@@ -2489,7 +2596,7 @@ def check(site: dict, running: bool = False) -> list[str]:
     _check_publish_library(site)
     _check_uv()
     if site['_scratch'] and not site['_scratch'].is_dir():
-        problems.append(f"scratch_dir {site['_scratch']} does not exist")
+        problems.append(Problem(f"scratch_dir {site['_scratch']} does not exist", id='scratch_dir_missing'))
     if not running and _site_is_up(site):
         _say("the site's own containers are running: skipping the free-port check")
         running = True
@@ -2500,8 +2607,9 @@ def check(site: dict, running: bool = False) -> list[str]:
         for spec in ports:
             bind, host_port, _container = spec.rsplit(':', 2)
             if not _port_free(bind, int(host_port)):
-                problems.append(f"host port {bind}:{host_port} is already in use "
-                                "(by another program; if it is this site, use `check --running`)")
+                problems.append(Problem(f"host port {bind}:{host_port} is already in use "
+                                        "(by another program; if it is this site, use `check --running`)",
+                                        id='port_in_use'))
     for which in ('app', 'ingest'):
         ref = image_ref(site, which)
         result = subprocess.run(['docker', 'image', 'inspect', ref], capture_output=True)
@@ -2520,11 +2628,13 @@ def check(site: dict, running: bool = False) -> list[str]:
         except ValueError:
             is_ip = False
         if not is_ip and '.' not in host:
-            problems.append(f"auth.mode authelia needs a public_url host with a dot or an IP address "
-                            f"(cookie rule); {host!r} is refused by Authelia. Use e.g. "
-                            f"https://anthive.example.org or https://127.0.0.1:<port>")
+            problems.append(Problem(f"auth.mode authelia needs a public_url host with a dot or an IP address "
+                                    f"(cookie rule); {host!r} is refused by Authelia. Use e.g. "
+                                    f"https://anthive.example.org or https://127.0.0.1:<port>",
+                                    id='public_url_host_refused'))
         if not str(site['site'].get('public_url') or '').startswith('https://'):
-            problems.append("auth.mode authelia needs an https:// public_url (Authelia refuses plain-HTTP cookies)")
+            problems.append(Problem("auth.mode authelia needs an https:// public_url (Authelia refuses plain-HTTP cookies)",
+                                    id='public_url_not_https'))
     if site['auth']['mode'] == 'none':
         _warn("auth.mode none: NO LOGIN. Admin features are off and only access: public datasets are "
               "served (unless auth.internal_requires_auth is false).")
@@ -2532,7 +2642,8 @@ def check(site: dict, running: bool = False) -> list[str]:
     _check_ui(site)
     _check_home_collection(site)
     if site['auth']['mode'] == 'trusted-proxy' and site['ports']['bind'] not in ('127.0.0.1', '::1'):
-        problems.append("auth.mode trusted-proxy trusts identity headers: ports.bind must be 127.0.0.1")
+        problems.append(Problem("auth.mode trusted-proxy trusts identity headers: ports.bind must be 127.0.0.1",
+                                id='trusted_proxy_bind'))
     return problems
 
 
@@ -2557,19 +2668,22 @@ def _check_user_admin(site: dict) -> list[str]:
     uid, gid = site['_uid'], site['_gid']
     secret = state / 'secrets' / ACCOUNTS_SECRET_FILE
     if not secret.is_file():
-        problems.append(f"missing secrets/{ACCOUNTS_SECRET_FILE} (run `ant-stack init`)")
+        problems.append(Problem(f"missing secrets/{ACCOUNTS_SECRET_FILE} (run `ant-stack init`)",
+                                id='accounts_secret_missing'))
     elif not _readable_by(secret, uid, gid):
-        problems.append(f"{secret} is not readable by uid {uid} (the api and accounts containers run as that uid)")
+        problems.append(Problem(f"{secret} is not readable by uid {uid} (the api and accounts containers run as that uid)",
+                                id='accounts_secret_unreadable'))
     proxy = state / 'secrets' / PROXY_SECRET_FILE
     try:
         proxy_value = _read_secret(proxy) if proxy.is_file() else None
     except OSError:
         proxy_value = None
     if not proxy.is_file() or not proxy_value:
-        problems.append(f"missing or empty secrets/{PROXY_SECRET_FILE} (run `ant-stack init`): without Caddy's "
-                        f"voucher the account page answers 503")
+        problems.append(Problem(f"missing or empty secrets/{PROXY_SECRET_FILE} (run `ant-stack init`): without Caddy's "
+                                f"voucher the account page answers 503", id='proxy_secret_missing'))
     elif not _readable_by(proxy, uid, gid):
-        problems.append(f"{proxy} is not readable by uid {uid} (the api container runs as that uid)")
+        problems.append(Problem(f"{proxy} is not readable by uid {uid} (the api container runs as that uid)",
+                                id='proxy_secret_unreadable'))
     configuration = state / 'authelia' / 'configuration.yml'
     staged = staging_dir(site) / 'authelia' / 'configuration.yml'
     # what `up` will put in place when there is a staged render, else what runs
@@ -3258,7 +3372,7 @@ def image_pathspec() -> list[str]:
 
 
 def cmd_build(args: argparse.Namespace) -> int:
-    site = load_site(site_path(args))
+    site = load_site(site_path(args), allow_root=True)     # writes nothing under state_dir, starts no container
     app, ingest = image_ref(site, 'app'), image_ref(site, 'ingest')
     # Build context = `git archive HEAD`: only committed, tracked files, so
     # local state (Authelia db, logs, nested checkouts) can never ship.
@@ -3318,6 +3432,7 @@ def cmd_passwd(args: argparse.Namespace) -> int:
         au = _authelia_users()
         users_file.change(lambda users: au.set_password_hash(users, args.user, hashes[args.user]),
                           au.operator_name(), 'ant-stack')
+    prune_initial_passwords(site)      # the old initial password of args.user no longer works
     # Only the auth files go live (the basic-auth list in auth.caddy; Authelia's user
     # database was written above): a staged release upgrade stays staged.
     render(site, quiet=True, apply=False)
@@ -3365,7 +3480,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
 
 def cmd_config_path(args: argparse.Namespace) -> int:
-    site = load_site(site_path(args))
+    site = load_site(site_path(args), allow_root=True)     # only prints a path
     if args.role == 'watcher' and not _watcher_enabled(site):
         raise SiteError("the watcher config exists only with services.dataset_deposit or artefacts.enabled")
     print(config_file(site, args.role))
