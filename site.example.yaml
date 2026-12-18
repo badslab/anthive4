@@ -226,8 +226,8 @@ datasets:
                             # days after completion, then expires (depositor e-mailed); 0: twice max_open_days
   site_id: null             # this site's staging folder (<s3.prefix>/__deposits/<site_id>/); default site.name. Unique per bucket
   incoming_prefix: null     # where the watcher looks (the api copies completed deposits there); default
-                            # <s3.prefix>/__incoming/; the watcher must use the same. mus uploads go to __incoming/
-                            # at the bucket root: only a site without s3.prefix sees them (or one that sets it here)
+                            # <s3.prefix>/__incoming/; the watcher must use the same. Leave it unset unless you
+                            # know why: two sites watching one incoming folder would take each other's deposits
   catalog_prefix: null      # where published files live on S3; default s3.prefix (the ant-sync layout)
   watcher_config: null      # host path of the watcher's anthive.yaml, if it has its own: `check` compares the prefixes
   # Deposits ingested by ONE central watcher on another host (since 2.47.0; doc/DESIGN_dataset_ingestion.md

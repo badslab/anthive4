@@ -1,7 +1,7 @@
 """One dataset from an S3 deposit to the served store (``ant-ingest`` and ``ant-ingest-watch``).
 
-The deposit layout is the one ``mus s3 upload`` writes (mus
-``internal/cli/s3_upload.go``)::
+The deposit layout (the API's deposits write it; ``mus s3 upload`` defined it
+and no longer uploads datasets)::
 
     <prefix><data_project>/[<subfolder>/]<basename>.h5ad
     <prefix><data_project>/[<subfolder>/]<basename>.h5ad.mus     collapsed sidecar, sha256=

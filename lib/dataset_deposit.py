@@ -2,9 +2,9 @@
 
 Design: ``doc/DESIGN_dataset_ingestion.md`` section 22. A depositor signs in
 to Anthive (no S3 keys), declares the files of one dataset, and gets
-presigned URLs for exact keys under ``<prefix><data_project>/`` (the layout
-``mus s3 upload`` writes, so the S3 watcher in ``lib/ingest_watch.py`` picks
-the deposit up unchanged). The server's S3 credentials never leave the
+presigned URLs for exact keys under ``<prefix><data_project>/`` (the deposit
+layout the S3 watcher in ``lib/ingest_watch.py`` reads; it was first written
+by ``mus s3 upload``, which no longer uploads datasets). The server's S3 credentials never leave the
 server: it creates multipart uploads itself, presigns ``UploadPart`` (and a
 single ``PutObject`` for small files) with the exact ``Content-Length`` and
 the ``x-amz-meta-sha256`` / ``x-amz-meta-deposit`` headers signed in, and

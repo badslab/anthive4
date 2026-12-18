@@ -12,10 +12,10 @@
 #   "pyyaml>=6.0",
 # ]
 # ///
-"""ant-ingest-watch: poll S3 for `mus s3 upload` deposits and publish the clean ones.
+"""ant-ingest-watch: poll S3 for deposits (made through the API with vark) and publish the clean ones.
 
 Every ``interval_seconds`` (default 300) it lists ``ingest_watch.prefix``
-(default ``__incoming/``). An h5ad with its ``.h5ad.mus`` whose objects kept
+(default ``<s3.prefix>/__incoming/``). An h5ad with its ``.h5ad.mus`` whose objects kept
 their ETag and size over two polls (or are older than ``settle_seconds``) is
 processed, one at a time, at low priority: pull, sha256 check, catalogue
 ``.md`` (new dataset: filled non-destructively at version 1.0.0; existing

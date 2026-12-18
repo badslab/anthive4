@@ -1111,13 +1111,12 @@ committed to the `intern` h5adstore and served there only. To move a dataset to 
 
 The source site keeps its copy until you retire it there (`ant-inactive`, or remove the `.md`).
 
-**mus uploads.** `mus s3 upload` writes to `__incoming/<data_project>/` at the bucket root, below no prefix.
-Only a site whose incoming prefix is `__incoming/` picks those up: a site with an empty `s3.prefix`, or a
-prefixed site that sets `datasets.incoming_prefix: __incoming/`. Let at most one site of the bucket watch
-`__incoming/`, the one that should receive mus deposits; the other sites take deposits through the API (vark),
-which land in their own `P/__incoming/`. When no site watches the root, mus uploads stay there untouched.
-`check` warns (`[s3_incoming_outside_prefix]`) when a prefixed site watches outside its prefix, as a reminder
-that no other site may watch the same place.
+**Where deposits arrive.** Deposits come through the site's API (vark, guided by the Anthive skill
+`anthive-dataset-deposit`): the API hands out upload links below `P/__deposits/<site_id>/` and copies a
+completed deposit to `P/__incoming/`, where that site's watcher picks it up. Each site's watcher reads only
+its own incoming folder, so no two watchers ever consume the same deposit. A site with an empty `s3.prefix`
+reads `__incoming/` at the bucket root. `check` warns (`[s3_incoming_outside_prefix]`) when a prefixed site
+watches an incoming folder outside its prefix, because another site could watch the same place.
 
 **One site at the root.** A site with an empty `s3.prefix` owns the bucket root, and its listings include the
 other site's keys. `ant sync` and `ant-ingest` leave every key in a folder the local store does not have

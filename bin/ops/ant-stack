@@ -2095,8 +2095,8 @@ def shared_bucket_advice(site: dict) -> list[str]:
     if _watcher_enabled(site) and _central_block(site) is None and not incoming.startswith(prefix):
         advice.append(Problem(
             f"the incoming prefix {incoming!r} lies outside s3.prefix {prefix!r}: this site's watcher consumes "
-            f"deposits there, so no other site on the bucket may watch {incoming!r} (mus uploads go to __incoming/ "
-            f"at the root). Leave datasets.incoming_prefix unset for {prefix}{INCOMING_DIR}",
+            f"deposits there, so no other site on the bucket may watch {incoming!r}. "
+            f"Leave datasets.incoming_prefix unset for {prefix}{INCOMING_DIR}",
             id='s3_incoming_outside_prefix', scope=ADVICE_SCOPE))
     if catalog != prefix:
         advice.append(Problem(
