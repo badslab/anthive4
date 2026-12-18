@@ -580,6 +580,30 @@ s3:
   # Set false (default) for AWS-style virtual-hosted (bucket.s3.region.amazonaws.com)
   use_path_style: false
 
+# Several sites on one bucket, sharing datasets (doc/DESIGN_shared_bucket.md,
+# doc/DEPLOY_CONTAINERS.md "Two sites, one bucket").
+#   enabled             this site takes part: it registers itself in
+#                       _shared/_sites/<site id>.json and writes
+#                       <s3.prefix>_catalog/shared_refs.json whenever it writes
+#                       its catalogue manifest, and `ant shared publish / adopt`
+#                       work. A site whose .md files point at shared folders
+#                       writes both even when this is false. The delete gate
+#                       (lib/s3_gate.py) is always on.
+#   gc_grace_days       `ant shared gc` deletes a shared folder only after it
+#                       has been unreferenced for this many days.
+#   refs_max_age_days   a registered site whose shared_refs.json is missing or
+#                       older than this blocks every gc sweep (fail closed).
+#   registry_cache_seconds  how long a process trusts its read of the site
+#                       registry before it lists _shared/_sites/ again.
+# The site id is datasets_deposit_site_id (ant-stack: site.name).
+# Env: ANTHIVE_SHARED_BUCKET_ENABLED, ANTHIVE_SHARED_BUCKET_GC_GRACE_DAYS,
+# ANTHIVE_SHARED_BUCKET_REFS_MAX_AGE_DAYS, ANTHIVE_SHARED_BUCKET_REGISTRY_CACHE_SECONDS.
+shared_bucket:
+  enabled: false
+  gc_grace_days: 30
+  refs_max_age_days: 7
+  registry_cache_seconds: 300
+
 # MCP Server Configuration (ant-mcp)
 # ------------------------------------
 mcp:

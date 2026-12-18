@@ -351,6 +351,34 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
   priority pull with eviction and a root-site pull left the other site's objects byte-identical (ETags). Tests:
   `tests/test_shared_bucket_prefix.py`.
 
+- Unreleased, shared datasets on one bucket (2026-12-18, doc/DESIGN_shared_bucket.md): one S3 delete gate
+  (`lib/s3_gate.py`) for every delete in `lib/` and `bin/` (incoming clean-up, version purge, artefact and DE
+  sidecar deletes, deposit staging, library sync, ant-ingest prune); it refuses `_shared/`, registered foreign
+  prefixes and keys outside the site's roots, and a root site refuses everything while the registry
+  `_shared/_sites/` is unreadable. Datasets can be published once into immutable, content-named folders
+  `_shared/<Group>/<name>@<sha12>-<digest8>/` and named by `shared_folder` in each site's `.md`;
+  `durable_io.break_hard_link` runs before every read-write duckdb open, the four pushers detach (copy the rest
+  below the own prefix, drop the pointer) before they upload, ant-sync and ant-serve read a live shared dataset from
+  its folder. Each site writes `P/_catalog/shared_refs.json` and its registry record with the manifest;
+  `bin/ops/ant-shared` (`status`, `publish`, `adopt`, `gc`, `forget-site`) and `lib/shared_gc.py` (mark, 30 day
+  grace, re-read before the sweep, fail closed on a missing or week-old list). ant-stack: `s3.shared` (enabled,
+  gc_grace_days, refs_max_age_days) rendered into `shared_bucket`, `check` advice `shared_registry_unreadable`.
+  Deviation from the brief: copy-on-write happens at the first push, not the first local write (reasons in the
+  design doc). Tests: `tests/test_s3_gate.py`, `tests/test_shared_data.py`, `tests/test_shared_gc.py`, the
+  `s3.shared` tests in `tests/test_shared_bucket_prefix.py`. Fake S3 only; not yet checked on a scratch MinIO.
+- Unreleased, review of the shared bucket build (2026-12-18): fourteen findings fixed, each with a regression
+  test. The gate: every manifest write registers the site (sharing on or off); registry objects count by their
+  prefix whatever their format or site id, and a root site refuses deletes while one names no usable prefix; a
+  taken site id makes `ant write-manifest` exit 1 and `ant-stack check` fail `[shared_site_id_taken]`; the
+  version purge no longer makes a key's own prefix a root; `ant ingest prune` deletes per batch and keeps the
+  ledger entries it could not delete; `check` probes the registry on every S3 site; a failed registry read is
+  cached for 60 s. Copy-on-write runs in two phases (copy before the push, pointer cleared after the verified
+  push), the merge copies before it changes the `.md` and copies the layer files of a stale pointer
+  (`copy_stale`), the pipeline counts only existing files as replaced, copies carry metadata with REPLACE.
+  `publish` keeps the own copies; `ant shared drop-own-copy` removes them. ant-sync sees inactive shared
+  datasets. The gc moves a mark to a site's latest `released` time and lists a folder again before the sweep.
+  The manifest holds only content (names, sizes, sha256s); per-site data moved to `_publisher.<site_id>.json`.
+
 ## ant-serve (from bin/api/CLAUDE.md)
 
 Measured timings and release notes that explained a rule in bin/api/CLAUDE.md; the rules stay there.

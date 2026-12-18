@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+import s3_gate
+
 VERSIONS_DIR = '_versions'
 #: Suffixes moved into the version folder (relative to ``<basename>``).
 ARCHIVED_SUFFIXES = ('.h5ad', '.md', '.h5ad.mus', '.scores.parquet')
@@ -184,6 +186,9 @@ class PurgePlan:
     blocked: Dict[str, List[str]] = field(default_factory=dict)
     #: references of the versions in the plan (an artefact's made_from, a facet result), listed with --force
     references: Dict[str, List[str]] = field(default_factory=dict)
+    #: the catalog prefix the plan was made for (``--catalog-prefix``); the gate honours it only when it lies
+    #: below the site's own roots (a site at the bucket root may name any prefix)
+    catalog_prefix: str = ''
 
 
 def plan_purge(db_id: str, dataset_dir: Path, rel_dir: str, basename: str, current_version: str, keep: int,
@@ -201,7 +206,8 @@ def plan_purge(db_id: str, dataset_dir: Path, rel_dir: str, basename: str, curre
     archived = [version for version in archived if version != current_version]
     keep_archived = keep - 1
     remove = archived[:max(0, len(archived) - keep_archived)]
-    plan = PurgePlan(db_id, dataset_dir, rel_dir, basename, current_version, keep, remove_versions=remove)
+    plan = PurgePlan(db_id, dataset_dir, rel_dir, basename, current_version, keep, remove_versions=remove,
+                     catalog_prefix=catalog_prefix)
     for version in remove:
         folder = version_dir(dataset_dir, basename, version)
         if folder.is_dir():
@@ -229,7 +235,10 @@ def purge(plan: PurgePlan, s3: Any = None, bucket: str = '',
     for key in plan.s3_keys:
         if f'/{VERSIONS_DIR}/{plan.basename}/' not in key:
             raise RuntimeError(f'refusing to delete {key}: not a {VERSIONS_DIR} key')
-        s3.delete_object(Bucket=bucket, Key=key)
+        # the site's own roots decide (lib/s3_gate.py); the plan's catalog prefix counts only below them, so a
+        # --catalog-prefix naming another site's prefix is refused, and _shared/ and registered foreign
+        # prefixes always are
+        s3_gate.delete_object(s3, bucket, key, extra_roots=(plan.catalog_prefix,))
         removed['s3_keys'] += 1
         if record:
             record('s3', key, key.split('/')[-2])
@@ -445,7 +454,7 @@ def plan_superseded(entry: Dict[str, Any], current_meta: Dict[str, Any], s3: Any
     references without ``force``)."""
     dataset_dir, rel_dir, basename = entry['dataset_dir'], entry['rel_dir'], entry['basename']
     current = str(current_meta.get('version') or entry.get('version') or '')
-    plan = PurgePlan(entry['db_id'], dataset_dir, rel_dir, basename, current, keep=0)
+    plan = PurgePlan(entry['db_id'], dataset_dir, rel_dir, basename, current, keep=0, catalog_prefix=catalog_prefix)
     local = list_local_versions(dataset_dir, basename)
     remote = list_s3_versions(s3, bucket, catalog_prefix, rel_dir, basename) if s3 is not None else {}
     archived = sorted((set(local) | set(remote)) - {current}, key=version_key)

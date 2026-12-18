@@ -471,6 +471,7 @@ def validate_site(site: dict, path: Path) -> dict:
     if api_access not in S3_API_ACCESS:
         raise SiteError(f"s3.api_access must be one of {', '.join(S3_API_ACCESS)}")
     s3['api_access'] = api_access
+    s3['shared'] = shared_settings(site)
     datasets = site.get('datasets')
     if datasets is not None and not isinstance(datasets, dict):
         raise SiteError("datasets must be a mapping (upload_groups, max_gb, ...)")
@@ -799,6 +800,32 @@ def config_file(site: dict, role: str) -> Path:
     return stack_dir(site) / CONFIG_ROLES[role]
 
 
+#: s3.shared of site.yaml (datasets stored once under _shared/, doc/DESIGN_shared_bucket.md) -> the
+#: ``shared_bucket`` block of every rendered config (lib/config.get_shared_bucket_settings)
+SHARED_DEFAULTS = {'enabled': False, 'gc_grace_days': 30, 'refs_max_age_days': 7}
+
+
+def shared_settings(site: dict) -> dict:
+    """s3.shared with defaults, checked (SiteError on a value lib/config would refuse)."""
+    block = (site.get('s3') or {}).get('shared')
+    if block is None:
+        block = {}
+    if not isinstance(block, dict):
+        raise SiteError("s3.shared must be a mapping (enabled, gc_grace_days, refs_max_age_days)")
+    settings = dict(SHARED_DEFAULTS)
+    settings['enabled'] = bool(block.get('enabled', False))
+    for key, least in (('gc_grace_days', 1.0), ('refs_max_age_days', 0.0)):
+        value = block.get(key, SHARED_DEFAULTS[key])
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise SiteError(f"s3.shared.{key} must be a number of days, not {value!r}") from None
+        if number < least or number <= 0:
+            raise SiteError(f"s3.shared.{key} must be {'at least 1' if least else 'above 0'}, not {value!r}")
+        settings[key] = int(number) if number == int(number) else number
+    return settings
+
+
 def _s3_block(site: dict, role: str) -> dict | None:
     """The s3 block for one role, or None when that role gets no S3 access."""
     s3 = site.get('s3') or {}
@@ -1053,6 +1080,8 @@ def render_anthive_yaml(site: dict, role: str = 'api') -> dict:
     cfg['datasets_upload_groups'] = [str(g) for g in (datasets.get('upload_groups') or ['admins', 'curators'])]
     cfg['datasets_deposit_enabled'] = _deposit_enabled(site)
     cfg['datasets_deposit_site_id'] = str(datasets.get('site_id') or site['site']['name'])
+    # datasets several sites use (s3.shared): every role, the s3 gate of each reads it
+    cfg['shared_bucket'] = shared_settings(site)
     incoming, catalog = watch_prefixes(site)
     # the api presigns into / reuses from the prefixes the watcher uses: one source for both
     cfg['ingest_watch'] = {'prefix': incoming, 'catalog_prefix': catalog}
@@ -2106,6 +2135,72 @@ def shared_bucket_advice(site: dict) -> list[str]:
     return advice
 
 
+#: the S3 client factory ``shared_registry_advice`` probes with (tests put a fake here; ant-stack has no boto3
+#: dependency, so the default imports it lazily and the advice says so when it is missing)
+SHARED_PROBE_CLIENT = None
+
+
+def _probe_client(site: dict):
+    if SHARED_PROBE_CLIENT is not None:
+        return SHARED_PROBE_CLIENT(site)
+    import boto3  # noqa: PLC0415
+    s3 = site['s3']
+    secrets_dir = site['_state'] / 'secrets'
+    key_id, secret_key = S3_KEY_FILES['write']
+    endpoint = s3.get('endpoint')
+    return boto3.client(
+        's3', endpoint_url=(f'https://{endpoint}' if endpoint and '://' not in str(endpoint) else endpoint) or None,
+        region_name=s3.get('region') or 'us-east-1', aws_access_key_id=_read_secret(secrets_dir / key_id),
+        aws_secret_access_key=_read_secret(secrets_dir / secret_key))
+
+
+def shared_registry_advice(site: dict) -> list[str]:
+    """Probe the registry of sites (``_shared/_sites/``) that every site's S3 delete gate reads (lib/s3_gate.py),
+    on every S3 site: a site at the bucket root refuses every S3 delete while it cannot read it.
+
+    - unreadable, or an object in it names no usable prefix: advice ``shared_registry_unreadable`` (the probe
+      needs the network and boto3, so it never blocks);
+    - this site's id is registered with another prefix: problem ``shared_site_id_taken``. Registration then
+      fails, so the other sites' gates do not know this site's prefix; give the site its own ``site.name``
+      (or ``datasets.site_id``)."""
+    s3 = site.get('s3') or {}
+    if not s3.get('enabled'):
+        return []
+    view = None
+    try:
+        import s3_gate  # noqa: PLC0415
+        view = s3_gate.read_registry(_probe_client(site), s3.get('bucket'))
+        error = view.error
+    except ImportError as exc:
+        error = f'the probe could not run ({exc}); run `ant-stack ingest -- ant shared status`'
+    except Exception as exc:  # noqa: BLE001 - a client that cannot even be built
+        error = f'cannot read the site registry ({exc})'
+    problems: list[str] = []
+    root = '' if site_s3_prefix(site) else (' This site has no s3.prefix, so it refuses every S3 delete '
+                                             '(deposit clean-up, version purge) until that is fixed.')
+    if error is None and view is not None and view.unusable:
+        error = f'{", ".join(view.unusable)} names no usable prefix'
+    if error is not None:
+        problems.append(Problem(f"the registry of sites in bucket {s3.get('bucket')!r}: {error}. The S3 delete gate "
+                                f"and `ant shared gc` read it; the ingest key pair needs list and get rights there."
+                                f"{root}", id='shared_registry_unreadable', scope=ADVICE_SCOPE))
+        return problems
+    import config as config_module  # noqa: PLC0415
+    datasets = site.get('datasets') or {}
+    site_id = config_module.deposit_site_id(
+        {'datasets_deposit_site_id': str(datasets.get('site_id') or site['site']['name'])})
+    key = f'{s3_gate.SITES_DIR}{site_id}.json'
+    registered = view.prefixes.get(key)
+    mine = (site_s3_prefix(site), s3_gate.normalise_prefix(watch_prefixes(site)[1]))
+    if registered is not None and registered != mine:
+        problems.append(Problem(
+            f"site id {site_id!r} is registered in {key} with prefix {registered[0]!r}, this site has "
+            f"{mine[0]!r}: this site cannot register, so the other sites' delete gates do not know its prefix. "
+            f"Give each site on the bucket its own site.name (or datasets.site_id); remove a stale record with "
+            f"`ant-stack ingest -- ant shared forget-site {site_id} --apply`", id='shared_site_id_taken'))
+    return problems
+
+
 def _check_s3(site: dict) -> list[str]:
     """S3 key files for ingest (always the read-write pair) and for the api
     (none, the read-only pair, or the read-write pair; s3.api_access)."""
@@ -2648,6 +2743,7 @@ def check(site: dict, running: bool = False) -> list[str]:
     problems += _check_s3(site)
     if (site.get('s3') or {}).get('enabled'):
         problems += shared_bucket_advice(site)
+        problems += shared_registry_advice(site)
     problems += _check_datasets(site)
     problems += _check_artefacts(site)
     problems += _check_journal(site)

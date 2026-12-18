@@ -486,6 +486,8 @@ def migrate_dataset(
 
         success = True
         # Retry the r/w open — ant-serve's drain_timeout may need a few seconds
+        from durable_io import break_hard_link  # noqa: PLC0415
+        break_hard_link(duckdb_path)          # a hard-linked duckdb gets its own inode before the write
         conn = None
         for retry_delay in (0, 2, 5, 10, 20):
             if retry_delay > 0:

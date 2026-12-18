@@ -45,6 +45,7 @@ import artefact_deposit as rules
 from checksum import sha256_file
 import artefacts
 import dataset_deposit
+import s3_gate
 from ingest_pipeline import ObjInfo, TransientError, delete_consumed, deposit_login, ensure_inside, writer_lock
 
 FINAL = ('live', 'held', 'failed', 'needs_decision', 'rejected')
@@ -1717,9 +1718,14 @@ class ArtefactPublisher:
         """Upload the dataset's duckdb to the catalog with its sha256, under the dataset's writer lock (no annotator
         writes during the hash and upload), and verify size and sha256 by HEAD."""
         from ingest_pipeline import _transfer_config  # noqa: PLC0415
+        import shared_data  # noqa: PLC0415
         path = md.with_suffix('.duckdb')
         key = f'{self.dataset_catalog_prefix}{md.parent.relative_to(self.store_root).as_posix()}/{path.name}'
         try:
+            # a dataset served from a shared folder gets its own copy first (lib/shared_data.py); the .md loses
+            # shared_folder below, once the duckdb is verified
+            detachment = shared_data.detach_for_push(md, self.store_root, self.s3, self.bucket,
+                                                     self.dataset_catalog_prefix, [path], log=self.log)
             with writer_lock(path, timeout=600):
                 sha = sha256_file(path)
                 size = path.stat().st_size
@@ -1737,6 +1743,10 @@ class ArtefactPublisher:
             warnings.append(f'the catalog copy of {path.name} could not be verified (size or sha256); ant-sync push '
                             f'carries it later')
             return False
+        try:
+            shared_data.finish_detach(detachment, self.s3, self.bucket, log=self.log)
+        except Exception as exc:  # noqa: BLE001 - the pointer stays; the next push detaches again
+            warnings.append(f'{shared_data.SHARED_FIELD} not removed from the .md ({_code(exc)})')
         return True
 
     def _served_with_columns(self, db_id: str, specs: Sequence[Dict[str, Any]], warnings: List[str]) -> bool:
@@ -1869,7 +1879,8 @@ class ArtefactPublisher:
             self.db.record_deletion(log_key, key, str(head.get('ETag', '')).strip('"'), 'skipped:sha256_differs')
             return 'differs'
         try:
-            self.s3.delete_object(Bucket=self.bucket, Key=key)
+            s3_gate.delete_object(self.s3, self.bucket, key,
+                                  extra_roots=(self.catalog_prefix, self.dataset_catalog_prefix))
         except Exception as exc:  # noqa: BLE001
             if not _absent(exc):
                 raise TransientError(f'deleting {key} failed ({_code(exc)})') from exc
@@ -2314,7 +2325,8 @@ class ArtefactPublisher:
                 self.s3.put_object(Bucket=self.bucket, Key=key, Body=data,
                                    Metadata={'sha256': hashlib.sha256(data).hexdigest()})
             elif self._head_or_none(key) is not None:
-                self.s3.delete_object(Bucket=self.bucket, Key=key)
+                s3_gate.delete_object(self.s3, self.bucket, key,
+                                      extra_roots=(self.catalog_prefix, self.dataset_catalog_prefix))
         except Exception as exc:  # noqa: BLE001
             warnings.append(f'push of {sidecar.name} failed ({exc}); ant-sync push carries it later')
 

@@ -27,6 +27,7 @@ import pytest
 
 import catalog_manifest
 import config
+import s3_gate
 from ingest_watch_helpers import FakeS3
 from test_ant_sync_dry_run import RecordingS3, _args, _patch
 from test_ant_sync_dry_run import ant_sync  # noqa: F401  (fixture)
@@ -124,7 +125,8 @@ def test_manifest_key_is_below_the_prefix(tmp_path):
     s3 = FakeS3()
     catalog_manifest.write_manifest(store, s3, 'shared', prefix='intern/')
     catalog_manifest.write_manifest(store, s3, 'shared', prefix='')
-    assert sorted(s3.objects) == ['_catalog/manifest.json', 'intern/_catalog/manifest.json']
+    manifests = sorted(key for key in s3.objects if not key.startswith(s3_gate.SITES_DIR))
+    assert manifests == ['_catalog/manifest.json', 'intern/_catalog/manifest.json']
     assert catalog_manifest.manifest_key('intern') == 'intern/_catalog/manifest.json'
     assert catalog_manifest.manifest_key('') == '_catalog/manifest.json'
     with pytest.raises(TypeError):        # the prefix is required: a forgotten one cannot write the root
@@ -147,10 +149,28 @@ def test_ant_write_manifest_uses_the_site_prefix(tmp_path, monkeypatch):
     tool = _load('ant_write_manifest_prefix_test', 'bin/ops/ant-write-manifest')
     store = _tiny_store(tmp_path / 'store')
     s3 = FakeS3()
-    monkeypatch.setattr(tool, 'get_config', lambda: {'s3': {'bucket': 'shared', 'prefix': 'intern'}})
+    cfg = {'s3': {'bucket': 'shared', 'prefix': 'intern'}, 'datasets_deposit_site_id': 'intern'}
+    monkeypatch.setattr(tool, 'get_config', lambda: cfg)
     monkeypatch.setattr(tool, '_s3_client', lambda cfg: s3)
     assert tool.main(['--data-folder', str(store)]) == 0
-    assert list(s3.objects) == ['intern/_catalog/manifest.json']
+    # review finding 1: the site registers on every manifest write, with sharing off (the default)
+    assert sorted(s3.objects) == ['_shared/_sites/intern.json', 'intern/_catalog/manifest.json']
+    record = json.loads(s3.objects['_shared/_sites/intern.json']['body'])
+    assert record['prefix'] == 'intern/' and record['site_id'] == 'intern'
+
+
+def test_ant_write_manifest_fails_when_the_site_id_is_taken(tmp_path, monkeypatch):
+    """Review finding 3: a site id registered with another prefix is an error, not a warning."""
+    tool = _load('ant_write_manifest_taken_test', 'bin/ops/ant-write-manifest')
+    store = _tiny_store(tmp_path / 'store')
+    s3 = FakeS3()
+    s3.put('_shared/_sites/intern.json', json.dumps({'format': 'anthive.site/1', 'site_id': 'intern',
+                                                     'prefix': 'public/', 'catalog_prefix': 'public/'}).encode())
+    cfg = {'s3': {'bucket': 'shared', 'prefix': 'intern'}, 'datasets_deposit_site_id': 'intern'}
+    monkeypatch.setattr(tool, 'get_config', lambda: cfg)
+    monkeypatch.setattr(tool, '_s3_client', lambda cfg: s3)
+    assert tool.main(['--data-folder', str(store)]) == 1
+    assert json.loads(s3.objects['_shared/_sites/intern.json']['body'])['prefix'] == 'public/'
 
 
 # ── ant-ingest (manual route) ───────────────────────────────────────────────────────────────────────
@@ -158,6 +178,43 @@ def test_ant_write_manifest_uses_the_site_prefix(tmp_path, monkeypatch):
 @pytest.fixture(scope='module')
 def ant_ingest():
     return _load('ant_ingest_prefix_test', 'bin/ingest/ant-ingest')
+
+
+def test_prune_continues_after_a_failed_batch_and_keeps_its_ledger_entries(ant_ingest, tmp_path, monkeypatch):
+    """Review finding 11: one failed batch neither stops the next one nor clears the ledger of its keys."""
+    from botocore.exceptions import ClientError
+
+    class FlakyS3(FakeS3):
+        def __init__(self):
+            super().__init__()
+            self.batches = 0
+
+        def delete_objects(self, Bucket, Delete):  # noqa: N803
+            self.batches += 1
+            if self.batches == 1:
+                raise ClientError({'Error': {'Code': 'InternalError', 'Message': 'boom'}}, 'DeleteObjects')
+            for item in Delete['Objects']:
+                self.objects.pop(item['Key'], None)
+            return {}
+
+    s3 = FlakyS3()
+    first = [f'__incoming/G1/f{number:04d}' for number in range(1000)]
+    second = ['__incoming/G2/last']
+    for key in first + second:
+        s3.put(key, b'x')
+    ledger = {'datasets': [{'db_id': 'G1/a', 's3_incoming_keys': first},
+                           {'db_id': 'G2/b', 's3_incoming_keys': second}]}
+    saved = {}
+    monkeypatch.setattr(ant_ingest, '_s3_client', lambda cfg: s3)
+    monkeypatch.setattr(ant_ingest, '_load_ledger', lambda folder: json.loads(json.dumps(ledger)))
+    monkeypatch.setattr(ant_ingest, '_save_ledger', lambda folder, value: saved.update(value))
+    monkeypatch.setattr(ant_ingest, '_work_root', lambda: tmp_path / 'work')
+    args = ant_ingest.argparse.Namespace(include_catalog_orphans=False, dry_run=False,
+                                         incoming_prefix='__incoming/', site_catalog_prefix='')
+    assert ant_ingest.cmd_prune(args, {'bucket': 'b'}, tmp_path) == 0
+    assert s3.batches == 2
+    assert '__incoming/G2/last' not in s3.objects and '__incoming/G1/f0000' in s3.objects
+    assert [entry['db_id'] for entry in saved['datasets']] == ['G1/a']
 
 
 def _orphan_store(tmp_path: Path) -> Path:
@@ -300,3 +357,84 @@ def test_check_exits_zero_with_only_advice(ant_stack, capsys):
     out = capsys.readouterr().out
     assert '  WARNING  [s3_prefix_empty] empty prefix' in out and '  PROBLEM  real problem' in out
     assert ant_stack.failing_for_check([advice]) == []
+
+
+# ── s3.shared (doc/DESIGN_shared_bucket.md) ─────────────────────────────────────────────────────────
+
+def test_s3_shared_renders_into_every_config(ant_stack, tmp_path):
+    import yaml
+    site = _stack_site(ant_stack, tmp_path, s3={**S3_ON, 'prefix': 'intern',
+                                                'shared': {'enabled': True, 'gc_grace_days': 45}})
+    stack = ant_stack.render(site, quiet=True)
+    for name in ant_stack._config_roles(site).values():
+        rendered = yaml.safe_load((stack / name).read_text())
+        assert rendered['shared_bucket'] == {'enabled': True, 'gc_grace_days': 45, 'refs_max_age_days': 7}
+        settings = config.get_shared_bucket_settings(rendered)
+        assert settings['enabled'] is True and settings['gc_grace_days'] == 45
+
+
+def test_s3_shared_defaults_off_and_bad_values_refused(ant_stack, tmp_path, monkeypatch):
+    site = _stack_site(ant_stack, tmp_path, s3=S3_ON)
+    assert site['s3']['shared'] == {'enabled': False, 'gc_grace_days': 30, 'refs_max_age_days': 7}
+    monkeypatch.setattr(ant_stack, 'SHARED_PROBE_CLIENT', lambda _site: FakeS3())
+    assert ant_stack.shared_registry_advice(site) == []
+    for number, bad in enumerate(({'gc_grace_days': 0}, {'refs_max_age_days': 0}, {'gc_grace_days': 'soon'})):
+        folder = tmp_path / f'bad{number}'
+        folder.mkdir()
+        with pytest.raises(ant_stack.SiteError):
+            _stack_site(ant_stack, folder, s3={**S3_ON, 'shared': bad})
+
+
+def test_unreadable_registry_is_advice(ant_stack, tmp_path, monkeypatch):
+    site = _stack_site(ant_stack, tmp_path, s3={**S3_ON, 'shared': {'enabled': True}})
+    broken = FakeS3()
+    broken.list_error = RuntimeError('AccessDenied')
+    monkeypatch.setattr(ant_stack, 'SHARED_PROBE_CLIENT', lambda _site: broken)
+    advice = ant_stack.shared_registry_advice(site)
+    assert [item.id for item in advice] == ['shared_registry_unreadable']
+    assert advice[0].scope == ant_stack.ADVICE_SCOPE and ant_stack.failing_for_check(advice) == []
+    assert 'refuses every S3 delete' in advice[0]          # a root site: no prefix
+    monkeypatch.setattr(ant_stack, 'SHARED_PROBE_CLIENT', lambda _site: FakeS3())
+    assert ant_stack.shared_registry_advice(site) == []
+
+
+def test_registry_is_probed_on_every_s3_site(ant_stack, tmp_path, monkeypatch):
+    """Review finding 12: a root site refuses every delete without the registry, sharing on or off."""
+    site = _stack_site(ant_stack, tmp_path, s3=S3_ON)
+    assert site['s3']['shared']['enabled'] is False
+    broken = FakeS3()
+    broken.list_error = RuntimeError('AccessDenied')
+    monkeypatch.setattr(ant_stack, 'SHARED_PROBE_CLIENT', lambda _site: broken)
+    advice = ant_stack.shared_registry_advice(site)
+    assert [item.id for item in advice] == ['shared_registry_unreadable']
+    assert 'refuses every S3 delete' in advice[0]
+    (tmp_path / 'off').mkdir()
+    off = _stack_site(ant_stack, tmp_path / 'off', s3={**S3_ON, 'enabled': False})
+    assert ant_stack.shared_registry_advice(off) == []
+
+
+def test_record_without_usable_prefix_is_advice(ant_stack, tmp_path, monkeypatch):
+    """Review finding 2: a record of a newer format makes a root site refuse deletes; check says so."""
+    site = _stack_site(ant_stack, tmp_path, s3=S3_ON)
+    fake = FakeS3()
+    fake.put('_shared/_sites/other.json', json.dumps({'format': 'anthive.site/9', 'where': 'x/'}).encode())
+    monkeypatch.setattr(ant_stack, 'SHARED_PROBE_CLIENT', lambda _site: fake)
+    advice = ant_stack.shared_registry_advice(site)
+    assert [item.id for item in advice] == ['shared_registry_unreadable']
+    assert '_shared/_sites/other.json' in advice[0]
+
+
+def test_site_id_registered_with_another_prefix_is_a_problem(ant_stack, tmp_path, monkeypatch):
+    """Review finding 3: two sites with one id hide each other; ant-stack check fails on it."""
+    site = _stack_site(ant_stack, tmp_path, s3={**S3_ON, 'prefix': 'intern'})
+    site_id = config.deposit_site_id({'datasets_deposit_site_id': site['site']['name']})
+    fake = FakeS3()
+    record = {'format': 'anthive.site/1', 'site_id': site_id, 'prefix': 'public/', 'catalog_prefix': 'public/'}
+    fake.put(f'_shared/_sites/{site_id}.json', json.dumps(record).encode())
+    monkeypatch.setattr(ant_stack, 'SHARED_PROBE_CLIENT', lambda _site: fake)
+    problems = ant_stack.shared_registry_advice(site)
+    assert [item.id for item in problems] == ['shared_site_id_taken']
+    assert ant_stack.failing_for_check(problems) == problems
+    record.update(prefix='intern/', catalog_prefix='intern/')
+    fake.put(f'_shared/_sites/{site_id}.json', json.dumps(record).encode())
+    assert ant_stack.shared_registry_advice(site) == []

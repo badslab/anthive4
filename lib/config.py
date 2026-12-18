@@ -1546,6 +1546,45 @@ def get_warmup_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     }
 
 
+SHARED_BUCKET_DEFAULTS: Dict[str, Any] = {
+    'enabled': False,
+    'gc_grace_days': 30,
+    'refs_max_age_days': 7,
+    'registry_cache_seconds': 300,
+}
+
+
+def get_shared_bucket_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Several sites on one bucket (block ``shared_bucket``, doc/DESIGN_shared_bucket.md).
+
+    Returns ``{enabled, gc_grace_days, refs_max_age_days, registry_cache_seconds}`` with env > yaml > default
+    (env ``ANTHIVE_SHARED_BUCKET_<KEY>``). Raises ConfigError for a negative number or a grace period shorter
+    than one day (a sweep the same day it marks would make the grace period meaningless)."""
+    cfg = cfg if cfg is not None else load_config()
+    block = cfg.get('shared_bucket') or {}
+    if not isinstance(block, dict):
+        block = {}
+
+    def pick(key: str) -> Any:
+        env_value = os.environ.get(f'ANTHIVE_SHARED_BUCKET_{key.upper()}', '').strip()
+        if env_value:
+            return env_value
+        value = block.get(key)
+        return SHARED_BUCKET_DEFAULTS[key] if value in (None, '') else value
+
+    settings: Dict[str, Any] = {'enabled': _flag(pick('enabled'), False)}
+    for key in ('gc_grace_days', 'refs_max_age_days', 'registry_cache_seconds'):
+        try:
+            settings[key] = float(pick(key))
+        except (TypeError, ValueError):
+            raise ConfigError(f'ERROR: [Config] shared_bucket.{key} must be a number') from None
+        if settings[key] < 0:
+            raise ConfigError(f'ERROR: [Config] shared_bucket.{key} must not be negative')
+    if settings['gc_grace_days'] < 1:
+        raise ConfigError('ERROR: [Config] shared_bucket.gc_grace_days must be at least 1')
+    return settings
+
+
 def get_catalog_scan_mode(cfg: Optional[Dict[str, Any]] = None) -> str:
     """local | s3 | auto. auto (default) consults S3 only when a bucket is set."""
     mode = str(_setting(cfg, 'catalog_scan', 'ANTHIVE_CATALOG_SCAN', 'auto')).strip().lower()

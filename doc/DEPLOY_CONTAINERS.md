@@ -1132,6 +1132,185 @@ for every S3 site without a prefix (`[s3_prefix_empty]`); it does not block `che
 A site that sends deposits to a central watcher ("Send deposits to a central watcher" above) keeps staging in
 `__deposits/<site_id>/` and the watcher's `__incoming/` of the ingestion bucket: the watcher host reads those.
 
+**No site deletes what another site uses.** Every S3 delete any Anthive tool makes goes through one gate
+(`lib/s3_gate.py`). It refuses a key below `_shared/` (only `ant shared gc` deletes there), a key below another
+registered site's prefix, and a key outside the site's own prefix, incoming folder and deposit staging folder.
+Registered sites are listed in `_shared/_sites/<site_id>.json`; every site writes its record whenever it writes
+its catalogue manifest, with sharing on or off. A site with an empty `s3.prefix` treats every registered prefix
+as foreign, and it refuses every delete while it cannot read that registry or while a record there names no
+usable prefix (a prefixed site still deletes below its own prefix then). A site it has never heard of is not
+protected: run `ant-stack ingest -- ant write-manifest` once on every site of the bucket before the first
+delete. Two sites with one `site.name` cannot both register: `ant write-manifest` exits 1 and `check` reports
+`[shared_site_id_taken]`. `check` reads the registry on every S3 site and warns
+(`[shared_registry_unreadable]`) when it cannot. A refused delete is logged with the code `S3GateRefused` and
+the key stays. The sites trust each other's key pairs: the gate stops mistakes in Anthive's own tools, not a
+person with the keys and the aws command.
+
+#### Setting up several sites on one server and one bucket
+
+The usual layout is one server running several sites (for example a public `anthive` site and an `intern`
+site) that keep their data in one bucket and share some datasets. The sites trust each other: they run on the
+same host, as the same user, with the same key pair. Set it up once like this.
+
+1. **One checkout, one site file per site.** Keep the anthive4 checkout at the release tag and give each site
+   its own file, for example `/srv/anthive/sites/anthive.yaml` and `/srv/anthive/sites/intern.yaml`. Name the
+   file in every `ant-stack` command, cron job and systemd unit, with `--site <file>` or `ANTHIVE_SITE=<file>`;
+   without it `ant-stack` reads `./site.yaml`.
+2. **What each site has of its own.** In each site file:
+   - `site.name`: the compose project name, the container prefix and the site's id in the bucket (deposit
+     staging folder, `_shared/_sites/<name>.json`). Two sites never share a name.
+   - `site.public_url` and `hostnames`, and the ports: `ports.https` (or `ports.http`) and `ports.tools` must
+     differ between the sites, or the second `up` fails on a port in use.
+   - `state_dir` (secrets, logins, deposits, logs): never shared.
+   - `data.h5adstore`: its own clone of its h5adstore repo. The `.md` files there decide what the site serves.
+   - `s3.prefix`: its own, for example `anthive` and `intern`. Neither may lie inside the other, and no group
+     folder of one site may be named like another site's prefix. At most one site may keep an empty prefix (the
+     bucket root); `check` warns about it (`[s3_prefix_empty]`).
+3. **What the sites share.** The same `s3.endpoint`, `s3.bucket` and key pair, the same `images.tag` (upgrade
+   all sites on a bucket together: a site on 2.51.0 or older does not know the delete gate or the registry),
+   and the same `run_as` user, which must be able to read every store. For hard-linked shared datasets
+   (step 7) the stores must sit on one file system, and each site lists the other sites' stores in
+   `data.extra_mounts`, so the files are visible at the same path inside its containers.
+4. **The bucket, once.** Turn on versioning and the lifecycle rules ("Bucket versioning and lifecycle" below)
+   before the first dataset is shared. That is the undo for every mistake the gate cannot stop.
+5. **Sharing on, on every site.** Set `s3.shared.enabled: true` in each site file, then on each site:
+   `bin/ops/ant-stack --site <file> check`, `up`, and `ingest -- ant write-manifest`. Each site then has a
+   record in `_shared/_sites/` and a list of the shared folders it uses. `bin/ops/ant-stack --site <file>
+   ingest -- ant shared status` on any site must now list every site with a list less than a day old.
+6. **Schedule two jobs.** Every site needs its list renewed more often than `s3.shared.refs_max_age_days`
+   (default 7), or the gc stops deleting: a daily `ant write-manifest` per site does it. One site, and only
+   one, runs the gc weekly. With cron, as the `run_as` user, after the PATH and flock lines of
+   `config/examples/anthive-sync.cron.example`:
+
+   ```
+   15 3 * * *  <REPO_PATH>/bin/ops/ant-stack --site /srv/anthive/sites/anthive.yaml ingest -- ant write-manifest
+   20 3 * * *  <REPO_PATH>/bin/ops/ant-stack --site /srv/anthive/sites/intern.yaml ingest -- ant write-manifest
+   30 4 * * 0  <REPO_PATH>/bin/ops/ant-stack --site /srv/anthive/sites/anthive.yaml ingest -- ant shared gc --apply
+   ```
+
+   With deposits on, each site also runs its own watcher (`bin/ops/ant-stack --site <file> watch`, one systemd
+   unit per site from `config/examples/anthive-ingest-watch-stack.service.example`); a watcher reads only its
+   own site's incoming folder.
+7. **Share a dataset.** On the site that has it, `ant shared publish <db_id>`; on the other site,
+   `ant shared adopt <db_id> --from <the other store's path>` (hard links, no extra space), commit the `.md`
+   files in both h5adstores and rescan both sites. The steps and options are in "Sharing a dataset between
+   sites" below.
+
+A site whose `anthive.yaml` is written by hand (a development box outside ant-stack) sets the same things by
+hand: `s3.prefix`, `shared_bucket.enabled: true` (the anthive.yaml name of `s3.shared`), and
+`datasets_deposit_site_id`, which otherwise defaults to the host name and would be the same for every site on
+the host.
+
+#### Sharing a dataset between sites
+
+A dataset that both sites serve can live once in the bucket, in an immutable folder below `_shared/`:
+
+| What | Key |
+| --- | --- |
+| the dataset's h5ad, duckdb and parquet sidecars | `_shared/<Group>/<name>@<sha12>-<digest8>/<name>.*` |
+| what the folder holds (names, sizes, sha256s; written last) | `_shared/<Group>/<name>@<sha12>-<digest8>/_manifest.json` |
+| who published it, with the `.md` text (one per site) | `_shared/<Group>/<name>@<sha12>-<digest8>/_publisher.<site_id>.json` |
+| the registry of sites | `_shared/_sites/<site_id>.json` |
+| the folders each site uses | `P/_catalog/shared_refs.json` |
+| the gc's marks | `_shared/_gc/pending.json` |
+
+`<sha12>` is the start of the h5ad's sha256 and `<digest8>` the start of a hash over every file's sha256, so a
+folder's name says exactly which files it holds, and nothing is ever written into an existing folder. Two sites
+that publish the same files at once write the same manifest bytes, which matters on stores such as Hetzner that
+ignore `IfNoneMatch`: the second write changes nothing. A site's
+dataset `.md` names the folder in `shared_folder:`. The site serves and pulls the dataset from there as long as
+the `.md`'s `sha256` is the folder's h5ad; a new h5ad version ends that by itself.
+
+1. Turn sharing on for every site on the bucket (`s3.shared.enabled: true` in `site.yaml`), then
+   `bin/ops/ant-stack up` and `bin/ops/ant-stack ingest -- ant write-manifest` on each, so each site registers
+   and writes its list. `check` warns (`[shared_registry_unreadable]`) when the site cannot read the registry.
+2. On the site that has the dataset, publish it:
+   `bin/ops/ant-stack ingest -- ant shared publish <db_id>`. This copies the local h5ad, duckdb and sidecars into
+   a new shared folder, checks every object, writes the site's list and sets `shared_folder` in the `.md`. The
+   site's own copies below `P/` stay. Commit the `.md` and the `.h5ad.mus` in that site's h5adstore and rescan
+   (`POST /api/admin/rescan`).
+   To free the space of the own copies later, once every read-only mirror of that site has pulled the commit:
+   `bin/ops/ant-stack ingest -- ant shared drop-own-copy <db_id>` (a dry run that lists the keys), then the same
+   with `--apply`. It refuses while a deposit of a metadata update for that dataset is pending, keeps any own
+   object that is not the shared file, and after it a metadata update deposit for that dataset needs the h5ad
+   deposited again.
+3. On the other site, adopt it. With both stores on one host and one file system, hard links cost no space:
+   `bin/ops/ant-stack ingest -- ant shared adopt <db_id> --from /path/to/the/other/store` (the other store must
+   be visible in the ingest container, `data.extra_mounts`). Otherwise name the publishing site and download:
+   `ant shared adopt <Group>/<name> --from <site_id> --download`, or leave out `--download` and let
+   `ant sync pull` fetch the files. Adopt writes the `.md`, the `.h5ad.mus` and, for a new group, its
+   `index.md`; commit them and rescan.
+4. `ant shared status` lists the registered sites, how old each site's list is, the shared folders and this
+   store's shared datasets (live, stale or invalid).
+
+**A change on one site stays on that site.** Writers never touch the other site's files: a hard-linked duckdb
+gets its own copy before any tool opens it for writing (scores, annotations, DE tables, merges). The first push
+of a changed file (`ant sync push`, the watcher's publication, an h5ad merge, an obs-columns deposit) copies the
+rest of the shared folder below `P/` (server side), uploads the change below `P/`, and only once the upload is
+verified removes `shared_folder` from the `.md`; a push that fails leaves the `.md` as it was and the next push
+tries again. From then on that site has its own copy and the other site still serves the shared one. Any change
+ends the sharing for that site, a new `.scores.parquet` alone too: the whole rest of the folder is copied. Commit
+the `.md` change `ant sync push` makes.
+
+#### Cleaning up shared folders: `ant shared gc`
+
+`ant shared gc` is the only command that deletes below `_shared/`. It marks every folder that no registered
+site's list names and deletes it once it has been unused for `s3.shared.gc_grace_days` (default 30). Each
+site's list also records when it stopped naming a folder, so a folder that was used again between two gc runs
+waits the full period again. Right before it deletes, it reads every list again and lists the folder again,
+and it removes a folder's `_manifest.json` first. Without
+`--apply` it reports and changes nothing, so a weekly
+`bin/ops/ant-stack ingest -- ant shared gc --apply` on one site is the intended use.
+
+It deletes nothing when it cannot read the registry, when no site is registered, or when any registered site's
+list is missing or older than `s3.shared.refs_max_age_days` (default 7): a site it cannot hear from may still
+use any folder. Each site writes its list with every catalogue manifest (the watcher after each publication,
+`ant write-manifest`), so a quiet site needs a scheduled `ant write-manifest` at least that often. A site that
+is gone for good is removed with `ant shared forget-site <site_id> --apply`; that removes its registry record
+only, never its prefix. A site that never wrote a manifest, or runs a release before this one, is invisible to
+the gc: never let such a site point at a shared folder.
+
+#### Bucket versioning and lifecycle (recommended)
+
+Versioning keeps a deleted or overwritten object for a while, so a mistake (a wrong gc, a bad push, a person
+with the keys) can be undone. Turn it on once per bucket, then add the lifecycle rules that keep it from growing
+without end:
+
+```bash
+aws s3api put-bucket-versioning --bucket <bucket> \
+    --versioning-configuration Status=Enabled
+```
+
+`put-bucket-lifecycle-configuration` REPLACES every lifecycle rule the bucket has. Read the current rules
+first (`aws s3api get-bucket-lifecycle-configuration --bucket <bucket>`), add the rules you need to keep to
+the file below, and send them all in one call:
+
+```bash
+cat > lifecycle.json <<'EOF'
+{
+  "Rules": [
+    {
+      "ID": "anthive-undo-window",
+      "Status": "Enabled",
+      "Filter": {"Prefix": ""},
+      "NoncurrentVersionExpiration": {"NoncurrentDays": 30},
+      "Expiration": {"ExpiredObjectDeleteMarker": true},
+      "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 8}
+    }
+  ]
+}
+EOF
+aws s3api put-bucket-lifecycle-configuration --bucket <bucket> \
+    --lifecycle-configuration file://lifecycle.json
+```
+
+Old versions are then kept 30 days, delete markers with no versions left behind are removed, and parts of
+uploads that never finished go after 8 days (longer than `datasets.max_open_days`). Each push of a changed duckdb leaves the old one as a noncurrent
+version for those 30 days, so count on extra storage while annotators are busy. To restore an object, list its
+versions (`aws s3api list-object-versions --bucket <bucket> --prefix <key>`) and copy the version you want
+back over the key. Object stores other than AWS differ in what they support (check
+`aws s3api get-bucket-versioning --bucket <bucket>` after the first command); add `--endpoint-url` for them.
+
 ### A mirror with a hand-picked subset (symlinked stores and library)
 
 A public mirror can serve a few curated datasets and papers that physically

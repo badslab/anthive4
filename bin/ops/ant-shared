@@ -1,0 +1,245 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["boto3", "pyyaml"]
+# ///
+"""ant-shared: datasets stored once under ``_shared/`` and used by several sites on one bucket.
+
+Design and rules: doc/DESIGN_shared_bucket.md. Every delete goes through lib/s3_gate.py; only ``gc`` (through
+lib/shared_gc.py) deletes below ``_shared/``.
+
+Usage::
+
+    ant-shared status                       # registry, reference lists, this store's shared datasets, gc marks
+    ant-shared publish <db_id> [--dry-run]
+    ant-shared drop-own-copy <db_id> [--apply]
+    ant-shared adopt <db_id> --from <store path | site id> [--download] [--dry-run]
+    ant-shared adopt _shared/<rel_dir>/<name>@<sha12>-<digest8> [--download]
+    ant-shared gc [--apply] [--grace-days N] [--refs-max-age-days N]
+    ant-shared forget-site <site_id> [--apply]
+
+``publish`` copies a dataset of this store (its local h5ad, duckdb and parquet sidecars) into a new immutable
+shared folder, verifies it and points the ``.md`` at it (``shared_folder``); this site's own copies stay.
+``drop-own-copy`` removes them through the gate (dry run unless ``--apply``) once every read-only mirror of this
+site has pulled the ``.md`` that names the folder; it refuses while a pending deposit reuses one of those files
+(a metadata update copies the published h5ad in). ``adopt`` makes a published dataset
+part of this store: hard links from another store on this host (``--from <path>``), else downloads
+(``--download``), else ``ant sync pull`` fetches the files later. Neither commits the store: commit the
+``.md`` (and a new ``index.md``) yourself, then ``POST /admin/rescan``.
+
+``gc`` marks shared folders no registered site names and deletes them after the grace period; it is a dry run
+unless ``--apply``. It does nothing while any registered site's reference list is missing or older than
+``refs_max_age_days``. ``forget-site`` removes a retired site's registry record so it stops blocking the gc.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(_SCRIPT_DIR.parent.parent / 'lib'))
+
+import config as config_module  # noqa: E402
+import s3_gate  # noqa: E402
+import shared_data  # noqa: E402
+import shared_gc  # noqa: E402
+
+
+def _s3_client(s3_cfg: dict):
+    import boto3  # noqa: PLC0415
+
+    endpoint = s3_cfg.get('endpoint')
+    return boto3.client(
+        's3',
+        endpoint_url=(f'https://{endpoint}' if endpoint and '://' not in endpoint else endpoint) or None,
+        region_name=s3_cfg.get('region') or 'us-east-1',
+        aws_access_key_id=s3_cfg.get('access_key_id'),
+        aws_secret_access_key=s3_cfg.get('secret_access_key'),
+    )
+
+
+def _bucket(cfg: dict) -> str:
+    bucket = str((cfg.get('s3') or {}).get('bucket') or '')
+    if not bucket:
+        raise SystemExit('ant-shared: the config has no s3.bucket')
+    return bucket
+
+
+def _age_days(text: str, now: datetime) -> str:
+    try:
+        moment = datetime.fromisoformat(str(text).replace('Z', '+00:00'))
+    except (TypeError, ValueError):
+        return '?'
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return f'{(now - moment).total_seconds() / 86400:.1f} d'
+
+
+def cmd_status(args, cfg, s3, bucket, store: Path) -> int:
+    now = datetime.now(timezone.utc)
+    identity = s3_gate.site_identity(cfg, bucket)
+    settings = config_module.get_shared_bucket_settings(cfg)
+    print(f'This site: {identity.site_id}, prefix {identity.catalog_prefix or "(bucket root)"!r}, '
+          f'shared_bucket.enabled {settings["enabled"]}')
+    view = s3_gate.read_registry(s3, bucket)
+    if view.error:
+        print(f'Registry: UNREADABLE ({view.error})')
+    else:
+        print(f'Registry {s3_gate.SITES_DIR}: {len(view.sites)} site(s)')
+        for site_id, record in sorted(view.sites.items()):
+            try:
+                refs = shared_data.read_refs(s3, bucket, record.catalog_prefix)
+                refs_text = f'refs {len(refs["folders"])} folder(s), written {_age_days(refs.get("updated_at"), now)} ago'
+            except shared_data.SharedError:
+                refs_text = 'refs MISSING (blocks the gc)'
+            print(f'  {site_id:<20} prefix {record.prefix or "(root)"!r:<16} seen {_age_days(record.last_seen, now)} '
+                  f'ago, tool {record.tool_version or "?"}; {refs_text}')
+        for problem in view.problems:
+            print(f'  unreadable record: {problem}')
+    folders, stray = shared_gc.list_folders(s3, bucket)
+    try:
+        pending = shared_gc.read_pending(s3, bucket)
+    except shared_gc.GcError as exc:
+        pending = {}
+        print(f'gc state: {exc}')
+    print(f'Shared folders: {len(folders)}, marked unused by the gc: {len(pending)}, stray keys: {len(stray)}')
+    local = shared_data.build_refs(store)
+    states = {}
+    for folder, paths in local.items():
+        for rel in paths:
+            pointer = shared_data.read_pointer(store / rel, store)
+            states.setdefault(pointer.state, []).append((rel, folder, pointer.reason))
+    print(f'This store: {sum(len(paths) for paths in local.values())} dataset(s) name a shared folder')
+    for state in ('live', 'stale', 'invalid'):
+        for rel, folder, reason in sorted(states.get(state, [])):
+            missing = '' if folder in folders else ' (FOLDER NOT IN THE BUCKET)'
+            print(f'  {state:<8} {rel} -> {folder}{missing}' + (f' [{reason}]' if reason and state != 'live' else ''))
+    return 0
+
+
+def cmd_publish(args, cfg, s3, bucket, store: Path) -> int:
+    config_module.require_primary(cfg, tool='ant-shared publish')
+    md_path, pointer = shared_data.find_folder_for(store, args.db_id)
+    if pointer.live:
+        print(f'{args.db_id} already points at {pointer.folder.key}')
+        return 0
+    result = shared_data.publish(md_path, store, s3, bucket, cfg, dry_run=args.dry_run)
+    if not args.dry_run:
+        print(f'{md_path.relative_to(store)} now names {result.folder}. Commit the .md and .h5ad.mus in the store, '
+              f'then rescan the api (POST /admin/rescan). The own copies stay until `ant shared drop-own-copy '
+              f'{args.db_id} --apply`, after every read-only mirror has pulled that commit.')
+    return 0
+
+
+def cmd_drop_own_copy(args, cfg, s3, bucket, store: Path) -> int:
+    config_module.require_primary(cfg, tool='ant-shared drop-own-copy')
+    md_path, _pointer = shared_data.find_folder_for(store, args.db_id)
+    if args.apply:
+        print('Every read-only mirror of this site must have pulled the .md that names the shared folder: a mirror '
+              'with an older checkout reads the own copies deleted now.')
+    shared_data.drop_own_copy(md_path, store, s3, bucket, cfg, apply=args.apply)
+    return 0
+
+
+def _folder_from_site(s3, bucket: str, site_id: str, db_id: str) -> str:
+    view = s3_gate.read_registry(s3, bucket)
+    if view.error:
+        raise SystemExit(f'ant-shared: {view.error}')
+    record = view.sites.get(site_id)
+    if record is None:
+        raise SystemExit(f'ant-shared: site {site_id!r} is not registered '
+                         f'(registered: {", ".join(sorted(view.sites)) or "none"})')
+    refs = shared_data.read_refs(s3, bucket, record.catalog_prefix)
+    wanted = db_id.strip('/').removesuffix('.md')
+    found = sorted({folder for folder, paths in refs['folders'].items()
+                    for rel in paths if rel.removesuffix('.md') == wanted})
+    if len(found) != 1:
+        raise SystemExit(f'ant-shared: site {site_id} names {len(found)} shared folder(s) for {wanted!r}; give the '
+                         f'dataset as <folder>/<basename> (its path in the store, e.g. Sun2026/ds) or the folder '
+                         f'key itself')
+    return found[0]
+
+
+def cmd_adopt(args, cfg, s3, bucket, store: Path) -> int:
+    config_module.require_primary(cfg, tool='ant-shared adopt')
+    source_store = None
+    if args.db_id.startswith(s3_gate.SHARED_ROOT):
+        folder = args.db_id.rstrip('/')
+        if args.source:
+            source = Path(args.source)
+            source_store = source if source.is_dir() else None
+    elif not args.source:
+        raise SystemExit('ant-shared: adopt <db_id> needs --from <store path or site id> (or give the folder key)')
+    elif Path(args.source).is_dir():
+        source_store = Path(args.source).resolve()
+        md_path, pointer = shared_data.find_folder_for(source_store, args.db_id)
+        if not pointer.live:
+            raise SystemExit(f'ant-shared: {md_path} has no live shared_folder ({pointer.state}); publish it there first')
+        folder = pointer.folder.key
+    else:
+        folder = _folder_from_site(s3, bucket, args.source, args.db_id)
+    result = shared_data.adopt(folder, store, s3, bucket, cfg, source_store=source_store, download=args.download,
+                               dry_run=args.dry_run)
+    if not args.dry_run:
+        extra = ' and the new index.md' if result.index_written else ''
+        print(f'Commit {result.md_path.relative_to(store)}, its .h5ad.mus{extra} in the store, then rescan the api '
+              f'(POST /admin/rescan).')
+    return 0
+
+
+def cmd_gc(args, cfg, s3, bucket, store: Path) -> int:
+    report = shared_gc.run(s3, bucket, cfg, apply=args.apply, grace_days=args.grace_days,
+                           refs_max_age_days=args.refs_max_age_days)
+    if report.blockers:
+        return 3
+    return 1 if report.errors else 0
+
+
+def cmd_forget_site(args, cfg, s3, bucket, store: Path) -> int:
+    shared_gc.forget_site(s3, bucket, args.site_id, cfg, apply=args.apply)
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog='ant-shared', description=__doc__.split('\n\n')[0],
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--data-folder', default=None, help='the store (default: the configured one)')
+    sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser('status', help='registry, reference lists, shared folders and this store\'s pointers')
+    publish = sub.add_parser('publish', help='copy a dataset into a new shared folder and point the .md at it')
+    publish.add_argument('db_id')
+    publish.add_argument('--dry-run', action='store_true')
+    drop = sub.add_parser('drop-own-copy', help='delete this site\'s own copies of a published dataset')
+    drop.add_argument('db_id')
+    drop.add_argument('--apply', action='store_true', help='delete (default: report only)')
+    adopt = sub.add_parser('adopt', help='make a published shared dataset part of this store')
+    adopt.add_argument('db_id', help='the dataset (as the source store names it) or a _shared/ folder key')
+    adopt.add_argument('--from', dest='source', help='another store on this host (hard links) or a site id')
+    adopt.add_argument('--download', action='store_true', help='download files no source store has')
+    adopt.add_argument('--dry-run', action='store_true')
+    gc = sub.add_parser('gc', help='mark unused shared folders and delete them after the grace period')
+    gc.add_argument('--apply', action='store_true', help='write the marks and delete (default: report only)')
+    gc.add_argument('--grace-days', type=float, default=None)
+    gc.add_argument('--refs-max-age-days', type=float, default=None)
+    forget = sub.add_parser('forget-site', help='remove a retired site\'s registry record')
+    forget.add_argument('site_id')
+    forget.add_argument('--apply', action='store_true')
+    args = parser.parse_args(argv)
+
+    cfg = config_module.get_config()
+    store = Path(args.data_folder).resolve() if args.data_folder else config_module.get_data_folder(cfg).resolve()
+    bucket = _bucket(cfg)
+    s3 = _s3_client(cfg.get('s3') or {})
+    handler = {'status': cmd_status, 'publish': cmd_publish, 'drop-own-copy': cmd_drop_own_copy, 'adopt': cmd_adopt,
+               'gc': cmd_gc, 'forget-site': cmd_forget_site}[args.command]
+    try:
+        return handler(args, cfg, s3, bucket, store)
+    except (shared_data.SharedError, shared_gc.GcError, s3_gate.GateRefused) as exc:
+        print(f'ant-shared {args.command}: {exc}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

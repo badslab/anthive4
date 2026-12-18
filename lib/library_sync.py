@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+import s3_gate
 from library_service import INDEX_FILENAME, INDEX_S3_PREFIX, LIBRARY_S3_PREFIX
 
 MTIME_METADATA_KEY = 'original-mtime'
@@ -595,7 +596,7 @@ def sync_library_pdfs(client, bucket: str, s3_prefix: str, library_dir: Path, *,
                 etag = str(client.head_object(Bucket=bucket, Key=prefix + rel).get('ETag', '')).strip('"')
                 manifest[rel] = _entry(local[rel].path, local[rel].sha, etag)
                 if propagate_deletes:
-                    client.delete_object(Bucket=bucket, Key=old_key)
+                    s3_gate.delete_object(client, bucket, old_key, extra_roots=(prefix,))
                     manifest.pop(action.old, None)
                 else:
                     manifest[action.old] = {**manifest.get(action.old, {}), 'moved_to': rel}
@@ -607,7 +608,7 @@ def sync_library_pdfs(client, bucket: str, s3_prefix: str, library_dir: Path, *,
                 manifest.pop(action.old, None)
                 report.changed_local.append(dst)
             elif action.kind == 'delete_remote':
-                client.delete_object(Bucket=bucket, Key=prefix + rel)
+                s3_gate.delete_object(client, bucket, prefix + rel, extra_roots=(prefix,))
                 manifest.pop(rel, None)
             elif action.kind == 'delete_local':
                 (papers_dir / rel).unlink(missing_ok=True)

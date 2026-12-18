@@ -216,7 +216,11 @@ class BucketCheckS3(DepositFakeS3):
         super().__init__(clock)
         self.wrong = []
 
-    def _check(self, bucket, key):
+    def _check(self, bucket, key, write=False):
+        if not write and str(key).startswith('_shared/_sites/'):
+            # the delete gate reads the registry of the bucket it deletes in, both buckets have one, and this
+            # fake keeps one key space for both: a registry read is right in either bucket
+            return
         expected = 'ingest' if str(key).startswith((PREFIX, '__deposits/')) else 'data'
         if bucket != expected:
             self.wrong.append((bucket, key))
@@ -230,7 +234,7 @@ class BucketCheckS3(DepositFakeS3):
         return super().get_object(Bucket=Bucket, Key=Key, IfMatch=IfMatch)
 
     def put_object(self, Bucket, Key, Body, **kwargs):  # noqa: N803
-        self._check(Bucket, Key)
+        self._check(Bucket, Key, write=True)
         result = super().put_object(Bucket=Bucket, Key=Key, Body=Body, **kwargs)
         self.objects[Key]['mtime'] = self.clock()          # S3's LastModified: the server's clock at the write
         return result
