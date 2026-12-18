@@ -2910,6 +2910,69 @@ def test_plot_autocomplete_hostile_gene_renders_as_text_in_a_real_browser(client
             chromium.close()
 
 
+def test_dataset_categorical_hostile_values_render_as_text_in_a_real_browser(client, monkeypatch):
+    """GitLab #92: the dataset page's Categorical tab builds its top-value cells from /obs_summary
+    with innerHTML (three values with a tooltip, or the "most common values" table of a column with
+    many values). Hostile values must show up as text; no injected element appears, no handler runs."""
+    import json
+
+    sync_api = pytest.importorskip("playwright.sync_api")
+
+    def with_obs(api_url, path, **kwargs):
+        result = _fake_api_get(api_url, path, **kwargs)
+        if path == "/databases/GroupA/ds1/info":
+            result = dict(result, obs={"categorical": ["cell_type", "cluster_label"], "numerical": ["n_genes"]})
+        return result
+    monkeypatch.setattr(browser, "_api_get", with_obs)
+
+    page_path = "/browse/GroupA/ds1"
+    html = client.get(page_path).text
+    assert 'data-colname="cluster_label"' in html
+    summary = {"columns": {
+        "cell_type": {"type": "cat", "n_unique": 3, "top": [
+            {"value": _HOSTILE_TERM, "count": 10, "pct": 50.0},
+            {"value": _HOSTILE_GENE, "count": 6, "pct": 30.0},
+            {"value": "microglia", "count": 4, "pct": 20.0}]},
+        "cluster_label": {"type": "cat", "n_unique": browser.CATEGORICAL_PLOT_MAX_DISTINCT + 400, "top": [
+            {"value": _HOSTILE_CONTRAST, "count": 40, "pct": 4.0},
+            {"value": _HOSTILE_GENE, "count": 30, "pct": 3.0}]},
+        "n_genes": {"type": "num", "min": 1, "q05": 2, "median": 3, "q95": 4, "max": 5},
+    }}
+
+    def handle(route):
+        url = route.request.url
+        if url == "http://anthive.test" + page_path:
+            route.fulfill(status=200, content_type="text/html", body=html)
+        elif "/obs_summary?" in url:
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(summary))
+        else:
+            route.fulfill(status=404, body="")
+
+    with sync_api.sync_playwright() as pw:
+        try:
+            chromium = pw.chromium.launch()
+        except Exception as exc:  # browser binary not installed
+            pytest.skip(f"chromium not available: {exc}")
+        try:
+            page = chromium.new_page()
+            page.route("**/*", handle)
+            page.goto("http://anthive.test" + page_path)
+            page.wait_for_selector('#tab-cat tr[data-name="cell_type"] .s-top .ct', state="attached", timeout=10000)
+            page.wait_for_selector('#tab-cat tr[data-name="cluster_label"] .cat-many-tbl', state="attached",
+                                   timeout=10000)
+            page.wait_for_timeout(300)   # let any injected onerror fire
+            assert page.evaluate("window.__xss") is None
+            assert page.locator("#tab-cat img, #tab-cat script").count() == 0
+            tops = page.locator('#tab-cat tr[data-name="cell_type"] .s-top .ct')
+            assert tops.count() == 3
+            assert tops.nth(0).evaluate("el => el.firstChild.textContent.trimEnd()") == _HOSTILE_TERM
+            assert tops.nth(1).evaluate("el => el.firstChild.textContent.trimEnd()") == _HOSTILE_GENE
+            many = page.locator('#tab-cat tr[data-name="cluster_label"] td.cmv')
+            assert [many.nth(i).text_content() for i in range(many.count())] == [_HOSTILE_CONTRAST, _HOSTILE_GENE]
+        finally:
+            chromium.close()
+
+
 # ── responsive / mobile markup ─────────────────────────────────────────────────
 
 def test_table_wrap_present_on_table_pages(client):
@@ -6445,11 +6508,11 @@ def test_mff_widget_populates_unchecked(client):
     html = resp.text
     # The populate() function must NOT ship every checkbox with `checked>`.
     # Look for the specific template literal that used to render the box.
-    assert "'<input type=\"checkbox\" value=\"' + opt.value.replace(/\"/g, '&quot;') + '\" checked>" not in html, (
+    assert "'<input type=\"checkbox\" value=\"' + window.antEsc(opt.value) + '\" checked>" not in html, (
         "mff-widget populate still renders boxes as checked — should be unchecked so first click narrows"
     )
-    # Sanity: the unchecked form must be present.
-    assert "'<input type=\"checkbox\" value=\"' + opt.value.replace(/\"/g, '&quot;') + '\"> '" in html
+    # Sanity: the unchecked form must be present (value escaped by window.antEsc, GitLab #95).
+    assert "'<input type=\"checkbox\" value=\"' + window.antEsc(opt.value) + '\"> '" in html
 
 
 def test_module_view_tissue_tree_has_descendants_cascade(client):
@@ -8721,7 +8784,8 @@ def _run_cat_many_cell(client, monkeypatch, cases, info_extra=None):
     html = client.get("/browse/GroupA/ds1").text
     block = html.split("// ── antCatManyCell begin")[1].split("// ── antCatManyCell end")[0]
     policy = html.split("var CAT_POLICY = ")[1].split(";\n")[0]
-    script = (block.split("\n", 1)[1] + "\nvar policy = " + policy + ";\nvar cases = " + _json.dumps(cases) + ";\n"
+    ant_esc = html.split('<script id="ant-esc">')[1].split("</script>")[0]   # window.antEsc (GitLab #95)
+    script = ("var window = {};\n" + ant_esc + "\n" + block.split("\n", 1)[1] + "\nvar policy = " + policy + ";\nvar cases = " + _json.dumps(cases) + ";\n"
               "console.log(JSON.stringify(cases.map(function (c) { return antCatManyCell(c[0], policy, c[1]); })));\n")
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr[:500]

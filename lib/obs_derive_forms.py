@@ -48,6 +48,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+try:
+    from sql_quote import sql_str
+except ImportError:  # imported as lib.obs_derive_forms
+    from lib.sql_quote import sql_str  # type: ignore[no-redef]
+
 FORM_MAP = 'map'
 FORM_TEMPLATE = 'template'
 FORM_JOIN = 'join'
@@ -359,10 +364,6 @@ def translate_value(spec: Mapping[str, Any], value: Any, group_id: Optional[str]
 
 # ── SQL ──────────────────────────────────────────────────────────────────────
 
-def _sql_str(value: Any) -> str:
-    return "'" + str(value).replace("'", "''") + "'"
-
-
 def value_text_sql(column_sql: str, numeric: bool) -> str:
     """SQL mirror of ``normalize_value`` over one source column."""
     text = (f"NULLIF(regexp_replace(trim(CAST({column_sql} AS VARCHAR)), "
@@ -378,11 +379,11 @@ def template_sql(template: str, text_sql: str, group_id: Optional[str]) -> str:
     parts: List[str] = []
     for literal, name, _spec, _conversion in string.Formatter().parse(template):
         if literal:
-            parts.append(_sql_str(literal))
+            parts.append(sql_str(literal))
         if name == 'value':
             parts.append(text_sql)
         elif name == 'group_id':
-            parts.append(_sql_str('' if group_id is None else group_id))
+            parts.append(sql_str('' if group_id is None else group_id))
     body = ' || '.join(parts) if parts else "''"
     return f"CASE WHEN {text_sql} IS NULL THEN NULL ELSE ({body}) END"
 
@@ -391,7 +392,7 @@ def join_sql(table: Mapping[str, str], text_sql: str) -> str:
     """Scalar subquery: the uid of ``text_sql`` in the embedded alias table."""
     if not table:
         return 'CAST(NULL AS VARCHAR)'
-    rows = ', '.join(f'({_sql_str(alias)}, {_sql_str(uid)})' for alias, uid in sorted(table.items()))
+    rows = ', '.join(f'({sql_str(alias)}, {sql_str(uid)})' for alias, uid in sorted(table.items()))
     return (f"(SELECT xw.canonical_uid FROM (VALUES {rows}) AS xw(alias, canonical_uid) "
             f"WHERE xw.alias = {text_sql})")
 

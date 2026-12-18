@@ -890,7 +890,7 @@
     var rows = [], sortKey = 'rank', sortDir = -1, shown = PAGE, started = false;
     var statusEl = document.getElementById('modrank-status'), countEl = document.getElementById('modrank-count');
     var moreButton = document.getElementById('modrank-more'), searchInput = document.getElementById('modrank-search');
-    function esc(text) { return String(text == null ? '' : text).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    function esc(text) { return window.antEsc(text); }
     function compact(count) { return count >= 1e6 ? (Math.round(count / 1e5) / 10) + 'M' : count >= 1e4 ? Math.round(count / 1e3) + 'k' : count >= 1e3 ? (Math.round(count / 100) / 10) + 'k' : String(count); }
     function value(row, key) { var v = row[key]; return v == null ? -Infinity : (typeof v === 'string' ? v.toLowerCase() : v); }
     function visible() {
@@ -1789,8 +1789,7 @@ document.addEventListener('DOMContentLoaded', function() {
             if (h2 && h2.parentNode) h2.parentNode.insertBefore(box, h2.nextSibling);
             else host.insertBefore(box, host.firstChild);
         }
-        var safeMsg = String(message || 'network error')
-            .replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; });
+        var safeMsg = window.antEsc(message || 'network error');
         box.innerHTML = '⚠ Failed to load, ' + safeMsg
             + '. <a href="#" data-action="retry" style="color:#991b1b;text-decoration:underline">Retry?</a>';
         var retry = box.querySelector('[data-action="retry"]');
@@ -2039,7 +2038,7 @@ document.addEventListener('DOMContentLoaded', function() {
     (function() {
         // ── obs-column filter + stats hydration ──────────────────────────
         var DB_ID = {{ db_id|tojson }};
-        var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+        var esc = window.antEsc;
         var fnum = function (n) {
             if (n == null || n === '' || isNaN(n)) return '–';
             if (Number.isInteger(n)) return String(n);
@@ -2136,7 +2135,7 @@ document.addEventListener('DOMContentLoaded', function() {
         // columns named or valued like them show their count only. ctx: {name, donorValues: [strings]}.
         function antCatManyCell(stats, policy, ctx) {
             if (!stats || stats.n_unique == null || stats.n_unique <= policy.plot_max_distinct) return null;
-            var escHtml = function (v) { return String(v == null ? '' : v).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+            var escHtml = window.antEsc;
             var fmt = function (n) { return Number(n).toLocaleString('en-US'); };
             var name = String(ctx.name || '').toLowerCase();
             var count = (stats.n_unique > policy.exact_unique_limit ? 'about ' : '') + fmt(stats.n_unique);
@@ -3002,7 +3001,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
                 return (n >= 100 || i === 0 ? n.toFixed(0) : n.toFixed(1)) + ' ' + u[i];
             }
-            function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+            function esc(s) { return window.antEsc(s); }
             var H5AD_LABEL = { name: 'raw AnnData', ext: '.h5ad',
                 desc: 'source expression matrix + obs/var + layers (log-normalised X)' };
             fetch(apiBase + '/files', { credentials: 'same-origin' })

@@ -117,9 +117,7 @@
         if (!genes.length) { favPreview.textContent = ''; return; }
         favPreview.innerHTML = genes.length + ' gene' + (genes.length === 1 ? '' : 's') + ': '
             + genes.map(function (g) {
-                return '<span class="g">' + g.replace(/[&<>"]/g, function (c) {
-                    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-                }) + '</span>';
+                return '<span class="g">' + window.antEsc(g) + '</span>';
             }).join('');
     }
 

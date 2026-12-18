@@ -118,8 +118,8 @@
       var html = opts.map(function (opt) {
         var indent = opt.indent ? 'padding-left:' + (opt.indent * 14) + 'px;' : '';
         return '<li><label style="' + indent + '">'
-          + '<input type="checkbox" value="' + opt.value.replace(/"/g, '&quot;') + '"> '
-          + opt.label.replace(/[&<>]/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c]; })
+          + '<input type="checkbox" value="' + window.antEsc(opt.value) + '"> '
+          + window.antEsc(opt.label)
           + '</label></li>';
       }).join('');
       list.innerHTML = html;
@@ -340,7 +340,7 @@
 window.antPlotIcons = (function () {
   var SVG = { bar: {{ chart_icon('bar')|trim|tojson }}, line: {{ chart_icon('line')|trim|tojson }}, umap: {{ chart_icon('umap')|trim|tojson }},
               violin: {{ chart_icon('violin')|trim|tojson }}, donor: {{ chart_icon('donor')|trim|tojson }} };
-  function attr(text) { return String(text).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+  function attr(text) { return window.antEsc(text); }
   function link(href, title, svg) { return '<a class="obs-plot-icon" href="' + attr(href) + '" title="' + attr(title) + '">' + svg + '</a>'; }
   function kind(embedding) { return /umap/i.test(embedding) ? 'UMAP' : /t-?sne/i.test(embedding) ? 't-SNE' : /pca/i.test(embedding) ? 'PCA' : embedding; }
   function row(baseUrl, name, embedding) {
@@ -357,4 +357,23 @@ window.antPlotIcons = (function () {
 {# Embedded bar placeholder (sitewide bar style, see antBar in base.html): the fill is set by antBar.set. #}
 {% macro bar_scale(stat, title, kind='') -%}
 <span class="vw-bar {{ kind }}" role="img" data-stat="{{ stat }}" title="{{ title }}" aria-label="{{ title }}"><span class="vw-bar-fill" style="width:0"></span></span>
+{%- endmacro %}
+
+{# The editors' markdown preview (GitLab #95): one script for edit_collection.html and edit_dataset.html.
+   window.antMarkdownPreview(text, dbId) asks ant-browse's POST /admin/markdown-preview, which renders with the
+   same code as the published page (safe_markdown plus plot thumbnails), and resolves to the HTML. #}
+{% macro markdown_preview_js() -%}
+<script>
+window.antMarkdownPreview = function (text, dbId) {
+  return fetch('/admin/markdown-preview', {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ markdown: String(text == null ? '' : text), db_id: dbId || null })
+  }).then(function (response) {
+    return response.json().catch(function () { return {}; }).then(function (data) {
+      if (!response.ok) throw new Error(data.message || ('preview failed (' + response.status + ')'));
+      return data.html || '';
+    });
+  });
+};
+</script>
 {%- endmacro %}

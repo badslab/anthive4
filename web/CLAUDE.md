@@ -213,7 +213,11 @@ when present) and `Atlas (old)` (#atlas) last. Geneset: `1. Module score` (#modu
 panel opens that panel; the atlas `&gv=` tail is kept. Partials: `_views.html` (CSS `.vw-*`, shared JS: call logic, grid >= 900 px and list
 below, forest with q column, donor plot and links, tabs), `_view_gene.html`, `_view_geneset.html`, `_view_facet.html`. All rendering is
 client-side from the API; `browser.py` passes `view_dbs` (`_view_db_map`: scope, group, human, secondary, `modality`, `celltype_col`) and serves
-`GET /genes/{gene}/author-de`. Layout rules: every table that opens rows or sits in a tab is `table.vw-table.fixed` with a `<colgroup>`
+`GET /genes/{gene}/author-de` (GitLab #74: the API has no cross-dataset author DE route, so it fans out one `/de/by-gene` call
+per dataset with DE over 6 site-wide slots; complete answers cached 10 minutes per visibility and gene; at most
+`_AUTHOR_DE_MAX_PENDING` uncached requests at once, the next gets 503 `{status: busy, retry_after}` which the tab retries;
+concurrent misses for one gene share one fan-out; after `_AUTHOR_DE_DEADLINE` seconds the answer is `partial: true` and not
+cached). Layout rules: every table that opens rows or sits in a tab is `table.vw-table.fixed` with a `<colgroup>`
 (panel 1 is one table, opening a cell type adds rows to it; the facet matrix has fixed column widths and the cohort panel is a full-width row in
 the same table), so nothing shifts on expand (verified at 1440, 1024 and 390 by comparing header widths). Matrix cell shows only k/m, three
 colours, arrow for direction; caveats are one notes line under each matrix with a (?) into the help panel; no doc_block in the view tabs.
@@ -459,9 +463,10 @@ and `index.md` files, so no body is trusted. Plot thumbnails survive as `<img sr
 
 ## Admin editors (Authelia `admins` group, `_is_admin(request)`)
 
-`_is_admin` uses ant-serve's `_require_admin` rule (GitLab #71): never in `auth.mode: none`, `admins` in
-`Remote-Groups` with case ignored, and in basic mode (no groups sent) a `Remote-User` listed in `auth.admins`.
-The auth block is read once (`_auth_settings`; tests set `_auth_settings_cfg`).
+`_is_admin` uses ant-serve's `_require_admin` rule (GitLab #71), `lib/auth_rules.headers_are_admin`: never in
+`auth.mode: none`, `admins` in `Remote-Groups` with case ignored, and in basic mode (no groups sent) a `Remote-User`
+listed in `auth.admins`. `_may_upload_papers` is `auth_rules.headers_may_upload`. The auth block is read once
+(`_auth_settings`; tests set `_auth_settings_cfg`).
 
 **Identity needs the proxy on a shared host (GitLab #97).** With `local_tools_trusted: false` (env
 `ANTHIVE_LOCAL_TOOLS_TRUSTED`) `browser.IdentityGuardMiddleware`, added outermost in `create_app`
@@ -481,6 +486,11 @@ user can claim any identity, which is only acceptable on a single-user host.
   annotation editor** (REST 2.25 `/source.mus`): controlled fields as
   `<select>`/datalist from `GET /mus/vocab`, minimal-diff PUT, 400 vocab-gate
   surfaced inline. AI-curation chips (`/curation`) fill both `.md` and `.mus`.
+- **Preview** (both editors, GitLab #95): the `markdown_preview_js()` macro (`_macros.html`) gives
+  `window.antMarkdownPreview(text, dbId)`, which POSTs to `/admin/markdown-preview` (admins only, 403 else,
+  400 for a non-string, 413 above `MARKDOWN_PREVIEW_MAX_CHARS`, `no-store`). The route renders with
+  `_store_markdown` plus `_expand_plot_thumbnails`, the published page's code, so the preview equals the page.
+  Never add a client-side markdown renderer again. Tests: `tests/test_shared_helpers.py`.
 - Non-admin → 403 (`index.html` with an error); the server-side write gate in
   ant-serve is authoritative. Never add HTTP Basic Auth (see Auth note).
 
@@ -553,6 +563,11 @@ user can claim any identity, which is only acceptable on a single-user host.
   with a `title=` (the `.info` class is defined sitewide in `base.html`; `title`
   text must contain no `"`). Used in every view; plot.html also has a local
   `info(text)` Jinja macro. Prefer this over inline `<small>` help blocks.
+- **One HTML escape for page scripts** (GitLab #95): `window.antEsc(value)` (`<script id="ant-esc">` in
+  base.html's head, before every other script) escapes `& < > " '` and turns null into ''. Templates call it
+  (`function esc(s) { return window.antEsc(s); }` keeps a local name); never write another escape table.
+  Node tests that run an extracted script prepend it (`_ant_esc_script` in `tests/test_web_views.py`);
+  `tests/test_shared_helpers.py` fails on a second escape table.
 - **Utility classes** (base.html, DRY — don't inline colors): `.muted`
   (`--text-muted`), `.muted-2` (#94a3b8), `.mono` (monospace).
 - **Remember selection state across reloads — `window.antRemember`** (base.html,
@@ -758,10 +773,12 @@ uv run --with pytest --with fastapi --with httpx --with jinja2 \
        env PYTHONPATH=lib python -m pytest tests/test_web_browser.py -q
 ```
 
-`playwright` is for the one headless-browser test
-(`test_de_browser_hostile_names_render_as_text_in_a_real_browser`, GitLab #6
-DOM XSS guard). It skips itself when playwright or its chromium build is
-missing. Pin the playwright version to one whose chromium build is already in
+`playwright` is for the headless-browser tests with hostile names (DOM XSS
+guards): `test_de_browser_hostile_names_render_as_text_in_a_real_browser`
+(GitLab #6), `test_plot_autocomplete_hostile_gene_renders_as_text_in_a_real_browser`
+(#69) and `test_dataset_categorical_hostile_values_render_as_text_in_a_real_browser`
+(#92, the Categorical tab's top values). They skip themselves when playwright
+or its chromium build is missing. Pin the playwright version to one whose chromium build is already in
 `~/.cache/ms-playwright` (1.62.0 matches the cached build on the dev box; a
 newer playwright wants a newer build and the test then skips), or run
 `uv run --with playwright==<v> python -m playwright install chromium` once.
@@ -869,123 +886,29 @@ starCAT modules/scores (`.description` on `/catalogs`). Wire each up when shippe
   resend stale creds and trip Authelia's rate-limiter/ban. See
   `doc/HANDOFF_authelia.md`.
 
-## Effect bar, ranked shifts, genes tab (2026-10)
+## Feature notes (details in `doc/DEV_HISTORY.md`)
 
-- **One effect bar for the site** (`_effect_bar.html`, loaded by `base.html`, `window.antEffectBar`): fixed scale per unit (log2FC two-group +/-1 with a faint 10 percent tick, per Braak stage and per decade +/-0.3, per e4 allele +/-0.5; SD units the same), arrowhead when capped, warm up / cool down / grey not counted, filled = cohort q < 0.05, whisker = 95% CI (forest) or min to max (summary tables). Used by `V.forestHtml`, the fxf forest and anchors in `_facet_effects.html`, and the replicated genes / gene sets tables in `_view_facet.html`. No page draws its own effect marks; point size by donors is gone. `antEffectBar.pointStats` gives the donors cell ("n_test vs n_ref" for two-group facets), the small marker (smaller group < 10, trend n < 30, served `small` as fallback) and `informative`.
-- **Geneset "What shifts it"**: matrix cells show the module result only; "Ranked shifts" (per scope, sorted by `p_pc`, top 5, rest folded) sits above the matrix and opens the cell on click; member genes are one line per facet under each matrix (`block.after`). API additions: `family_rank`/`family_size` on module variants, `min_effect`/`max_effect` on module top rows, `min_logFC`/`max_logFC` on gene top rows, `exclude_sex_chromosome` for the sex facet member counts.
-- **Geneset tabs**: `Genes` (#genes) lists members with their own facet calls, provenance sits in the header (`_geneset_provenance`), the Donor variability tab is `hidden` on gene and gene set pages until panel 3 exists.
+The dated notes of each UI round (Oct to Dec 2026) live in `doc/DEV_HISTORY.md`, section "Web UI", one
+heading per round, with the ids, functions and tests each feature uses. Read the matching section before
+changing one of these features. Later rounds supersede earlier ones where they disagree (for example the
+dataset tab bar of "Front door and dataset reading view" replaces "Tab bar order" above). What must hold:
 
-## Genes landing and expression grouping (2026-10)
+- Approved views: `VIEW_REGISTRY` / `APPROVED_VIEWS` in browser.py are the one list; everything else is greyed
+  (`vw-preview`, `review_banner`), never hidden. Approving a view = adding its key.
+- Gene and gene set pages: tabs through `window.antViews.initTabs`; Expression first and default; every table that
+  opens rows is `table.vw-table.fixed` with a `<colgroup>`; matrix columns are `V.GROUPS` (microglia first).
+- One effect bar for the site (`_effect_bar.html`, `window.antEffectBar`); no page draws its own effect marks.
+- Dataset page tabs in reading order, the Facets & DE group (`#tab-group-facet`), technical tabs behind
+  `#tech-toggle`; old hashes keep working (`handleHash` aliases).
+- Stored (author or custom) DE is labelled as such and never as replication; cell-level studies are descriptive.
+- `ui:` switches (`browser._ui()`, `_require_ui('<part>')`): a part that is off disappears and its pages 404;
+  every caveat list goes through `_shown_caveats`.
+- Artefacts and journal: every fetch forwards the identity (`_api_get_as_user`); depositor text only through
+  `safe_markdown`; rights only decide which buttons show, the API decides.
+- Front door: `/` lands on `web_home_collection` or the front door, `/home` is always the front door; the top-bar
+  search popover is left out on the front door.
 
-- `/genes` shows "Your favourites" (client-side from `antSettings.favouriteGenes()`, localStorage only, signed-in users only), "Examples" (`LANDING_EXAMPLE_GENES` in browser.py, single genes) and "Compare several genes" (own entry, expression-only heatmap; comma-list pages carry `#gv-multi-note`).
-- Gene panel 1 groups by cell type across all datasets (no scope split). Dataset category tags come from `VIEW_CATEGORIES` / `_view_category` in browser.py (a human dataset with one dataset-level cell type that maps to a group sits in that cell type's row whatever its category, spatial and unclassified excepted; only post-mortem, xenograft and biopsy rows are pooled into the row summary, in vitro and bulk rows are listed, tagged and marked "not pooled"; bulk shows n/a for % expressing and n counts samples; datasets without a mapped cell type, spatial and unclassified go under "Datasets without per-cell cell types"). Panel 2 keeps its scope separation. Cell-type names are never hyphenated.
-
-## Approved views, Expression tab, gene set search (2026-10-12)
-
-- **Approved views.** `VIEW_REGISTRY` / `APPROVED_VIEWS` at the top of `browser.py` are the one list of reviewed data views (keys such as `datasets`, `genes`, `genesets`, `gene-expression`, `geneset-expression`; everything else is greyed). Jinja globals `view_approved(key)` (raises KeyError on unknown keys), `view_class(key)` (`vw-preview`), `view_tip(key, text)`, and the macro `review_banner(key)` in `_macros.html` (slim muted banner, `.review-banner`). Greyed nav links get `vw-preview` plus a "preview" badge, tabs get `vw-preview` (CSS `::after` marker), pages and tab panels start with the banner. Approving a view = add its key to `APPROVED_VIEWS`. Utility pages are outside the mechanism. Nothing is hidden or removed.
-- **Expression tab** (`_view_expression.html`, first and default tab of `/genes/{gene}` and `/genesets/{s}/{e}/{n}`). One renderer `window.antExpression` for both; gene rows come from `/gene_stats_all` (`rank_mean`: share of the genes of the dataset with a lower mean log-normalised expression over all cells), gene set rows from `GET /genesets/{s}/{e}/{n}/rank?db_id=` (share of the other sets scored on the same cells with a lower mean scanpy score, ties half; peers are in scope by construction because modules only have scores on cells of their scope), 3 requests at a time, ranks fill in. Same dataset-to-block rule for both (single known cell type, not spatial/unclassified; in vitro and bulk listed but not pooled; the rest under "Datasets without per-cell cell types"). Cell types sort by the median percent once every rank is in. The earlier gene panel 1 is the `Detection` tab, the earlier gene set panel 1 is `Module score` (built lazily on first open, so the slow rank calls are not made twice). No backend change.
-- **Gene set search.** `/genesets` embeds every set (`_geneset_search_rows`, from `GET /genesets`) as JSON and filters client-side (all words, case, accents and `_ - /` ignored; arrows, Enter, Escape; `?q=`).
-
-## Facet DE tab (2026-10-12, round 3)
-
-- The tab formerly called "What shifts it" is **Facet DE** (`data-vtab="shifts"` kept as the internal name, `data-hash="facet-de"`, `data-alias="shifts"` so old links work; registry keys `gene-shifts` / `geneset-shifts`). The facet headline sentence sits at the top of this tab. Two equal unnumbered sections: "Facet DE by cell type" and "Facet DE in other datasets", each with its own (?) panel.
-- Matrix columns are always `V.GROUPS` (microglia first) in every scope block, on gene and gene set pages; untested cells are dashes, so columns line up (table-layout fixed). Facet rows keep the fixed `HUMAN_FACETS` / `XENO_FACETS` order.
-- An opened cell is `V.unitsTable(rows, EFFECT)`: one row per dataset (name, id, cohort, donors, LFC for genes or Effect (SD) for gene sets, adjusted p, a muted "not counted" line). No forest, boxplot or donor plot there (`V.linksHtml` is still defined in `_views.html` for other pages).
-- "Other datasets" (`V.otherDatasetsHtml`): replication entries whose `celltype_group` is not a column (mixed groups such as "glia (mixed)", `unmapped`, rare cell types), flattened to dataset x facet rows from the served forests, first 25 shown; plus one line for untested datasets built from `view_dbs[...].facet_exclude_reason` (spatial, proteomics, metacell sets, set aside by decision) and scope `in_vitro` / pure mouse. No extra API call.
-
-## Dataset Facet GS tab (2026-10-13)
-
-- (Superseded in layout by the Facet tab group below: Facet GS is now the GS pill of that group.) The dataset page's Genesets tab (`data-tab="modules"`, `#modules`) holds only the rank table (`#obs-tbl-modrank`, `/module-ranks`). The per-cell association explorer (`_module_view.html`, `mv_ctx.id` `mv-modules-tab`) moved to its own tab: **Facet GS** (after Genesets and Facets) (`data-tab="facet-gs"`, panel `#tab-facet-gs`, hash `#facet-gs`, filter state `#facet-gs&mv=...`), shown under the same `n_module_scores` condition. Heading "Gene set scores by annotation column" with the (i), no count.
-- Not approved: registry key `dataset-facet-gs` (tab `vw-preview`, panel starts with `review_banner`).
-- Lazy: `mv_ctx.lazy_tab = 'facet-gs'` makes `_module_view.html` wait for `anthive:tab-activated` with that name (or an already active panel) before fetching `/module-variability`; the spinner is `data-tab-loading="facet-gs"` and is dismissed with the same name. Pages without `lazy_tab` load at once.
-- Aliases in `handleHash`: `#modules&mv=...` and the legacy `#tab-modules-mv=...` open Facet GS and are rewritten to `#facet-gs&mv=...`; `#tab-facet-gs` opens Facet GS, `#tab-modules` opens Genesets; bare `#modules` stays on Genesets. `datasetUrl()` in the explorer (gene set pages) links `#facet-gs&mv=...`.
-
-## Facet tab group (2026-10-13)
-
-- Facets and Facet GS are one grouped tab, `<span class="tab-group" id="tab-group-facet">` in the bar (a span so the bar stays one flat `<div>`), holding three plain `.tab-btn` buttons the existing tab wiring treats as ordinary tabs: the label **Facet** (`data-tab="facets"`, `.tab-group-label`, panel `#tab-facets`, hash `#facets`), the pill **Gene** (`data-tab="facet-gene"`, `.tab-sub`, panel `#tab-facet-gene`, hash `#facet-gene`) and the pill **GS** (`data-tab="facet-gs"`, `.tab-sub` plus `vw-preview`, panel `#tab-facet-gs`). CSS in dataset.html: `.tab-group` draws the tab outline, `.tab-group:has(.tab-btn.active)` makes it the open tab, the active pill is filled. On phones the bar scrolls inside itself as before (`flex: none`).
-- `#tab-facets` keeps the description: `#ds-facets` (heading, `ds-facets-about`, `#fx-unit-line`, `#fx-changed`, Analysed facets, Not analysed yet). `#tab-facet-gene` holds `#ds-facet-effects`: everything from `#facets-effects-head` on (fx_intro, effects blocks, `#fx-untested-extra`, `#fx-excluded`, `#fx-not-tested`) plus `fx_script()`, content unchanged. Both need `show_facets_tab`. With module scores but no facets the label is `.tab-empty` and opens `#ds-no-facets`; the Gene pill is not rendered. GS keeps its lazy load (`mv_ctx.lazy_tab`) and aliases.
-- Hash routing: `#facets`, `#facet-gene`, `#facet-gs` (plus the Facet GS aliases above), `#ds-facets` and `#ds-facet-effects`; any other hash that is the id of an element inside a tab panel (for example `#facets-effects-head`, `#fx-...`) opens that panel and scrolls to it. Clicking a pill writes its hash.
-
-## Facet > Gene matrix (2026-10-13)
-
-- The Gene sub-tab (`#tab-facet-gene`, registry key `dataset-facet-gene`, not approved: the pill is `vw-preview` and the panel starts with
-  `review_banner`) shows a facet x cell type matrix from `_facet_gene_matrix.html` (`fxg_matrix(matrix, by_facet)` markup,
-  `fxg_script(db_id, browse_base, default_embedding)` once at the end of the panel so the markup carries no script). Data:
-  `browser._facet_gene_matrix(summary)` (in `facet_tests.matrix`): columns are the unit strata ordered by cell type group like `V.GROUPS`
-  on the gene page (`_FXG_GROUP_ORDER`, then `celltype_groups.groups()` order), rows the facets with a tested or descriptive unit in
-  `_FXG_FACET_ORDER`; facets with no test anywhere go to `untested_rows` (one line under the matrix). Cells: `tested` (n at q < 0.05,
-  `n_up` / `n_down` from API 2.45, colour step `l0`..`l4` by `_fxg_level`), `descriptive` (below the p-value floor), `nt` with
-  `_fxg_short_reason` ('too few donors', 'one value only', 'no pathology data', ...), `none`.
-- Clicking a cell (one at a time, `.sel`) opens `#fxg-genes` under the matrix: `/facet-tests/genes?facet&cell_type&celltype_source&q=0.05&limit=2000`,
-  columns Gene (link) | log2 fold change (`antEffectBar.barHtml` with the CI, scale from `scaleKey(facet,'lfc')`) | q | donors | plot icons
-  (`antPlotIcons.row`), top 25 then "show all", search box, CSV (`format=csv`) and volcano (`/facet-tests/volcano.png`) links.
-- Per facet a hidden box `fxg-help-<facet>` (the (i) after the row label): age / App NL-G-F notes, then per unit the contrast and donors,
-  `fx_model`, `fx_sex_control`, flag pills, lambda, `fx_unit_notes` and the gene set counts per method (temporary home until donor-level
-  gene set results move to GS).
-- The earlier tables (`_fx_effects_block`, `#fx-table-ant_*`, `#fx-untested-extra`) sit in the hidden box `#fxg-full`, opened by the
-  "full effects table" toggle in the heading; `#fx-...` links open the Gene sub-tab (anchor fallback in `handleHash`) and the box (`openTarget`).
-
-## Facet > GS matrix, plot links, list scale (2026-10-13)
-
-- The GS sub-tab (`#tab-facet-gs`, still `dataset-facet-gs`, preview) now shows the donor-level gene set results in the Gene layout:
-  `browser._facet_module_matrices(summary)` (in `facet_tests.module_matrices`) builds one `_facet_gene_matrix(summary, method, source)` per
-  variant in `_FXG_MODULE_VARIANTS` order (pseudobulk | cell mean scanpy | cell mean UCell); the default is the first the dataset has. Cells
-  count `modules[].n_q05` / `n_up` / `n_down` (API 2.45: q_param at >= 30 residual df, else q_perm, the `select_p` rule of
-  `facet_module_results`). A segmented control (`.fxg-variants`) swaps the `.fxg-matrix-wrap[data-variant]` tables; "showing: ..." stays.
-  Per facet boxes `fxs-help-<facet>` carry the module model, permutations, flags, lambda, notes and the per method counts (removed from the
-  Gene boxes `fxg-help-<facet>`). Both kinds add the "grows with the number of donors" sentence.
-- `_facet_gene_matrix.html` now has `fxg_styles()`, `fxg_matrix(matrix, prefix, kind, hidden)`, `fxg_help_boxes(rows, by_facet, kind)` and
-  one list script `fxg_list_script(kind, root_id, list_id, db_id, browse_base, default_embedding, obs_columns, score_columns)` for both
-  sub-tabs. The GS list reads `/facet-tests/modules?...&method&source&q=0.05&q_by=either&limit=2000` and keeps rows whose used q < 0.05;
-  columns Gene set (link, muted catalog) | standardised effect (CI rescaled by std_effect / estimate) | q (title says model or permutation)
-  | genes found / requested | donors | plots. `module_score_columns` (dataset_view) maps "Study/Experiment/module" to its per-cell score
-  columns for the plot links.
-- Plot links per row, for the row's facet and cell type: per donor first (`/api/facets/{facet}/donor-plot.png?...&db_id=` with `gene` or
-  `module`+`method`+`source`, API 2.45 `db_id` filter), then per cell (descriptive) plots of the cells of that stratum (`subset=<celltype
-  source column>:<cell type>`, none for `constant_all_cells`): violin (`x` facet column, `y` gene or score), ECDF and histogram coloured by the
-  facet column, embedding coloured by the gene. Numeric facets: Braak uses `ant_braak_group` when present, otherwise a `rolling` trend and
-  unsplit ECDF / histogram (the tooltip says so). Facet columns: `FACET_COLUMN` in the script.
-- List bars are scaled to the rows shown (`listScale`: 95th percentile of |effect| and CI ends, rounded; longer bars end in the arrowhead):
-  `antEffectBar` accepts a `{max, unit}` scale object for this. The header shows "(bar scale ±x)".
-- The per-cell association explorer moved into the hidden box `#fxs-percell` ("per-cell associations (descriptive)" toggle in the GS
-  heading): `mv_ctx.lazy_box` makes `_module_view.html` load on `anthive:help-toggled` (dispatched by base.html `setHelp`) for that box;
-  `#facet-gs&mv=...` and the older aliases open the box in `handleHash`.
-- The Facet tab group has a faint tint, token `--tab-group-tint` on `:root` in base.html (`#eef4f5`, dark value `#1d2a2e` under
-  `prefers-color-scheme: dark` guarded by `:root:not([data-theme="light"])` and under `:root[data-theme="dark"]`); pills are white on it,
-  the open group gains the full border and a 2px teal top line, the open pill stays filled.
-
-## Other DE (author and custom) (2026-10-13)
-
-- Stored DE studies (`__de_study` / `__de`) are shown under the facet matrices: gene-target studies at the end of the Facet > Gene panel,
-  module-target studies in Facet > GS (before the per-cell box). Partial `_other_de.html`, macro
-  `other_de_section(studies, kind, db_id, browse_base, default_embedding)` (reuses `fxg_styles`); registry key `dataset-other-de` (preview).
-  Data: `browser._other_de_view(api_url, db_id, de_studies, obs)` (`other_de` in the dataset context), one
-  `GET /databases/{id}/de/{study}/summary` per study (API 2.45: per (term, contrast) `n_sig` / `n_up` / `n_down` at padj < 0.05,
-  `subset_filter`, `cluster_obs_column`). Rows are (term, contrast) labelled by `_de_row_label` ("3 vs all (cluster)", "K vs W
-  (genotype)"), intercept rows dropped, rows after 20 behind "show all N contrasts"; one column for the cells the study covers
-  (`_de_subset`: a single-key `subset_filter` on a categorical column becomes `subset=col:v1,v2`, else "study subset" with a note, or
-  "all cells"). The term maps to a categorical obs column case-insensitively (else `cluster_obs_column` for cluster terms) for the per
-  cell plots. Level from the method name (`_de_method_level`). The (i) per study: description, method, reference, covariates, subset,
-  source, notes, why there is no per donor plot.
-- A click opens the list under that study (`/de/{study}/terms/{term}/contrasts/{contrast}?padj_max=0.05&sort=padj&limit=2000`):
-  gene (link; module studies plain) | effect (`effsize`, label log2 fold change or z by `efftype`, CI only when `estimate` equals
-  `log2fc`) | adj. p | per cell plots (violin, ECDF, histogram by the term column, embedding; no per donor link). Header links: the full
-  volcano and MA plot pages (`/plot/volcano|ma?study&term&contrast`). Bars use the same `listScale`.
-- The Differential expression tab stays; it has a pointer line `#de-other-pointer` to `#ode-gene-head` / `#ode-module-head`.
-- Gene page: `#vwg-ode` under the Facet DE tab ("Other DE (author and custom)", (?) panel, `review_banner('gene-other-de')`), filled
-  from the same `/genes/{gene}/author-de` call as the Author DE tab (rows now carry `effsize`, `efftype`, `study_id`, `target`); hidden when
-  the gene has no gene-target row. Gene set pages: not built, because no module-target study names its modules like a gene set (the
-  stored module names are WGCNA eigengenes such as `MEred`).
-
-## Per donor plot page (2026-10-13)
-
-- `donor_plot_view` / `donor_plot.html`: breadcrumb and title row like the plot pages ("Per donor: PTPRG by Braak stage, microglial cell,
-  L26/PSY"), the shared caveat button and panel (`_plot_caveats.html`, `plot_caveats_button` / `plot_caveats_panel`, also used by
-  plot.html), an (i) box `dp-about`, a summary line from `/donor-values` (donors, cohort, estimate, q, counted), an "adjusted for
-  covariates" checkbox (`adjusted=true`), PNG / SVG / PDF downloads and a link back to `#facet-gene` (`#facet-gs` for gene sets). The image
-  is fetched as a blob so an API error shows as a sentence. The first plot icon of the Facet > Gene and GS lists points here.
-
-## UI rules (binding, 2026-10-13 consistency sweep)
+## UI rules (binding)
 
 These rules come from the site audit (Fable, 2026-10-13) with Mark's overrides. Every change follows them.
 
@@ -1021,186 +944,3 @@ These rules come from the site audit (Fable, 2026-10-13) with Mark's overrides. 
 10. Errors: one `error.html` (`_error_page`, and `install_error_pages(app)` for exceptions of page routes; JSON for /api and JSON
     clients); in-page failures use the `.plot-error` card pattern.
 11. Prose: plain sentences, no "Label: value" constructions; stat strips as "6 facets · 88 datasets" (number first).
-
-## Consistency sweep, what changed (2026-10-13)
-
-- Other DE: cell-level studies (`_de_method_level` == 'cell') are flat and descriptive, lists sort by effect, adj. p last; rows are
-  grouped per term (`study.groups`, collapsed above 5 contrasts, `.ode-term-toggle`), technical terms (`_DE_TECHNICAL_TERM`: batch,
-  interaction, per line or sample) sit in a hidden box per study; term labels through `_DE_TERM_LABELS`; the MA link only where the
-  method stores a mean (`de_has_mean`), the heatmap link moved from the DE tab into the Other DE list header.
-- Facet label panel: `_facet_groups` gives Tested, Present not tested (with `not_tested_reason`; `ant_pmi` is a covariate) and
-  Structural columns (`_STRUCTURAL_FACETS`, author clusters) in the hidden box `#facets-structural`.
-- Dataset page: Data card values wrap, gene search count only while searching, caveat chips without raw tokens ("note", "object"),
-  bulk datasets (`is_bulk`) say samples and hide "cells expressing".
-- Per donor plot page sized to the frame with a cleaned caption; plot pages "<kind> in <dataset>" without emoji.
-- `/datasets` redirects to `/`; the collection breadcrumb ends in the collection name; the library shows 50 papers at a time; the
-  gene set Module score tab has a progress line.
-
-## Artefacts (2026-10-19, REST 2.47)
-
-- Registry key `artefacts` (not approved): the dataset page's **Artefacts** tab (between Papers and Downloads,
-  `#artefacts`, count badge, `.tab-empty` when none), the collection page's `#coll-artefacts` section (artefacts of
-  the collection and of its datasets, "Belongs to" column), and the artefact page `/artefacts/{group_id}/{scope}/{id}`
-  (`artefact.html`, `?version=N` for an older version, the tombstone for a purged one). Shared table macro in
-  `_artefacts.html`. Downloads stays raw h5ad + static only; artefacts never appear there.
-- Every fetch is `_api_get_as_user` (identity headers kept): the API decides visibility, redacts `made_from`
-  ("made from a dataset you cannot see") and logins. Two-stage purge (2.47, design 4.4): the purge button sits on
-  live versions other than the latest (`#art-purge-form`, POST `/api/artefacts/.../v{N}/purge` with a reason),
-  purged versions are greyed (`tr.art-purged`, "purged by X on D: reason", still linked and downloadable) with an
-  unpurge button (`.art-unpurge`, POST `.../unpurge`), and admins get "delete permanently" on purged and failed
-  versions (`#art-delete-form`, POST `.../delete` with reason + typed ref). Withdrawal (2.47.1): `#art-withdrawn`
-  mark, admin `#art-withdraw-form` / `#art-unwithdraw` (POST `/api/artefacts/{g}/{s}/{id}/withdraw|unwithdraw`), and on
-  a withdrawn artefact purge and delete buttons also on the latest (delete on live versions for admins). Purge controls show to the artefact
-  owner, the latest version's uploader and admins (`_may_purge`); the API is the authority. A shown purged
-  version carries `#art-shown-purged`; a deleted one the tombstone line. Help box `art-purge-help`.
-- **Depositor text is never rendered raw**: titles through `safe_markdown.plain`, descriptions and change notes
-  through `safe_markdown.render` (`lib/safe_markdown.py`: markdown-it-py with raw HTML off, allowlist
-  re-serialisation, http(s)/mailto/relative links only, no backslashes, `rel=nofollow noopener noreferrer`,
-  images dropped, headings demoted). Store bodies use the same renderer (see "Plot thumbnails in markdown").
-- File links point at the API download route with `download`; the API answers a 307 to a signed attachment link or
-  an attachment with `CSP: sandbox`, so active types (html, svg, notebooks) are never opened in the page. Only
-  `.webp` previews are shown inline (`/api/.../preview/...`).
-- Analysis collections (no datasets, `collection_kind: analysis` from `GET /groups/{id}`) render `folder.html` with
-  `analysis=True`: no dataset table or filter, a one-line "Analysis collection by ..." note, the artefact list. Any
-  other collection without visible datasets stays a 404.
-- Help: topic `artefacts` (`lib/help_content/topics/artefacts.yaml`, section `#artefacts` of help.html); the (i)
-  boxes `art-ds-help`, `art-coll-help`, `art-help`. Tests: `tests/test_web_artefacts.py`, `tests/test_safe_markdown.py`.
-
-
-## Categorical tab, high-cardinality columns (2026-10-20)
-
-A categorical column with more than `CATEGORICAL_PLOT_MAX_DISTINCT` (50) values loses its plot icons and lists its
-`CATEGORICAL_TOP_LIST_N` (15) most common values (value, cells, share of cells with a value) in a closed
-`details.cat-many`, under the line "<n> categories; show the 15 most common" ("about" above the exact-count limit
-of /obs_summary, 5,000). The list comes from the page's one `/obs_summary?top_n=15` call (a GROUP BY per view with a
-per-column LIMIT, memoised server side); no new route. The renderer is `antCatManyCell` in dataset.html (between
-marker comments, run in node by the tests). Donor handling: `_categorical_value_policy` marks ant_donor,
-ant_donor_uid and the replicate column ("1,499 donors; values not listed") and columns whose name matches
-`_DONOR_LIKE_COLUMN` (donor, patient, projid, sample, batch, hashtag, ...); the page also hides a column whose top
-values contain a value of a donor column. This hides values in the UI only: `/obs_summary` still returns the top
-values of every column, donor columns included, as it did before. Plottable columns are unchanged (top-3 chips).
-
-## ui switches: facets, caveats, API, MCP, jupyter (public mirrors, 2026-10-21; jupyter 2.47.1)
-
-`ui.caveats: serious` (2.47.1): `ui.caveats` stays true for the pages, and `browser._shown_caveats` filters every
-caveat list a page shows through `metadata.caveats_for_mode(caveats, _caveats_mode())` (level high and the known
-defect kinds only). Any new place that shows caveats must go through `_shown_caveats`.
-
-A site can switch parts of the UI off (`ui:` in anthive.yaml, rendered from site.yaml by ant-stack;
-`config.get_ui_settings`). `browser._ui()` reads it once (tests set `browser._ui_cfg`; both web test files have an
-autouse fixture that switches everything on), the Jinja global `ui` gives `{% if ui.facets %}` and friends, and
-`window.antUi` carries the same flags for page scripts. A part that is off disappears and its pages answer 404
-through the route dependency `_require_ui('<part>')`.
-
-- **facets**: no `facets` nav link, no Facet tab group (label, Gene, GS) or `#ds-facets-pointer` on the dataset
-  page, no facet API calls in `dataset_view` (facets, facet-tests, Other DE), no replicate unit row, no "facet"
-  pill on `ant_*` column names (`col_label`, `formatColLabel` in plot.html and _module_view.html), no Facet DE
-  tab on gene and gene set pages (no `/facet-effects` fetch; the gene set Genes tab lists members without facet
-  calls), no `fx_gene_panel` in the old atlas. 404: `/facets`, `/facets/{name}`, `/facets/{name}/effects-table`,
-  `/browse/{g}/{d}/plot/donor`.
-- **caveats**: `caveats` is emptied in `dataset_view`, `plot_view`, `donor_plot_view` and the collection listing
-  (`caveats_summary`), and the Caveats tab and panel are not rendered (not even the empty one).
-- **api**: no API entry in the user menu, the version pill is a plain span (no changelog link), no
-  notebook buttons (dataset page, plot page; the plot script uses `?.addEventListener`), no REST/notebook links
-  on /about, no MCP-free AI/programmatic sections in help. 404: `/api-guide`.
-- **mcp**: no `#mcp-menu-link`, no MCP text on help, /about or the API page. 404: `/account/mcp`, `/admin/mcp-links`.
-
-Help: help.html wraps its own sections in `{% if ui.<part> %}`; the shared text in `lib/help_content` marks
-whole topics and glossary terms with `ui: <part>` and passages with `data-ui="<part>"`, removed by
-`help_content.strip_ui` through `_help_topic_html` / `_help_glossary_html` (hidden parts from `_ui_hidden()`).
-Tests: `tests/test_web_ui_switches.py` (each switch off, all off, defaults on, glossary links of the remaining
-pages resolve).
-
-## Front door and dataset reading view (2026-10-26, preview)
-
-- `/` is the biologist front door (`front_door.html`, shared pieces in `_front_door.html`: `fd_styles`, `fd_search`,
-  `fd_dataset_row`). Counts, browse lists and the search use the datasets `/databases` returns for the visitor
-  (identity forwarded), so access filtering is the API's. Rules of the search and the browse counts live in
-  `lib/catalog_search.py` (shared with ant-serve `GET /search`); `FRONT_DOOR_EXAMPLES` in browser.py holds the two
-  example questions (checked on the dev catalogue). Nav: `home` (key `front-door`, approved) links `/home`, `datasets`
-  links `/collections`.
-- Dataset page tab bar in reading order: Overview, Data, Genes, Gene sets, Facets & DE (group `#tab-group-facet`:
-  label `data-tab="facets-de"` opens its `data-default` sub-tab; pills Genes `facet-gene`, Gene sets `facet-gs`, DE
-  studies `de`), Papers, Artefacts, Downloads, Caveats. With `ui.facets` off DE is a plain tab. Numerical, Categorical
-  and the facet mapping (`#tab-facets`) are in `#ds-tech-bar` behind `#tech-toggle` ("Technical details", closed by
-  default); `activateTab` opens it for a technical tab, `#technical` opens it alone, and open adds `body.ds-tech-names`,
-  which shows the stored `ant_*` names (`.ann-raw`) next to the plain labels. All data-tab names are unchanged, so old
-  hashes work. Data tab card `#ds-annotations` lists the `ant_*` columns with vocabulary labels (`annotation_label`
-  Jinja global, from `lib/obscol_tags_vocab.yaml`), `ant_donor_uid` left out.
-
-## Search results, smaller logo (2026-10-26, round 2)
-
-- (Removed 2026-10-27, round 5: the top-bar search field and phone search icon, see below.)
-- `/search` groups: genes, datasets, collections, gene sets, papers, artefacts, facets (only `ui.facets`), help; count
-  per group, `_SEARCH_TOP_N` (5) rows, "show all N" opens `?kind=<group>` (API `limit=500`); empty groups hidden.
-  Rows are built in `_search_rows` (one shape: title, href, meta, note, mark).
-- Nav: the front-door link is now labelled `home` (`#nav-home`). Top bar: logo 22px, wordmark 14px, padding 6px.
-
-## Minimal front page, configurable landing (2026-10-27, round 4)
-
-- The number tiles, the recently updated list and "What is here" are gone (Mark: more minimal). `GET /api/stats`
-  stays in the API (2.48); the web no longer calls it, and `_front_door_context`, `_front_door_tiles` and the
-  per-access-level cache were removed. `front_door.html`: `#fd-logo` (the LARGE logo via `brand_logo`, 120x120, 96 on phones, as the
-  h1 with alt "anthive"), `fd_search`, `#fd-browse` (one muted line: Browse by disease, cell type, dataset), then
-  `#fd-examples`, `hidden` on load with `data-delay-ms` (`FRONT_DOOR_EXAMPLES_DELAY_MS`, 60000). Inline script:
-  keydown, input, pointermove, pointerdown, scroll, wheel, touchstart (window, capture) and focus on the search box
-  restart the timer; when it fires the paragraph is shown (class `fd-fade`, a CSS fade that
-  `prefers-reduced-motion` turns off) and stays. Search with an empty query 302s to `/home`.
-- `front-door` is in `APPROVED_VIEWS` (no banner, no nav badge). Search and the browse pages stay previews; the
-  browse links on the front page keep `view_class` / `view_tip` of their target views (tooltip only).
-- Landing: `_home_collection()` reads `config.get_web_home_collection` once (tests set `_home_collection_cfg`);
-  `_home_collection_browse_id` matches the value against `group_id` or the folder name (`collection.group`),
-  case ignored, among the datasets `/databases` returns for the visitor. No match (unknown, or not visible to this
-  visitor): the front door and one printed warning per value (`_HOME_COLLECTION_WARNED`). `/home` never redirects
-  and makes no API call. Help links to the front page use `/home`.
-
-## No search in the top bar (2026-10-27, round 5)
-
-- Mark: the front page is the search page, so `form#topbar-search`, the phone icon `#topbar-search-toggle`, their
-  CSS, the open/close script and the `/` keyboard shortcut are gone from `base.html`; `/search` no longer passes
-  `search_query`. The results page keeps its own `fd_search(q)` box for changing the words.
-- Links: the brand (`#topbar-brand`, logo + wordmark) goes to `/`, the site's landing (`web_home_collection` or
-  the front door); the nav `home` (`#nav-home`) always goes to `/home`, so search stays one click away on a site
-  that lands on a collection. `/about`, formerly the brand's target, is `#about-menu-link` ("About anthive") in
-  the user menu. On phones the menu button takes `margin-left: auto`.
-
-## Search button, paper passages (2026-10-27, round 6)
-
-- Mark: "add the search icon on any page but the home page, that pops up a modal search box next to the icon".
-  `base.html` has `#topbar-search` (outside `#topbar-menu`, CSS order 3 on desktop, before the menu button on
-  phones) with the button `#topbar-search-btn` (`aria-haspopup="dialog"`, `aria-expanded`, `aria-controls`) and
-  the popover `#topbar-search-pop` (`role="dialog"`, `hidden`), which holds `fd_search` from `_front_door.html`
-  (the front page's own form: GET /search, `q`). Desktop: a 380px popover under the button with an arrow;
-  phones (<= 640px): a fixed sheet under the bar. Script: button toggles, opening focuses and selects the field
-  and closes the phone menu; Escape and a second click return focus to the button; an outside click closes;
-  "/" opens it unless focus is in a field or the page has `#cat-q` (the collection list keeps "/"); an empty
-  submit is refused. Left out on the front door: `_render_front_door` passes `front_door: True` (also "/" when it
-  renders the front door). Tests: `tests/test_web_front_door.py`.
-- `/search` papers: `_search_rows` adds `note` ("found in title, full text", `_PAPER_MATCHED_WORDS`), up to 3
-  `passages` (`_snippet_markup` escapes everything except the API's `<mark>` highlights, `_section_word`,
-  `_page_range`) and `more_passages` ("N more matching passages in this paper"). There is no web literature
-  search page, so there is no "show all passages" link. Styles `.fd-passages` in `fd_styles`.
-- "show all N" (`?kind=`) now sends `kind=` to `GET /api/search`, so the API computes one group only.
-
-## Dataset journal (2026-10-30, REST 2.49, preview)
-
-- Registry keys `journal` (dataset page Journal tab, between Artefacts and Downloads) and `journal-open` (the
-  `/journal/open` page, linked from the user menu as `#journal-open-menu-link`, hidden until
-  `GET /api/journal/status` says enabled, notes and signed_in). `dataset_view` passes `journal` =
-  `_journal_status(request)` (None when the journal is off, has no notes, or the API has no such route); no tab then.
-- The tab holds the help box `jr-help`, the write form `#jr-new` (category, markdown body, typed links, optional refs:
-  column with a datalist of the obs columns, value, gene or genes, cell type, evidence), `#jr-use` ("I used this
-  dataset", POST `/journal/use` with `tool: anthive web`), category chips `#jr-filters` and kind and status selects.
-  Entries load lazily on `anthive:tab-activated` from `/journal/list` (server-rendered with `_journal.html`:
-  `journal_styles`, `journal_entry`; bodies through `safe_markdown.render`, links through `safe_href` and http(s)
-  only, everything else autoescaped). Raw fields for the edit form travel as a `script.jr-data` JSON block; the page
-  script only sets `.value` / `textContent`. Writes go straight to `/api` (POST note, replies, status, hide; PATCH
-  edit) and reload the fragment. "older entries" pages with `before_id`.
-- Rights only decide which buttons show; the API decides. Status controls when the list answer says
-  `may_set_status` (admins, triage groups, the dataset's owner; an older API without the field falls back to
-  `may_triage`, `is_admin` or the downloads route's `names_visible`); hide/show for admins;
-  edit when the entry says `may_edit`. Fixing a data error or annotation concern needs the changelog line and a new
-  version (checked in the form and by the API). An entry written about an older dataset version than the page's
-  shows `jr-ver-old` (`_journal_version_older`).
-- Tests: `tests/test_web_journal.py`. Local write checks against a scratch API need the rerouted request to drop
-  `Origin` and `Sec-Fetch-*` (the API's cross-site guard refuses a POST whose Origin is the :8081 page).

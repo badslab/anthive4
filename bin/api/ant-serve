@@ -92,6 +92,7 @@ import config as _anthive_config_module  # noqa: E402
 _anthive_config_module.set_unknown_keys_lenient()
 
 from anthive_db import AnthiveDB, install_portable_layer_views, safe_ident
+from sql_quote import sql_str
 from canonical_columns import BACKCOMPAT_LEGACY_NAMES  # type: ignore
 from config import get_config, get_docs_base_url, get_ui_settings
 from config import facet_hidden_by_config, get_facet_results_dir, get_facets_visible
@@ -231,11 +232,6 @@ def _auto_total_memory_budget_mb() -> int:
         return 4 * 1024  # 4 GB safe fallback
     budget_mb = int(total_bytes * 0.25 / (1024 * 1024))
     return max(1024, min(budget_mb, 16 * 1024))
-
-
-def _sql_str(value: str) -> str:
-    """Quote a Python string as a DuckDB string literal."""
-    return "'" + str(value).replace("'", "''") + "'"
 
 
 def _dir_prefix(path: str) -> str:
@@ -405,13 +401,13 @@ class ConnectionPool:
         use_path_style = s3.get('use_path_style') or bool(ep_host)
         fields = [
             "TYPE S3",
-            f"KEY_ID {_sql_str(s3.get('access_key_id') or '')}",
-            f"SECRET {_sql_str(s3.get('secret_access_key') or '')}",
+            f"KEY_ID {sql_str(s3.get('access_key_id') or '')}",
+            f"SECRET {sql_str(s3.get('secret_access_key') or '')}",
         ]
         if ep_host:
-            fields.append(f"ENDPOINT {_sql_str(ep_host)}")
+            fields.append(f"ENDPOINT {sql_str(ep_host)}")
         if s3.get('region'):
-            fields.append(f"REGION {_sql_str(s3['region'])}")
+            fields.append(f"REGION {sql_str(s3['region'])}")
         fields.append(f"USE_SSL {'true' if use_ssl else 'false'}")
         if use_path_style:
             fields.append("URL_STYLE 'path'")
@@ -434,8 +430,8 @@ class ConnectionPool:
                 # when the dataset is symlinked in from another store.
                 allowed.append(_dir_prefix(os.path.dirname(os.path.realpath(db_key))))
                 allowed.append(_dir_prefix(os.path.dirname(os.path.abspath(db_key))))
-            conn.execute(f"ATTACH {_sql_str(db_key)} AS db (READ_ONLY)")
-            allowed_sql = ', '.join(_sql_str(path) for path in sorted(set(allowed)))
+            conn.execute(f"ATTACH {sql_str(db_key)} AS db (READ_ONLY)")
+            allowed_sql = ', '.join(sql_str(path) for path in sorted(set(allowed)))
             conn.execute(f"SET allowed_directories = [{allowed_sql}]")
             conn.execute("SET enable_external_access = false")
             conn.execute("SET lock_configuration = true")
@@ -2416,25 +2412,13 @@ def _require_admin(request: Request) -> str:
     forge it. ant-browse's UI also gates the link client-side, but the
     write itself MUST be enforced here (pika #256: 'don't trust the client').
     """
-    raw_groups = request.headers.get('Remote-Groups') or ''
-    groups = {g.strip().lower() for g in raw_groups.split(',') if g.strip()}
-    user = request.headers.get('Remote-User') or ''
-    auth = get_auth_settings()
-    if auth['mode'] == 'none':
-        is_admin = False    # no login means no identity to trust
-    elif 'admins' in groups:
-        is_admin = True
-    else:
-        # basic mode: the proxy authenticates the user but sends no groups;
-        # auth.admins names who is an admin.
-        is_admin = (auth['mode'] == 'basic' and not raw_groups
-                    and bool(user) and user in auth['admins'])
-    if not is_admin:
+    from auth_rules import headers_are_admin  # noqa: PLC0415 - the rule lives in lib/auth_rules.py (GitLab #95)
+    if not headers_are_admin(request.headers, get_auth_settings()):
         raise HTTPException(
             status_code=403,
             detail="admins-only endpoint (must be in Authelia 'admins' group)",
         )
-    return user or 'unknown'
+    return request.headers.get('Remote-User') or 'unknown'
 
 
 # ── Internal secret + admin-or-local guard ────────────────────────────────
@@ -2449,12 +2433,11 @@ _internal_secret_value: Optional[str] = None
 
 
 def _internal_secret() -> str:
+    """``auth_rules.internal_secret`` of this config, read once."""
     global _internal_secret_value
     if _internal_secret_value is None:
-        from config import get_or_create_secret  # noqa: PLC0415
-        cfg = get_config()
-        _internal_secret_value = get_or_create_secret(
-            'internal_secret', cfg.get('internal_secret'), 'ANTHIVE_INTERNAL_SECRET', cfg)
+        from auth_rules import internal_secret  # noqa: PLC0415
+        _internal_secret_value = internal_secret(get_config())
     return _internal_secret_value
 
 
@@ -3128,13 +3111,9 @@ def verify_mcp_link(body: McpVerifyRequest, request: Request):
 
 def _identity_is_admin(user: str, groups: List[str]) -> bool:
     """``_require_admin``'s rule for a user and groups that did not come in this request's headers
-    (an MCP link's owner; GitLab #49)."""
-    auth = get_auth_settings()
-    if auth['mode'] == 'none' or not user:
-        return False
-    if 'admins' in {g.strip().lower() for g in groups}:
-        return True
-    return auth['mode'] == 'basic' and not groups and user in auth['admins']
+    (an MCP link's owner; GitLab #49). The rule is ``auth_rules.identity_is_admin``."""
+    from auth_rules import identity_is_admin  # noqa: PLC0415
+    return identity_is_admin(user, groups, get_auth_settings())
 
 
 def _mcp_groups_max_age_hours() -> float:
@@ -17930,16 +17909,11 @@ _upload_index_status: Dict[str, Any] = {}
 def _require_uploader(request: Request) -> Tuple[Optional[str], Optional[JSONResponse]]:
     """(user, None) for a caller in library_upload_groups, else (None, a 403
     JSONResponse). Upload features are only shown to people who may upload."""
+    from auth_rules import headers_may_upload  # noqa: PLC0415
     from config import get_library_upload_settings  # noqa: PLC0415
     allowed = set(get_library_upload_settings(get_config())['upload_groups'])
-    raw_groups = request.headers.get('Remote-Groups') or ''
-    groups = {g.strip().lower() for g in raw_groups.split(',') if g.strip()}
-    user = request.headers.get('Remote-User') or ''
-    if get_auth_settings()['mode'] != 'none' and user:
-        if groups & allowed:
-            return user, None
-        if 'admins' in allowed and _caller_is_admin(request):
-            return user, None   # basic auth mode: auth.admins have no Remote-Groups
+    if headers_may_upload(request.headers, allowed, get_auth_settings()):
+        return request.headers.get('Remote-User'), None
     return None, JSONResponse(
         {'status': 'forbidden',
          'message': f"Only users in {', '.join(sorted(allowed))} can add papers to the library."},

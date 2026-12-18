@@ -386,6 +386,12 @@ def _download_resumable(s3: Any, bucket: str, key: str, dest: Path, size: int, e
         except BaseException:
             for future in futures:
                 future.cancel()
+            # Chunks that finished are kept for the next run even when as_completed handed out the failure
+            # first; the running ones finish (at most a chunk each) before the progress is written (GitLab #92).
+            pool.shutdown(wait=True)
+            for future in futures:
+                if future.done() and not future.cancelled() and future.exception() is None:
+                    done.add(future.result())
             record()
             raise
     progress_path.unlink(missing_ok=True)

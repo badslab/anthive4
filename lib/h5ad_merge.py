@@ -29,7 +29,6 @@ catalog, the archived previous version, a cleared ``__pending_cols``.
 from __future__ import annotations
 
 import datetime as _dt
-import hashlib
 import json
 import os
 import re
@@ -41,6 +40,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import durable_io
+from checksum import sha256_file
 
 DEFAULT_WINDOW = '01:00-06:00'
 WINDOW_RE = re.compile(r'([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)')
@@ -179,14 +179,6 @@ def write_pending_into(h5ad_path: Path, duckdb_path: Path, pending: Sequence[Dic
                 column_order.append(column)
         obs.attrs['column-order'] = np.array(column_order, dtype=object)
     return replaced
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, 'rb') as handle:
-        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _safe_name(db_id: str) -> str:

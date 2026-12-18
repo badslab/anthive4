@@ -559,3 +559,106 @@ def test_cli_console_is_concise_without_a_terminal_and_complete_in_the_log_file(
     cli.VERBOSE = True
     cli.on_transition('__incoming/G/x.h5ad', 'failed', 'ant-ingest-check found errors', {})
     assert 'G/x.h5ad: failed (ant-ingest-check found errors)' in capsys.readouterr().out
+
+
+# ── resumable pulls end to end (GitLab #92) ─────────────────────────────────
+
+def _range_starts(env: Env, key: str) -> list:
+    return [int(rng.split('=')[1].split('-')[0]) for called, rng in env.s3.range_calls if called == key]
+
+
+@pytest.fixture
+def small_ranges(monkeypatch):
+    """Every h5ad goes through the resumable range pull, in 1 KiB chunks, one at a time, without retries."""
+    import ingest_pipeline
+    monkeypatch.setattr(ingest_pipeline, 'RESUMABLE_THRESHOLD', 1)
+    monkeypatch.setattr(ingest_pipeline, 'RESUMABLE_CHUNK', 1024)
+    monkeypatch.setattr(ingest_pipeline, 'RESUMABLE_WORKERS', 1)
+    monkeypatch.setattr(ingest_pipeline, 'RESUMABLE_RETRIES', 1)
+    monkeypatch.setattr(ingest_pipeline.time, 'sleep', lambda seconds: None)
+    return 1024
+
+
+def test_an_interrupted_pull_resumes_at_the_next_poll_and_ingests_the_same_bytes(tmp_path, small_ranges):
+    env = Env(tmp_path)
+    keys = env.deposit()
+    body = env.s3.objects[keys['h5ad']]['body']
+    n_chunks = -(-len(body) // small_ranges)
+    assert n_chunks >= 4
+    env.s3.fail_ranges_after = 3                       # the connection drops after three range GETs
+    assert env.poll_twice() == {'retry': 1}
+    row = env.row(keys['h5ad'])
+    assert row['state'] == 'stable' and 'failed' in row['error'] and row['attempts'] == 1
+    answered = [call for number, call in enumerate(env.s3.range_calls, 1) if number <= 3 and call[0] == keys['h5ad']]
+    fetched = [int(rng.split('=')[1].split('-')[0]) for _, rng in answered]
+    assert fetched and fetched == [index * small_ranges for index in range(len(fetched))]
+    env.s3.fail_ranges_after = None
+    env.s3.range_calls.clear()
+    env.clock_value += 3600
+    assert env.watcher.poll() == {'live': 1}
+    # only the missing chunks were fetched again
+    assert sorted(_range_starts(env, keys['h5ad'])) == [index * small_ranges
+                                                        for index in range(len(fetched), n_chunks)]
+    assert (env.store / 'WatchTest2026' / 'micro.h5ad').read_bytes() == body
+
+
+def test_a_pull_interrupted_before_a_new_upload_starts_again_from_the_first_byte(tmp_path, small_ranges):
+    env = Env(tmp_path)
+    keys = env.deposit()
+    env.s3.fail_ranges_after = 2
+    assert env.poll_twice() == {'retry': 1}
+    # the depositor uploads another file under the same key (other ETag) before the retry
+    env.s3.fail_ranges_after = None
+    env.s3.range_calls.clear()
+    env.clock_value += 3600
+    replacement = env.deposit(seed=7, with_seeds=False, mtime=env.clock_value)
+    assert replacement['h5ad'] == keys['h5ad']
+    new_body = env.s3.objects[keys['h5ad']]['body']
+    assert env.poll_twice() == {'live': 1}
+    n_chunks = -(-len(new_body) // small_ranges)
+    assert sorted(_range_starts(env, keys['h5ad'])) == [index * small_ranges for index in range(n_chunks)]
+    assert (env.store / 'WatchTest2026' / 'micro.h5ad').read_bytes() == new_body
+
+
+def test_a_small_pull_replaces_the_cache_file_instead_of_writing_into_it(tmp_path):
+    """The fake writes like boto3 (temporary file, rename): a hard link to the old cache file keeps its bytes."""
+    import os
+    s3 = FakeS3()
+    s3.put('k', b'new bytes')
+    dest = tmp_path / 'cache.bin'
+    dest.write_bytes(b'old bytes')
+    os.link(dest, tmp_path / 'served.h5ad')
+    s3.download_file(BUCKET, 'k', str(dest))
+    assert dest.read_bytes() == b'new bytes' and (tmp_path / 'served.h5ad').read_bytes() == b'old bytes'
+    assert [path.name for path in tmp_path.iterdir() if path.name.startswith('cache.bin.')] == []
+
+
+def test_a_failed_chunk_keeps_the_chunks_that_finished_for_the_next_run(tmp_path, monkeypatch):
+    """as_completed hands out the failed chunk before slower ones that succeed; those must still count as done,
+    or every interruption fetches up to RESUMABLE_WORKERS chunks (256 MB each) again (GitLab #92)."""
+    import io
+    import threading
+    import ingest_pipeline
+    monkeypatch.setattr(ingest_pipeline, 'RESUMABLE_CHUNK', 4)
+    monkeypatch.setattr(ingest_pipeline, 'RESUMABLE_WORKERS', 4)
+    monkeypatch.setattr(ingest_pipeline, 'RESUMABLE_RETRIES', 1)
+    monkeypatch.setattr(ingest_pipeline.time, 'sleep', lambda seconds: None)
+    body = b'abcdefghijklmnop'
+    failed = threading.Event()
+
+    class FailSecondChunk:
+        def get_object(self, Bucket, Key, Range):  # noqa: N803
+            start, end = (int(part) for part in Range.split('=')[1].split('-'))
+            if start == 4:
+                failed.set()
+                raise OSError('connection reset')
+            failed.wait(5)
+            threading.Event().wait(0.2)             # finish after the failure was handed out
+            return {'Body': io.BytesIO(body[start:end + 1])}
+
+    dest = tmp_path / 'x.h5ad'
+    with pytest.raises(ingest_pipeline.TransientError):
+        ingest_pipeline._download_resumable(FailSecondChunk(), 'b', 'k', dest, len(body))
+    progress = json.loads(dest.with_suffix('.h5ad.progress').read_text())
+    assert progress['done'] == [0, 2, 3]
+    assert dest.read_bytes()[:4] == b'abcd' and dest.read_bytes()[8:] == b'ijklmnop'

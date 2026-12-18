@@ -98,6 +98,8 @@ and `lib/config.py` (anthive.yaml loader).
   `POST /internal/mcp/verify` (internal secret only; Caddy 403s
   `/api/internal/*`). The web UI's `/account/mcp` page consumes `/me/mcp`.
 - `_InternalSecretGuard`: a wrong `X-Anthive-Internal` is a 401 everywhere.
+- The admin rule (`_require_admin`, `_identity_is_admin`), the paper upload rule (`_require_uploader`) and the
+  internal secret lookup are thin wrappers over `lib/auth_rules.py`, which ant-mcp and ant-browse use too.
 - `/admin/rescan|release|restore|refresh-views`, every `/admin/*-cache/*` and
   `/admin/*-index/*` route, `/admin/api-config/*` and `POST /genesets/rescan`,
   `/module-variability/rescan`, `/catalogs/rescan` use
@@ -191,8 +193,8 @@ and `lib/config.py` (anthive.yaml loader).
   1.3 GB) and each replication family (one per facet x scope x
   exclude_secondary, about 3 s) is computed once; gene cards are cached per
   gene. Keep every cache bound at least facets x scopes (`FAMILY_CACHE_ENTRIES`):
-  a smaller LRU made each `/genes/{g}/facet-effects` recompute everything
-  (2.44: 25 s warm, 170 s cold). Builds are single flight per key
+  a smaller LRU made each `/genes/{g}/facet-effects` recompute everything.
+  Builds are single flight per key
   (`FacetResults._cached_build`: no global lock during a build, previous value
   served while a rebuild runs); pass `reader.prepare(datasets)` to several
   calls of one request so the files are stat-ed once. Caches built from a
@@ -209,7 +211,7 @@ and `lib/config.py` (anthive.yaml loader).
   (`module_ranks: all | priority | off`, `module_rank_datasets` first,
   `workers` 1 or 2 against the store's 2 build slots). `ANTHIVE_WARMUP=0` or
   the older `ANTHIVE_FACET_WARMUP=0` skips it. Tests: the `warmup` tests in
-  `tests/test_facet_results.py`. 2.46.1: while the warm-up has not finished the
+  `tests/test_facet_results.py`. While the warm-up has not finished the
   facet phase of a caller's visitor kind (`_FACET_WARMUP_PENDING`, filled by
   `_start_warmup`, emptied per kind in `_warm_caches`, also on failure), the
   cross-dataset facet routes call `_facet_warm_gate()` and answer 503
@@ -219,8 +221,7 @@ and `lib/config.py` (anthive.yaml loader).
   routes gate inside `_donor_units_payload`. The gate opens after
   `FACET_WARMUP_GATE_MAX_SECONDS` (900). ant-mcp's `api_request` turns the 503 into a
   plain "warming up" message. The module rank step pauses `pause_seconds` only after a table it
-  built (`_module_rank_means(db_id, status)`): 2.46.4 paused after every dataset, so a restart with
-  every table cached still took datasets x 0.5 s (77 s for 153 datasets on intern). ant-serve, ant-browse and ant-mcp call
+  built (`_module_rank_means(db_id, status)`), never after a cached one. ant-serve, ant-browse and ant-mcp call
   `config.set_unknown_keys_lenient()` before loading the config. A 503 carrying `X-Anthive-Unavailable` (`EXPECTED_UNAVAILABLE_HEADER`:
   warming up, no geneset store) is logged at info once per reason, not as ERROR.
   `facets_visible` (config) only adds `hidden_by_config` to the facet
@@ -289,9 +290,8 @@ and `lib/config.py` (anthive.yaml loader).
   cache_dir=_facet_cache_dir())` keeps the gene tables, the module tables, every replication family
   (gene and module) and the summaries of tested datasets under `<tmp_dir>/facet_cache`
   (`config.get_tmp_dir`; `/scratch/tmp/facet_cache` in the containers), so a restart with unchanged
-  inputs loads them instead of rebuilding (dev, 153 datasets: facet and module phases 94 s without the cache,
-  127 s on a cold start that also writes it, 21 s warm, of which 6 s is the GENCODE parse that containers do not
-  have; one changed human dataset rebuilds the tables and every human family it is in, the xenograft ones load). The warm-up logs `facet cache <dir>: N loaded,
+  inputs loads them instead of rebuilding (one changed human dataset rebuilds the tables and every human family
+  it is in, the xenograft ones load). The warm-up logs `facet cache <dir>: N loaded,
   N built, N written (built: ...)`. Hooks are `_disk_backed`
   inside the existing `_cached_build` builds. Keys are sha256 digests (`warm_cache.digest`, never
   `hash()`, which changes per process): the tables key on `code_version()` (the `lib/` import closure of
@@ -320,13 +320,13 @@ and `lib/config.py` (anthive.yaml loader).
   `ant-stack check` counts with: store-root documents, `static/` documents, `index.md`/`README.md`,
   `_` folders and inactive datasets are never datasets.
 
-- **Facet engine v2** (2026-10-05): dataset metadata (`/databases`, info) also carries
+- **Facet engine v2**: dataset metadata (`/databases`, info) also carries
   `replicate_unit`, `replicate_column`, `replicate_basis`, `disease_basis` (`_lineage_fields`); the
   facet results serve `r_value`, `k`, `m`, `anchors`, `analysis_level` (see `doc/API_CHANGELOG.md`);
   `/module-variability` and `gene-variance-by-facet` are marked `per-cell (descriptive)`; pooled
   units (`pool:<id>`) come from `_facet_tests/_pooled/` through `FacetResults.pooled_datasets()`.
 
-- **Facet engine v3** (2026-10-06, API 2.44.0): dataset metadata carries `facet_scope` (cache version 6; `_lineage_fields`);
+- **Facet engine v3** (API 2.44.0): dataset metadata carries `facet_scope` (cache version 6; `_lineage_fields`);
   every cross-dataset facet route takes `scope` (`_scope_param`, default: `human_postmortem`, or the facet's first allowed scope,
   e.g. `xenograft_human_in_mouse` for `app_nlgf`; `all` on `/facets/{f}/tests`) and answers `scope` / `scopes`; `/genes/{g}/facet-effects` adds
   `by_scope`; `/facets/{f}` and `/module-variability` filter by scope. Replication fields: `effect_gate_passed`, `median_logFC`,
@@ -396,6 +396,13 @@ and `lib/config.py` (anthive.yaml loader).
   `rescan_databases`, `upload_paper` (destructive: `update` replaces a record) and `journal_add`. A new
   tool that writes gets a writing annotation and an entry in `WRITERS` of
   `tests/test_mcp_tool_annotations.py`; clients skip the approval prompt for read-only tools.
+- Structured output (GitLab #121): `get_facet_tests`, `facet_effects` and `facet_top_genes` return
+  `Annotated[CallToolResult, <Model>]` built by `_structured_answer(text, model)`: the text as before plus
+  `structuredContent` from the module-level pydantic models (`FacetTestsOutput`, `FacetEffectsOutput`,
+  `FacetTopGenesOutput`), whose schema is the tool's `outputSchema`. Such a tool raises `ToolError` for a
+  refusal (`_raise_on_error_text` does not look inside a `CallToolResult`). Keep descriptions short: rules
+  belong in `lib/help_content/` (reached through `explain`) or in the answer, not in the docstring. Tests:
+  the #121 section of `tests/test_mcp_api_245.py`.
 - OAuth-discovery probes (`/.well-known/oauth-*`, `/register`) are
   short-circuited by Caddy with valid JSON 404s (see `config/Caddyfile`).
 - Plot output saved to `webapp/plots/` for URL-based serving; falls back to
@@ -407,8 +414,8 @@ and `lib/config.py` (anthive.yaml loader).
 - Links a tool prints for the user's browser are absolute: `public_api_url`
   (`mcp.public_url` + `/api`, the Caddy prefix). Never print an API-relative URL.
 - Stored DE (`list_de_studies`, `de_study`, `gene_de`) is author or custom DE:
-  label it so, mark cell-level methods descriptive (`de_method_level`, the same
-  rule as the web UI's `_de_method_level`; keep the two in step) and never
+  label it so, mark cell-level methods descriptive (`de_method_level` from
+  `lib/de_labels.py`, the rule the web UI imports too) and never
   present it as replication. The all-datasets scan is cached an hour per caller.
 
 ## Hosts / ports

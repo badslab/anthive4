@@ -29,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVE_PATH = REPO_ROOT / 'bin' / 'api' / 'ant-serve'
 
 _WANTED = {
-    '_parse_size_mb', '_auto_total_memory_budget_mb', '_sql_str', '_dir_prefix',
+    '_parse_size_mb', '_auto_total_memory_budget_mb', '_dir_prefix',
     'EvictedDatabaseError', '_DbInstance', 'ConnectionPool',
     '_cells_json_chunks', '_cells_csv_chunks', '_CELLS_STREAM_CHUNK_ROWS',
     '_plot_cache_key', '_plot_db_fingerprint', 'restore_database', 'DatabaseRegistry',
@@ -56,7 +56,7 @@ def _load_serve_parts(**extra_globals) -> types.SimpleNamespace:
         'OrderedDict': OrderedDict, 'Path': Path, 'Dict': Dict, 'List': List,
         'Optional': Optional, 'Any': Any, 'log': logging.getLogger('test-ant-serve'),
         '_plot_os': os, '_plot_hashlib': __import__('hashlib'),
-        'dataset_access': __import__('dataset_access'),
+        'dataset_access': __import__('dataset_access'), 'sql_str': __import__('sql_quote').sql_str,
     }
     namespace.update(extra_globals)
     exec(compile(module, str(SERVE_PATH), 'exec'), namespace)

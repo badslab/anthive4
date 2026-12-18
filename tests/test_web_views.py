@@ -254,6 +254,63 @@ def test_author_de_calls_are_bounded_site_wide(client, monkeypatch):
     assert state["peak"] <= 2                # the dataset list is fetched before the fan-out starts
 
 
+def test_author_de_concurrent_misses_for_one_gene_share_one_fan_out(client, monkeypatch):
+    import threading
+    state = _counting_api(monkeypatch, delay=0.1)
+    browser._author_de_studies("http://testapi")               # the study scan is cached; only the gene calls race
+    state["calls"].clear()
+    answers = []
+
+    def ask():
+        answers.append(client.get("/genes/PTPRG/author-de"))
+    threads = [threading.Thread(target=ask) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert [response.status_code for response in answers] == [200, 200, 200]
+    assert len({str(response.json()["rows"]) for response in answers}) == 1
+    assert len([path for path in state["calls"] if "/de/by-gene/" in path]) == 12
+
+
+def test_author_de_answers_busy_instead_of_queueing_a_worker(client, monkeypatch):
+    import threading
+    state = _counting_api(monkeypatch)
+    assert client.get("/genes/PTPRG/author-de").status_code == 200     # cached from here on
+    full = threading.BoundedSemaphore(1)
+    full.acquire()                                                    # every place is taken
+    monkeypatch.setattr(browser, "_author_de_pending", full)
+    state["calls"].clear()
+    busy = client.get("/genes/APOE/author-de")
+    assert busy.status_code == 503 and busy.headers["Retry-After"] == "5"
+    assert busy.json() == {"gene": "APOE", "rows": [], "status": "busy", "retry_after": 5}
+    assert state["calls"] == []
+    assert client.get("/genes/PTPRG/author-de").status_code == 200     # a cached gene never needs a place
+
+
+def test_author_de_fan_out_has_a_deadline_and_partial_answers_are_not_cached(client, monkeypatch):
+    import time as time_module
+    state = _counting_api(monkeypatch)
+    browser._author_de_studies("http://testapi")
+    counting = browser._api_get
+
+    def slow_for_some(api_url, path, **kwargs):
+        if "/de/by-gene/" in path and path.startswith(("/databases/A/n5/", "/databases/A/n6/")):
+            time_module.sleep(1.0)
+        return counting(api_url, path, **kwargs)
+    monkeypatch.setattr(browser, "_api_get", slow_for_some)
+    monkeypatch.setattr(browser, "_AUTHOR_DE_DEADLINE", 0.3)
+    started = time_module.monotonic()
+    answer = client.get("/genes/PTPRG/author-de").json()
+    assert time_module.monotonic() - started < 0.9
+    assert answer["partial"] is True
+    assert answer["rows"] and all(row["db_id"] == "A/n1" for row in answer["rows"])
+    time_module.sleep(1.0)                                             # let the stragglers finish
+    state["calls"].clear()
+    client.get("/genes/PTPRG/author-de")
+    assert [path for path in state["calls"] if "/de/by-gene/" in path]  # asked again: nothing was cached
+
+
 def test_geneset_page_has_the_view_tab(client):
     text = client.get("/genesets/Study1/Exp1/DAM").text
     for marker in ('data-vtab="score"', 'data-vtab="shifts"', 'data-vtab="variability"', 'data-vtab="page"', 'id="vt-score"', 'id="vt-shifts"',
@@ -395,9 +452,15 @@ def test_view_celltype_column(name, expected):
 
 # ── effect bar, ranked shifts, genes tab ───────────────────────────────────────
 
+def _ant_esc_script():
+    """base.html's window.antEsc, the one HTML escape the page scripts call (GitLab #95)."""
+    text = (_WEB_DIR / "templates" / "base.html").read_text(encoding="utf-8")
+    return re.search(r'<script id="ant-esc">(.*?)</script>', text, re.S).group(1)
+
+
 def _effect_bar_script():
     text = (_WEB_DIR / "templates" / "_effect_bar.html").read_text(encoding="utf-8")
-    return re.search(r"<script>(.*?)</script>", text, re.S).group(1)
+    return _ant_esc_script() + "\n" + re.search(r"<script>(.*?)</script>", text, re.S).group(1)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")

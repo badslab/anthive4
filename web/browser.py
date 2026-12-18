@@ -20,8 +20,8 @@ from urllib.parse import parse_qsl, quote as url_quote, urlencode
 import contextvars
 
 import requests
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi import APIRouter, Body, Depends, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from pathlib import Path
@@ -36,6 +36,8 @@ import safe_markdown  # noqa: E402
 import celltype_groups  # noqa: E402
 import catalog_search  # noqa: E402
 import dataset_access  # noqa: E402
+import auth_rules  # noqa: E402
+from de_labels import DE_TECHNICAL_TERM, de_method_level  # noqa: E402
 from cell_level_scope import DONOR_COLUMNS  # noqa: E402
 
 from canonical_columns import is_canonical_column, strip_ant_prefix  # noqa: E402
@@ -205,7 +207,7 @@ templates.env.filters['display_value'] = display_value
 templates.env.filters['no_dash'] = lambda text: str(text if text is not None else '').replace(' \u2014 ', ': ').replace('\u2014', ', ')
 templates.env.globals['view_approved'] = view_approved
 # MA plots need a mean expression, which only the pseudobulk-style DE methods store
-templates.env.globals['de_has_mean'] = lambda method: _de_method_level(method).startswith('donor')
+templates.env.globals['de_has_mean'] = lambda method: de_method_level(method).startswith('donor')
 templates.env.globals['view_class'] = view_class
 templates.env.globals['view_tip'] = view_tip
 templates.env.globals['VIEW_PREVIEW_TIP'] = VIEW_PREVIEW_TIP
@@ -3042,16 +3044,8 @@ def _is_admin(request: Request) -> bool:
     authoritative write gate): never in auth.mode none; a member of ``admins`` in Remote-Groups
     (case ignored); in basic mode, where the proxy sends no groups, a Remote-User named in
     ``auth.admins``. The proxy sets these headers from the session; un-proxied access has none.
-    This only gates SHOWING/serving the admin UI."""
-    raw_groups = request.headers.get('remote-groups') or ''
-    groups = {g.strip().lower() for g in raw_groups.split(',') if g.strip()}
-    user = request.headers.get('remote-user') or ''
-    auth = _auth_settings()
-    if auth['mode'] == 'none':
-        return False
-    if 'admins' in groups:
-        return True
-    return auth['mode'] == 'basic' and not raw_groups and bool(user) and user in auth['admins']
+    This only gates SHOWING/serving the admin UI. The rule is ``auth_rules.headers_are_admin``."""
+    return auth_rules.headers_are_admin(request.headers, _auth_settings())
 
 
 # The admin page for local Authelia accounts (doc/DESIGN_user_admin.md): on only with auth.mode authelia
@@ -3720,6 +3714,28 @@ def edit_collection_view(request: Request, browse_id: str):
         "group_id": group_id,
         "datasets": dataset_opts,
     })
+
+
+# The editors' preview (GitLab #95): the markdown body rendered by the same code as the published dataset and
+# collection pages (_store_markdown, then the plot thumbnails), so the preview equals the page. Admins only, like
+# the editors; renders, never writes.
+MARKDOWN_PREVIEW_MAX_CHARS = 200_000
+
+
+@router.post("/admin/markdown-preview", include_in_schema=False)
+def markdown_preview(request: Request, payload: Dict[str, Any] = Body(...)):
+    if not _is_admin(request):
+        return JSONResponse({'error': 'forbidden', 'message': 'Not authorized, admin only.'}, status_code=403)
+    text = payload.get('markdown')
+    if not isinstance(text, str):
+        return JSONResponse({'error': 'bad_request', 'message': 'markdown must be a string'}, status_code=400)
+    if len(text) > MARKDOWN_PREVIEW_MAX_CHARS:
+        return JSONResponse({'error': 'too_large',
+                             'message': f'more than {MARKDOWN_PREVIEW_MAX_CHARS:,} characters'}, status_code=413)
+    db_id = payload.get('db_id')
+    html_text = _expand_plot_thumbnails(_store_markdown(text), default_db=db_id if isinstance(db_id, str) and db_id
+                                        else None)
+    return JSONResponse({'html': html_text or ''}, headers={'Cache-Control': 'no-store'})
 
 
 # ── plot UI routes ─────────────────────────────────────────────────────────────
@@ -4481,18 +4497,10 @@ def _may_upload_papers(request: Request, settings: Dict[str, Any]) -> bool:
     Mirrors ant-serve's ``_require_uploader`` (which stays authoritative):
     a signed-in user in one of ``library_upload_groups``, or, when admins
     may upload, an admin by group or (basic mode, no groups) by name in
-    ``auth.admins``. Only decides whether the page SHOWS upload commands.
+    ``auth.admins``. Only decides whether the page SHOWS upload commands. The rule is
+    ``auth_rules.headers_may_upload``.
     """
-    user = request.headers.get('remote-user') or ''
-    if settings['mode'] == 'none' or not user:
-        return False
-    raw_groups = request.headers.get('remote-groups') or ''
-    groups = {g.strip().lower() for g in raw_groups.split(',') if g.strip()}
-    allowed = set(settings['upload_groups'])
-    if groups & allowed:
-        return True
-    return ('admins' in allowed and settings['mode'] == 'basic' and not raw_groups
-            and user in settings['admins'])
+    return auth_rules.headers_may_upload(request.headers, settings['upload_groups'], settings)
 
 
 def _site_base_url(request: Request, configured: str = '') -> str:
@@ -4746,10 +4754,16 @@ def gene_author_de(request: Request, gene: str):
     """
     from fastapi.responses import JSONResponse
     try:
-        rows = _gene_author_de_rows(_api_url(request), gene)
+        rows, complete = _gene_author_de_answer(_api_url(request), gene)
+    except AuthorDeBusy:
+        retry_after = int(_AUTHOR_DE_RETRY_AFTER)
+        return JSONResponse({'gene': gene, 'rows': [], 'status': 'busy', 'retry_after': retry_after},
+                            status_code=503, headers={'Retry-After': str(retry_after)})
     except Exception as error:
         print(f"API error: {error}")
         return JSONResponse({'gene': gene, 'rows': [], 'error': 'unavailable'}, status_code=502)
+    if not complete:
+        return {'gene': gene, 'rows': rows, 'partial': True}
     return {'gene': gene, 'rows': rows}
 
 
@@ -5309,6 +5323,29 @@ _AUTHOR_DE_GENE_CACHE_MAX = 512
 _author_de_gene_cache: Dict[Tuple[str, str], Tuple[float, List[Dict[str, Any]]]] = {}
 _author_de_gene_lock = threading.Lock()
 _AUTHOR_DE_GENE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}$')
+# Requests for an uncached gene, computing or waiting for one that computes, hold an ant-browse worker
+# thread each. At most _AUTHOR_DE_MAX_PENDING of them at once; the next one gets 503 "busy" at once
+# instead of a thread, so a burst of distinct gene names cannot stall the rest of the UI. Concurrent
+# requests for the same gene share one fan-out (_author_de_flights), and one fan-out stops waiting
+# after _AUTHOR_DE_DEADLINE seconds: the rows that arrived are answered as partial and not cached.
+_AUTHOR_DE_MAX_PENDING = 4
+_author_de_pending = threading.BoundedSemaphore(_AUTHOR_DE_MAX_PENDING)
+_AUTHOR_DE_DEADLINE = 40.0
+_AUTHOR_DE_RETRY_AFTER = 5.0
+_author_de_flights: Dict[Tuple[str, str], '_AuthorDeFlight'] = {}
+
+
+class AuthorDeBusy(Exception):
+    """Too many author DE requests for uncached genes at once; ask again in a few seconds."""
+
+
+class _AuthorDeFlight:
+    """One fan-out for one (visibility, gene): the first request computes, the others wait for it."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.rows: Optional[List[Dict[str, Any]]] = None
+        self.complete = False
 
 
 def _author_de_api_get(api_url: str, path: str, timeout: float) -> Any:
@@ -5353,22 +5390,10 @@ def _author_de_studies(api_url: str) -> Dict[str, List[Dict[str, Any]]]:
 _DE_PSEUDOBULK_METHODS = ('pseudobulk', 'deseq2', 'edger', 'limma', 'dream')
 
 
-def _de_method_level(method: Any) -> str:
-    """'donor' for a pseudobulk-style method name, 'cell' for a cell-level model, '' when it cannot be told."""
-    text = str(method or '').lower()
-    if 'pseudobulk' in text or text.startswith(('deseq2', 'edger', 'limma', 'dream')):
-        return 'donor or sample (pseudobulk)'
-    if text in ('glmm', 'lmem', 'wilcoxon', 'mast', 't-test', 'ttest', 'logreg', 'seurat', 'scanpy'):
-        return 'cell'
-    return ''
-
-
 # Plain labels for common DE model terms (the raw term stays in the tooltip).
 _DE_TERM_LABELS = {'sex': 'sex', 'sex_donor': 'sex of the donor', 'sex_mouse': 'sex of the host mouse', 'strain': 'host strain',
                    'genotype': 'genotype', 'treatment': 'treatment', 'cluster': 'cluster', 'condition': 'condition'}
-# Model terms a biologist cannot use directly (batches, interactions, per line or per sample terms): shown behind
-# a "technical terms" toggle.
-_DE_TECHNICAL_TERM = re.compile(r'(batch|interaction|intplus|patient|relevel|sample|mouse_id|donor_id|(^|_)line(_|$)|:)', re.I)
+# Model terms a biologist cannot use directly (de_labels.DE_TECHNICAL_TERM) are shown behind a "technical terms" toggle.
 
 
 def _de_term_label(term: Any) -> str:
@@ -5422,7 +5447,7 @@ def _other_de_view(api_url: str, db_id: str, studies: List[Dict[str, Any]], obs:
         if not isinstance(summary, dict) or 'contrasts' not in summary:
             continue
         subset = _de_subset(summary.get('subset_filter'), categorical)
-        level = _de_method_level(summary.get('method'))
+        level = de_method_level(summary.get('method'))
         cell_level = level == 'cell'
         rows = []
         for item in summary['contrasts']:
@@ -5443,7 +5468,7 @@ def _other_de_view(api_url: str, db_id: str, studies: List[Dict[str, Any]], obs:
         for row in rows:
             if not groups or groups[-1]['term'] != row['term']:
                 groups.append({'term': row['term'], 'label': _de_term_label(row['term']), 'rows': [],
-                               'technical': bool(_DE_TECHNICAL_TERM.search(str(row['term'] or '')))})
+                               'technical': bool(DE_TECHNICAL_TERM.search(str(row['term'] or '')))})
             groups[-1]['rows'].append(row)
         for group in groups:
             group['collapsed'] = len(group['rows']) > 5
@@ -5478,32 +5503,60 @@ def _plain_de_label(row: Dict[str, Any], study: Dict[str, Any]) -> str:
     return f"{term}: {contrast}" if contrast else term
 
 
-def _gene_author_de_rows(api_url: str, gene: str) -> List[Dict[str, Any]]:
-    """Author DE rows of one gene across every dataset that has DE, best adjusted p first.
+def _gene_author_de_answer(api_url: str, gene: str) -> Tuple[List[Dict[str, Any]], bool]:
+    """(rows, complete) of one gene: the author DE rows across every dataset that has DE.
 
-    A name that is not a plausible gene symbol gets no rows and makes no API call. Answers are
+    A name that is not a plausible gene symbol gets no rows and makes no API call. Complete answers are
     cached per visibility and gene for ``_AUTHOR_DE_GENE_TTL`` seconds (at most
-    ``_AUTHOR_DE_GENE_CACHE_MAX`` genes), and the per-dataset calls share the site-wide slots.
+    ``_AUTHOR_DE_GENE_CACHE_MAX`` genes), and the per-dataset calls share the site-wide slots. A miss
+    takes one of ``_AUTHOR_DE_MAX_PENDING`` places or raises ``AuthorDeBusy``; concurrent misses for
+    the same gene wait for the first one's fan-out instead of starting their own.
     """
     if not _AUTHOR_DE_GENE_RE.match(gene or ''):
-        return []
+        return [], True
     visibility = 'user' if _forwarded_identity().get('Remote-User') else 'anonymous'
     key = (visibility, gene.upper())
     with _author_de_gene_lock:
         hit = _author_de_gene_cache.get(key)
         if hit and time.time() - hit[0] < _AUTHOR_DE_GENE_TTL:
-            return [dict(row) for row in hit[1]]
-    rows = _gene_author_de_rows_uncached(api_url, gene)
-    with _author_de_gene_lock:
-        if len(_author_de_gene_cache) >= _AUTHOR_DE_GENE_CACHE_MAX:
-            oldest = min(_author_de_gene_cache, key=lambda cache_key: _author_de_gene_cache[cache_key][0])
-            _author_de_gene_cache.pop(oldest, None)
-        _author_de_gene_cache[key] = (time.time(), rows)
-    return [dict(row) for row in rows]
+            return [dict(row) for row in hit[1]], True
+    if not _author_de_pending.acquire(blocking=False):
+        raise AuthorDeBusy()
+    try:
+        with _author_de_gene_lock:
+            hit = _author_de_gene_cache.get(key)
+            if hit and time.time() - hit[0] < _AUTHOR_DE_GENE_TTL:
+                return [dict(row) for row in hit[1]], True
+            flight = _author_de_flights.get(key)
+            leader = flight is None
+            if leader:
+                flight = _author_de_flights[key] = _AuthorDeFlight()
+        if not leader:
+            flight.done.wait(_AUTHOR_DE_DEADLINE + 5)
+            if flight.rows is None:          # the first request failed or is still running
+                raise AuthorDeBusy()
+            return [dict(row) for row in flight.rows], flight.complete
+        try:
+            rows, complete = _gene_author_de_rows_uncached(api_url, gene)
+            flight.rows, flight.complete = rows, complete
+            if complete:
+                with _author_de_gene_lock:
+                    if len(_author_de_gene_cache) >= _AUTHOR_DE_GENE_CACHE_MAX:
+                        oldest = min(_author_de_gene_cache, key=lambda cache_key: _author_de_gene_cache[cache_key][0])
+                        _author_de_gene_cache.pop(oldest, None)
+                    _author_de_gene_cache[key] = (time.time(), rows)
+        finally:
+            with _author_de_gene_lock:
+                _author_de_flights.pop(key, None)
+            flight.done.set()
+        return [dict(row) for row in rows], complete
+    finally:
+        _author_de_pending.release()
 
 
-def _gene_author_de_rows_uncached(api_url: str, gene: str) -> List[Dict[str, Any]]:
-    from concurrent.futures import ThreadPoolExecutor
+def _gene_author_de_rows_uncached(api_url: str, gene: str) -> Tuple[List[Dict[str, Any]], bool]:
+    """(rows, complete): rows of the datasets that answered within ``_AUTHOR_DE_DEADLINE`` seconds."""
+    from concurrent.futures import ThreadPoolExecutor, wait
     studies_by_db = _author_de_studies(api_url)
     titles = {}
     try:
@@ -5534,10 +5587,17 @@ def _gene_author_de_rows_uncached(api_url: str, gene: str) -> List[Dict[str, Any
                 'target': study.get('target') or 'gene',
             })
         return out
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        collected = [row for rows in pool.map(_with_request_identity(rows_of), list(studies_by_db)) for row in rows]
+    pool = ThreadPoolExecutor(max_workers=6)
+    try:
+        worker = _with_request_identity(rows_of)
+        futures = [pool.submit(worker, db_id) for db_id in studies_by_db]
+        finished, unfinished = wait(futures, timeout=_AUTHOR_DE_DEADLINE)
+    finally:
+        # Never wait for stragglers: queued calls are dropped, running ones end with their own timeout.
+        pool.shutdown(wait=False, cancel_futures=True)
+    collected = [row for future in futures if future in finished for row in future.result()]
     collected.sort(key=lambda row: (row['padj'] if row['padj'] is not None else 2.0))
-    return collected[:200]
+    return collected[:200], not unfinished
 
 
 # ── drilldown facet derivation ─────────────────────────────────────────────

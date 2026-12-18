@@ -420,11 +420,7 @@
   var found = [], missing = [];
 
   // ── helpers ─────────────────────────────────────────────────────────────────
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
-  }
+  function esc(s) { return window.antEsc(s); }
   function num(x, d) {
     d = d == null ? 2 : d;
     return (x == null || isNaN(x)) ? '-' : Number(x).toFixed(d);

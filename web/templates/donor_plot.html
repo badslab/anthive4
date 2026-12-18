@@ -50,7 +50,7 @@
   var box = document.getElementById('dp-img'), caption = document.getElementById('dp-caption'), summary = document.getElementById('dp-summary');
   var adjusted = document.getElementById('dp-adjusted');
   var current = null;
-  function esc(text) { return String(text == null ? '' : text).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function esc(text) { return window.antEsc(text); }
   // the API caption, readable: no code spans, every sentence starts with a capital
   function cleanCaption(text) {
     return String(text).replace(/`adjusted=true`/g, 'the adjusted option').replace(/`([^`]*)`/g, '$1')

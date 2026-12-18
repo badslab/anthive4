@@ -63,7 +63,7 @@
       groupEl = document.getElementById('sc-group'),
       metaEl = document.getElementById('sc-meta');
 
-  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function esc(s) { return window.antEsc(s); }
 
   function render(d) {
     if (d.group) { groupEl.textContent = String(d.group).replace(/_/g, ' '); groupEl.style.display = ''; }

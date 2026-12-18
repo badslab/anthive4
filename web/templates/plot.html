@@ -1927,7 +1927,7 @@
   // stripped label plus a facet pill; everything else is plain-escaped text.
   // The actual `value` submitted to the API always stays the raw ant_* name.
   function formatColLabel(name) {
-    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function(c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+    function esc(s) { return window.antEsc(s); }
     if (!name || !name.startsWith('ant_') || (window.antUi && !window.antUi.facets)) return esc(name);
     var tag = name.slice(4);
     return '<span class="facet-col" title="facet annotation `' + esc(name) + '`, standardised across datasets">'

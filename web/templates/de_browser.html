@@ -171,10 +171,7 @@
   // HTML-escape for text and attribute values interpolated into innerHTML.
   // Term, contrast and gene names come from the server and from the URL
   // (?term=, ?contrast=), so none of them may be read as markup (GitLab #6).
-  function esc(value) {
-    return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-  }
+  function esc(value) { return window.antEsc(value); }
 
   // ── selection state (also reflected in the URL for shareable links)
   let curTerm = null, curContrast = null, offset = 0, lastCount = 0;

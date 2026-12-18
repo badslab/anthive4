@@ -130,7 +130,7 @@
   #save-toast.err { background: #dc2626; }
 </style>
 
-{% from "_macros.html" import breadcrumb %}
+{% from "_macros.html" import breadcrumb, markdown_preview_js %}
 {{ breadcrumb([
     (group_id, "/browse/" ~ (group_id | urlencode)),
     (file_id, "/browse/" ~ (group_id | urlencode) ~ "/" ~ (file_id | urlencode)),
@@ -258,13 +258,14 @@
 <div id="ed-error" class="plot-status"></div>
 <div id="save-toast"></div>
 
+{{ markdown_preview_js() }}
 <script>
 (function () {
   const DB_ID = {{ db_id|tojson }};
   const SRC = '/api/databases/' + DB_ID.split('/').map(encodeURIComponent).join('/') + '/source';
   const OBS_SUMMARY_URL = '/api/databases/' + DB_ID.split('/').map(encodeURIComponent).join('/') + '/obs_summary';
   const API_CONFIG_URL  = '/api/admin/api-config/' + DB_ID.split('/').map(encodeURIComponent).join('/');
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const esc = window.antEsc;
 
   // Whitelist of editable fields, split by tab (all round-tripped via /source
   // PUT). Every field also carries its tab so the "dirty" indicator on the
@@ -298,25 +299,16 @@
         errBox  = document.getElementById('ed-error'),
         toastEl = document.getElementById('save-toast');
 
-  function inline(s) {
-    return s.replace(/`([^`]+)`/g, '<code>$1</code>')
-            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-            .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-            .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (m, t, u) => /^https?:\/\//.test(u) ? '<a href="' + esc(u) + '" target="_blank" rel="noopener">' + t + '</a>' : t);
-  }
-  function md(src) {
-    return esc(src).split(/\n{2,}/).map(blk => {
-      const h = blk.match(/^\s*(#{1,3})\s+(.*)$/);
-      if (h) return '<h' + h[1].length + '>' + inline(h[2]) + '</h' + h[1].length + '>';
-      if (/^\s*[-*]\s/.test(blk)) return '<ul>' + blk.split(/\n/).map(l => '<li>' + inline(l.replace(/^\s*[-*]\s+/, '')) + '</li>').join('') + '</ul>';
-      return '<p>' + inline(blk).replace(/\n/g, '<br>') + '</p>';
-    }).join('');
-  }
   const mdToggle = document.getElementById('md-toggle');
   let previewing = false;
   mdToggle.addEventListener('click', () => {
     previewing = !previewing;
-    if (previewing) { preview.innerHTML = md(body.value); preview.style.display = ''; body.style.display = 'none'; mdToggle.textContent = '✎ edit'; }
+    if (previewing) {
+      // rendered by the server like the published page (GitLab #95)
+      preview.textContent = 'rendering...'; preview.style.display = ''; body.style.display = 'none'; mdToggle.textContent = '✎ edit';
+      window.antMarkdownPreview(body.value, DB_ID).then(function (html) { if (previewing) preview.innerHTML = html; },
+        function (error) { if (previewing) preview.textContent = 'Preview failed: ' + error.message; });
+    }
     else { preview.style.display = 'none'; body.style.display = ''; mdToggle.textContent = '👁 preview'; }
   });
   body.addEventListener('input', () => markDirty('desc'));

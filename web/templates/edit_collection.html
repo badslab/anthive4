@@ -24,7 +24,7 @@
   @media (max-width: 700px) { .ef-grid, .md-split { grid-template-columns: 1fr; } }
 </style>
 
-{% from "_macros.html" import breadcrumb %}
+{% from "_macros.html" import breadcrumb, markdown_preview_js %}
 {{ breadcrumb([
     (group_id, "/browse/" ~ (group_id | urlencode)),
     ("edit", None)
@@ -52,11 +52,12 @@
 
 <div id="ed-error" class="plot-status"></div>
 
+{{ markdown_preview_js() }}
 <script>
 (function () {
   const GROUP = {{ group_id|tojson }};
   const SRC = '/api/collections/' + encodeURIComponent(GROUP) + '/source';
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const esc = window.antEsc;
   let original = {};   // full loaded frontmatter, preserves complex keys we don't render
 
   const loading = document.getElementById('ed-loading'),
@@ -68,27 +69,16 @@
         statusEl= document.getElementById('ed-status'),
         errBox  = document.getElementById('ed-error');
 
-  // tiny markdown preview (headings / bold / italic / code / lists / links)
-  function inline(s) {
-    return s.replace(/`([^`]+)`/g, '<code>$1</code>')
-            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-            .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-            .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (m, t, u) => /^https?:\/\//.test(u) ? '<a href="' + esc(u) + '" target="_blank" rel="noopener">' + t + '</a>' : t);
-  }
-  function md(src) {
-    return esc(src).split(/\n{2,}/).map(blk => {
-      const h = blk.match(/^\s*(#{1,3})\s+(.*)$/);
-      if (h) return '<h' + h[1].length + '>' + inline(h[2]) + '</h' + h[1].length + '>';
-      if (/^\s*[-*]\s/.test(blk)) return '<ul>' + blk.split(/\n/).map(l => '<li>' + inline(l.replace(/^\s*[-*]\s+/, '')) + '</li>').join('') + '</ul>';
-      return '<p>' + inline(blk).replace(/\n/g, '<br>') + '</p>';
-    }).join('');
-  }
-  // Preview is behind a button (no live split), just a plain markdown textarea.
   const mdToggle = document.getElementById('md-toggle');
   let previewing = false;
   mdToggle.addEventListener('click', () => {
     previewing = !previewing;
-    if (previewing) { preview.innerHTML = md(body.value); preview.style.display = ''; body.style.display = 'none'; mdToggle.textContent = '✎ edit'; }
+    if (previewing) {
+      // rendered by the server like the published page (GitLab #95)
+      preview.textContent = 'rendering...'; preview.style.display = ''; body.style.display = 'none'; mdToggle.textContent = '✎ edit';
+      window.antMarkdownPreview(body.value, null).then(function (html) { if (previewing) preview.innerHTML = html; },
+        function (error) { if (previewing) preview.textContent = 'Preview failed: ' + error.message; });
+    }
     else { preview.style.display = 'none'; body.style.display = ''; mdToggle.textContent = '👁 preview'; }
   });
 

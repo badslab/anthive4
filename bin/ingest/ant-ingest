@@ -55,7 +55,6 @@ incoming objects itself after a verified publication.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -91,6 +90,7 @@ from ingest_pipeline import (                                       # noqa: E402
     slug as ingest_slug,
 )
 from sidecar_merge import Conflict                                  # noqa: E402
+from checksum import sha256_file                                    # noqa: E402
 
 INCOMING_PREFIX = '__incoming/'
 LEGACY_STAGING_DIR_REL = '.staging'          # pre-2026-10-14 staging inside the store
@@ -310,14 +310,6 @@ def _group_into_de_plans(objects: List[dict]) -> Tuple[List[DEPlan], List[str]]:
 def _download(client, bucket: str, key: str, dest: Path) -> None:
     """Download via the shared helper (resumable range GETs for files of 1 GB or more)."""
     _pipeline_download(client, bucket, key, dest)
-
-
-def _sha256_file(path: Path) -> str:
-    sha = hashlib.sha256()
-    with open(path, 'rb') as handle:
-        for chunk in iter(lambda: handle.read(2 ** 20), b''):
-            sha.update(chunk)
-    return sha.hexdigest()
 
 
 def _parse_sidecar_keys(text: str) -> Dict[str, str]:
@@ -769,7 +761,7 @@ def _process_de(
     incoming_text = staged_mus.read_text(encoding='utf-8', errors='replace')
     incoming_meta = _parse_sidecar_keys(incoming_text)
     declared_sha = incoming_meta.get('sha256', '')
-    actual_sha = _sha256_file(staged_data)
+    actual_sha = sha256_file(staged_data)
     if declared_sha and declared_sha != actual_sha:
         result.status = 'failed'
         result.detail = (
@@ -803,7 +795,7 @@ def _process_de(
     catalog_mus = de_sources_dir / (plan.basename + '.mus')
 
     if catalog_data.exists():
-        existing_sha = _sha256_file(catalog_data)
+        existing_sha = sha256_file(catalog_data)
         if existing_sha != actual_sha:
             result.status = 'conflict'
             result.detail = (
