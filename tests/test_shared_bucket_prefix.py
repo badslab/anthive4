@@ -300,3 +300,41 @@ def test_check_exits_zero_with_only_advice(ant_stack, capsys):
     out = capsys.readouterr().out
     assert '  WARNING  [s3_prefix_empty] empty prefix' in out and '  PROBLEM  real problem' in out
     assert ant_stack.failing_for_check([advice]) == []
+
+
+# ── s3.shared (doc/DESIGN_shared_bucket.md) ─────────────────────────────────────────────────────────
+
+def test_s3_shared_renders_into_every_config(ant_stack, tmp_path):
+    import yaml
+    site = _stack_site(ant_stack, tmp_path, s3={**S3_ON, 'prefix': 'intern',
+                                                'shared': {'enabled': True, 'gc_grace_days': 45}})
+    stack = ant_stack.render(site, quiet=True)
+    for name in ant_stack._config_roles(site).values():
+        rendered = yaml.safe_load((stack / name).read_text())
+        assert rendered['shared_bucket'] == {'enabled': True, 'gc_grace_days': 45, 'refs_max_age_days': 7}
+        settings = config.get_shared_bucket_settings(rendered)
+        assert settings['enabled'] is True and settings['gc_grace_days'] == 45
+
+
+def test_s3_shared_defaults_off_and_bad_values_refused(ant_stack, tmp_path):
+    site = _stack_site(ant_stack, tmp_path, s3=S3_ON)
+    assert site['s3']['shared'] == {'enabled': False, 'gc_grace_days': 30, 'refs_max_age_days': 7}
+    assert ant_stack.shared_registry_advice(site) == []
+    for number, bad in enumerate(({'gc_grace_days': 0}, {'refs_max_age_days': 0}, {'gc_grace_days': 'soon'})):
+        folder = tmp_path / f'bad{number}'
+        folder.mkdir()
+        with pytest.raises(ant_stack.SiteError):
+            _stack_site(ant_stack, folder, s3={**S3_ON, 'shared': bad})
+
+
+def test_unreadable_registry_is_advice(ant_stack, tmp_path, monkeypatch):
+    site = _stack_site(ant_stack, tmp_path, s3={**S3_ON, 'shared': {'enabled': True}})
+    broken = FakeS3()
+    broken.list_error = RuntimeError('AccessDenied')
+    monkeypatch.setattr(ant_stack, 'SHARED_PROBE_CLIENT', lambda _site: broken)
+    advice = ant_stack.shared_registry_advice(site)
+    assert [item.id for item in advice] == ['shared_registry_unreadable']
+    assert advice[0].scope == ant_stack.ADVICE_SCOPE and ant_stack.failing_for_check(advice) == []
+    assert 'refuses every S3 delete' in advice[0]          # a root site: no prefix
+    monkeypatch.setattr(ant_stack, 'SHARED_PROBE_CLIENT', lambda _site: FakeS3())
+    assert ant_stack.shared_registry_advice(site) == []

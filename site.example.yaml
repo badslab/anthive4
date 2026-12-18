@@ -310,6 +310,15 @@ s3:
   #          s3_read_access_key_id and s3_read_secret_access_key
   #   write  the api gets the read-write keys (only for library.s3_autopush)
   api_access: none
+  # Datasets that several sites on this bucket use, stored once below _shared/ (`ant shared publish` and
+  # `ant shared adopt`; doc/DEPLOY_CONTAINERS.md, "Sharing a dataset between sites"). With enabled: true the
+  # site registers itself in _shared/_sites/ and writes its list of shared folders in use with every catalogue
+  # manifest; `ant shared gc` deletes nothing while a registered site's list is missing or old. Turn it on for
+  # every site on a bucket that holds shared datasets. A single site on its own bucket leaves it off.
+  shared:
+    enabled: false
+    gc_grace_days: 30         # an unused shared folder is deleted this many days after the gc first saw it unused
+    refs_max_age_days: 7      # the gc stops when any registered site's list is older than this
 
 resources:
   server_threads: 8           # DuckDB threads per open dataset (ant-serve)
