@@ -757,10 +757,12 @@ uv run --with pytest --with fastapi --with httpx --with jinja2 \
        env PYTHONPATH=lib python -m pytest tests/test_web_browser.py -q
 ```
 
-`playwright` is for the one headless-browser test
-(`test_de_browser_hostile_names_render_as_text_in_a_real_browser`, GitLab #6
-DOM XSS guard). It skips itself when playwright or its chromium build is
-missing. Pin the playwright version to one whose chromium build is already in
+`playwright` is for the headless-browser tests with hostile names (DOM XSS
+guards): `test_de_browser_hostile_names_render_as_text_in_a_real_browser`
+(GitLab #6), `test_plot_autocomplete_hostile_gene_renders_as_text_in_a_real_browser`
+(#69) and `test_dataset_categorical_hostile_values_render_as_text_in_a_real_browser`
+(#92, the Categorical tab's top values). They skip themselves when playwright
+or its chromium build is missing. Pin the playwright version to one whose chromium build is already in
 `~/.cache/ms-playwright` (1.62.0 matches the cached build on the dev box; a
 newer playwright wants a newer build and the test then skips), or run
 `uv run --with playwright==<v> python -m playwright install chromium` once.

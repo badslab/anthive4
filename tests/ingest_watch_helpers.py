@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -47,6 +48,8 @@ class FakeS3:
         self.if_match_supported = True
         self.copy_error: Optional[Exception] = None
         self.before_delete = None           # hook(key) called right before a delete is decided
+        self.range_calls: List[tuple] = []  # (key, Range) of every ranged GET
+        self.fail_ranges_after: Optional[int] = None
 
     def put(self, key: str, body: bytes, mtime: Optional[float] = None, metadata: Optional[dict] = None) -> str:
         etag = hashlib.md5(body).hexdigest()
@@ -81,9 +84,34 @@ class FakeS3:
         return {'ETag': f'"{obj["etag"]}"', 'ContentLength': len(obj['body']), 'Metadata': dict(obj['metadata'])}
 
     def download_file(self, bucket: str, key: str, dest: str, Config: Any = None) -> None:  # noqa: N803
+        """As boto3: the bytes go to a temporary file next to ``dest``, which is then renamed over it, so a
+        download never writes into an inode that ``dest`` shares through a hard link (GitLab #92)."""
         self.calls.append(('download', key))
-        Path(dest).parent.mkdir(parents=True, exist_ok=True)
-        Path(dest).write_bytes(self.objects[key]['body'])
+        target = Path(dest)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(target.name + '.' + hashlib.md5(key.encode()).hexdigest()[:8])
+        partial.write_bytes(self.objects[key]['body'])
+        os.replace(partial, target)
+
+    def get_object(self, Bucket: str, Key: str, Range: Optional[str] = None,  # noqa: N803
+                   IfMatch: Optional[str] = None) -> Dict[str, Any]:  # noqa: N803
+        """A GET with an optional ``bytes=start-end`` range (the resumable pull). ``fail_ranges_after`` makes
+        every ranged GET after that many fail, as an interrupted connection would."""
+        if Key not in self.objects:
+            raise S3Error('NoSuchKey')
+        obj = self.objects[Key]
+        if IfMatch is not None and f'"{obj["etag"]}"' != IfMatch:
+            raise S3Error('PreconditionFailed')
+        body = obj['body']
+        if Range is not None:
+            self.range_calls.append((Key, Range))
+            if self.fail_ranges_after is not None and len(self.range_calls) > self.fail_ranges_after:
+                raise S3Error('RequestTimeout')
+            start, end = (int(part) for part in Range.split('=', 1)[1].split('-'))
+            body = body[start:end + 1]
+        self.calls.append(('get', Key))
+        return {'Body': io.BytesIO(body), 'ETag': f'"{obj["etag"]}"', 'ContentLength': len(body),
+                'Metadata': dict(obj['metadata'])}
 
     def upload_file(self, src: str, bucket: str, key: str, Config: Any = None, ExtraArgs: Any = None) -> None:  # noqa: N803
         self.calls.append(('upload', key))
