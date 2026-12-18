@@ -5,6 +5,7 @@
 #   "pyyaml>=6.0",
 #   "bcrypt>=4.1",
 #   "ruamel.yaml",
+#   "boto3",
 # ]
 # ///
 """ant-stack: deploy anthive as a docker compose stack from one site.yaml.
@@ -2135,8 +2136,9 @@ def shared_bucket_advice(site: dict) -> list[str]:
     return advice
 
 
-#: the S3 client factory ``shared_registry_advice`` probes with (tests put a fake here; ant-stack has no boto3
-#: dependency, so the default imports it lazily and the advice says so when it is missing)
+#: the S3 client factory ``shared_registry_advice`` probes with (tests put a fake here). boto3 is in the script
+#: header (2.52.1: without it the probe never ran on a host); the import stays lazy so the other commands
+#: do not pay for it, and the advice says so when it is missing
 SHARED_PROBE_CLIENT = None
 
 

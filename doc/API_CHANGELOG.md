@@ -29,6 +29,10 @@ the spec drifting away from the running code.
 
 ---
 
+## 2.52.1 (2026-12-18)
+
+No REST or MCP change. Fixes: `ant-stack check` carries boto3 for its registry probe; `ant shared drop-own-copy` runs on a host (no numpy import).
+
 ## 2.52.0 (2026-12-18)
 
 No REST or MCP change. Clients (pyvark, vark, the skills) need no update.
