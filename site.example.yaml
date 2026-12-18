@@ -141,7 +141,8 @@ ports:
 run_as:
   # UID/GID the anthive containers run as. Must be able to read the data
   # stores and own state_dir. null = the user running ant-stack. Never 0:
-  # `ant-stack check` refuses containers that would run as root.
+  # every ant-stack command that renders or starts a container refuses
+  # uid 0 and gid 0 (so `sudo ant-stack ...` needs run_as).
   uid: null
   gid: null
 
