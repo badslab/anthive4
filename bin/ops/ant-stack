@@ -1563,6 +1563,10 @@ def _atomic_write(path: Path, data: bytes, mode: int = 0o644) -> None:
 # Files Caddy reads from stack/caddy/ (bind-mounted read-only): readable by every uid, because the
 # container's root may be a remapped uid. The 0700 stack/ folder keeps them private on the host.
 CADDY_FILE_MODE = 0o644
+# their folder: listable by every uid for the same reason
+CADDY_DIR_MODE = 0o755
+# seconds `up` watches Caddy after starting it: a crash loop shows as a restart or a state other than running
+CADDY_SETTLE_SECONDS = 8
 
 _STACK_LOCK_DEPTH = {'depth': 0, 'handle': None}
 
@@ -1673,8 +1677,11 @@ def _render_locked(site: dict, quiet: bool, apply: bool) -> Path:
     state = site['_state']
     stack = stack_dir(site)
     staging = staging_dir(site)
-    (staging / 'caddy').mkdir(parents=True, exist_ok=True)
-    (stack / 'caddy').mkdir(parents=True, exist_ok=True)
+    for caddy_dir in (staging / 'caddy', stack / 'caddy'):
+        caddy_dir.mkdir(parents=True, exist_ok=True)
+        # Caddy runs as root without capabilities (no DAC override): under a strict umask (077) the folder
+        # would be 0700 and every snippet unreadable, a crash loop (scratch site 2.50.0)
+        os.chmod(caddy_dir, CADDY_DIR_MODE)
     (state / 'authelia').mkdir(parents=True, exist_ok=True)
     listen, _ports, auto_https = _listen_and_ports(site)
 
@@ -2882,8 +2889,51 @@ def cmd_up(args: argparse.Namespace) -> int:
     #    it so the synced config and re-rendered snippets take effect.
     # (Authelia was already recreated with its new config in step 2.)
     run_compose(site, 'up', '-d', '--no-deps', '--force-recreate', *extra, 'caddy')
+    if not args.no_wait:
+        # Caddy has no healthcheck, so `--wait` counts a crash-looping Caddy as started
+        reason = caddy_crash_reason(site)
+        if reason:
+            raise SiteError(f"caddy is not staying up ({reason}): see `bin/ops/ant-stack logs caddy`; "
+                            f"`bin/ops/ant-stack check` warns when it cannot read {stack_dir(site) / 'caddy'}")
     _say(f"up: {site['site']['public_url']}")
     return 0
+
+
+def caddy_crash_reason(site: dict, settle: float = CADDY_SETTLE_SECONDS, sleep=time.sleep) -> str | None:
+    """Why the site's Caddy is not staying up, or None.
+
+    Samples the container's state and restart count, waits ``settle`` seconds and samples again: a state
+    other than running, or a higher restart count, is a crash loop. A docker error answers None (this
+    check must never block an `up` that worked)."""
+    try:
+        listed = subprocess.run(compose_cmd(site, 'ps', '--all', '-q', 'caddy'), capture_output=True, text=True,
+                                timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    ids = listed.stdout.split() if listed.returncode == 0 else []
+    if not ids:
+        return None
+
+    def sample() -> tuple[str, int] | None:
+        try:
+            result = subprocess.run(['docker', 'inspect', '--format', '{{.State.Status}} {{.RestartCount}}', ids[0]],
+                                    capture_output=True, text=True, timeout=30)
+            status, count = result.stdout.split()
+            return status, int(count)
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return None
+
+    first = sample()
+    if first is None:
+        return None
+    sleep(settle)
+    last = sample()
+    if last is None:
+        return None
+    restarts = last[1] - first[1]
+    if last[0] != 'running' or restarts > 0:
+        return f"state {last[0]}, {restarts} restart(s) in {settle:g} s"
+    return None
 
 
 def cmd_simple(args: argparse.Namespace) -> int:

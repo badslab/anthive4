@@ -27,7 +27,7 @@ forward_auth @api {$ANTHIVE_AUTHELIA_HOST:localhost}:{$ANTHIVE_AUTHELIA_PORT:909
 	uri /authelia/api/authz/auth-request-api
 	# AuthRequest impl needs the original URL header (Caddy doesn't
 	# send X-Original-URL by default; nginx's auth_request does).
-	header_up X-Original-URL "{anthive_original_scheme}://{http.request.host}{http.request.uri}"
+	header_up X-Original-URL "{anthive_original_scheme}://{http.request.hostport}{http.request.uri}"
 	header_up X-Original-Method "{http.request.method}"
 	copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
 }

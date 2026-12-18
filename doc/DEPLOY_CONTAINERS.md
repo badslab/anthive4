@@ -494,7 +494,8 @@ the new password works within seconds; with `auth.mode: basic` run
 
 ## 7. Check that it works
 
-- [ ] `bin/ops/ant-stack ps` shows `api`, `web`, `mcp`, `authelia` as
+- [ ] `bin/ops/ant-stack ps` shows `api`, `web`, `mcp`, `authelia` and,
+      in authelia mode with the Users page on (the default), `accounts` as
       `healthy`, `caddy` as up, and `static` as exited (it only copies files
       at start).
 - [ ] The address shows the login page when you are logged out.
@@ -502,6 +503,10 @@ the new password works within seconds; with `auth.mode: basic` run
       dataset page opens with its plots.
 - [ ] Your account menu has "Connect an MCP client" ("MCP links" once you
       have one); creating a link there works.
+- [ ] In authelia mode, as `admin`: **Users** in the menu under your name
+      asks for a second factor on the first visit (the identity check code
+      is in `<state_dir>/authelia/notification.txt` when the site has no
+      SMTP) and then lists the accounts.
 - [ ] From another machine, the API answers with a login:
       `curl -u jdoe:PASSWORD https://anthive.mylab.org:8443/api/health`.
       With `tls.mode: internal` curl does not know the site's certificate
@@ -540,7 +545,7 @@ Run these from `/srv/anthive/anthive4`.
 | lock someone out | Authelia mode: **Users**, "Disable" (their MCP links are revoked at once). Basic mode: remove them from `auth.users`, `init`, `restart caddy` |
 | get new datasets | `cd ../h5adstore && git pull && cd ../anthive4`, then `bin/ops/ant-stack ingest -- ant sync pull --include-duckdb 'Collection/*'` (a `sync_policy.mode: priority` site: `ant sync pull` without a filter or `--include-duckdb`); the pull asks the api to rescan, else `bin/ops/ant-stack restart api` |
 | see what runs | `bin/ops/ant-stack ps` |
-| read logs | `bin/ops/ant-stack logs api` (or `web`, `mcp`, `caddy`, `authelia`) |
+| read logs | `bin/ops/ant-stack logs api` (or `web`, `mcp`, `caddy`, `authelia`, `accounts`) |
 | restart one part | `bin/ops/ant-stack restart api` (several: `restart api web mcp`) |
 | change a setting | edit `site.yaml`, then `bin/ops/ant-stack check` and `bin/ops/ant-stack up` (see "After editing site.yaml") |
 | stop everything | `bin/ops/ant-stack down` (keeps data, users and settings) |
@@ -552,8 +557,9 @@ Run these from `/srv/anthive/anthive4`.
 
 **Authelia mode: the Users page.** An admin manages the site's accounts in
 the browser: **Users** in the menu under their name opens `/admin/users`.
-It lists every account, adds one from an e-mail address (the page makes a
-20-character password, shows it once with a Copy button and a ready e-mail,
+It lists every account, adds one from an e-mail address (the login is made
+from the address: `jane.doe@...` becomes `jd`, or `jdoe` when `jd` is taken;
+the page shows it; the page makes a 20-character password, shows it once with a Copy button and a ready e-mail,
 and keeps only its hash), changes groups with tick boxes, edits the name and
 e-mail, makes a new password, and disables or enables an account. There is
 no delete: a login owns deposits, artefacts, MCP links and journal entries.
@@ -580,7 +586,9 @@ in `<state_dir>/accounts/audit.log` (no passwords).
   arrives by mail. Without SMTP Authelia writes it to
   `<state_dir>/authelia/notification.txt`: read the last message there
   (`tail -n 20 /srv/anthive/state/authelia/notification.txt`) and pass the
-  code to the admin. HTTP basic on `/api` is one factor only, so scripts
+  code to the admin. After registering an app, wait for its next code
+  before you sign in with it: Authelia refuses a code that was just used.
+  HTTP basic on `/api` is one factor only, so scripts
   cannot reach `/api/admin/users`; everything else works as before.
   `auth.user_admin: one_factor` drops the second factor for the page,
   `off` removes the page and its service (see the site.yaml keys below).
@@ -1286,6 +1294,7 @@ Read every entry between your current version (top-right of the site, or
 | **2.48.0** | New logo and favicons. New front page: one search box under the logo, with browse links and, after a minute without activity, two example questions; the collection list moved to `/collections`, the front page is also at `/home`. A search button in the top bar of every page except the front page. Search also finds papers by their full text and datasets by author names. New optional `site.home_collection` opens one collection's page at `/` instead of the front page (see "Open one collection at /"). | none required. Optional: `site.home_collection`, then `ant-stack check` and `ant-stack up` |
 | **2.49.0** | Ops fixes. (1) `auth.smtp` with a `username` now really reaches Authelia: the password in `<state_dir>/authelia/secrets/smtp` is passed as `AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE` (before, password-reset mail failed to log in). (2) `ant-stack check` warns while `secrets/initial-passwords.txt` is older than a week; secrets and the Authelia user database are written to a temporary file and renamed into place. (3) The containers drop all Linux capabilities (Caddy keeps only `NET_BIND_SERVICE`) and run with `no-new-privileges`; `ant-stack check` refuses a site whose containers would run as root (uid 0, e.g. `sudo ant-stack up` without `run_as`). | with `auth.smtp.username` set: put the SMTP password in `<state_dir>/authelia/secrets/smtp`, `ant-stack check`, `ant-stack up`. Delete `secrets/initial-passwords.txt` once your users have logged in |
 | **2.50.0** | The in-app chat assistant is removed; AI use goes through the MCP server and the personal MCP links. The `/api/chat*` routes answer 404 (they already did on every site, where the assistant was off). `services.chat` in `site.yaml` and a `chat:` block in `anthive.yaml` are ignored with one warning; `secrets/chat_api_key` is no longer read. **Users page** for local accounts (authelia mode): admins add users, change groups, disable accounts and make new passwords at `/admin/users` (see "Users and groups"). (1) `up` moves the users file from `<state_dir>/authelia/users_database.yml` to `<state_dir>/authelia/users/users_database.yml` once, leaves a link at the old place and restarts Authelia; `check` reports the move as pending until then. (2) A new `accounts` container (profile `accounts`) and `secrets/accounts_secret` (made by `up`). (3) By default the page needs a second factor; each admin registers an authenticator app or security key on the first visit, with a code from `notification.txt` when the site has no SMTP. Nothing else asks for a second factor. (4) `ant-adduser` and `ant-edituser` take a lock, write an audit line and no longer need the Authelia binary; `ant-edituser --disable/--enable`. (5) `secrets/proxy_secret` (made by `up`): the api takes account changes only with Caddy's voucher, and `stack/.env` becomes readable by the site user only. Basic, trusted-proxy and none sites render exactly as before. | `ant-stack check` (it says where enrolment codes go), `ant-stack pull`, `ant-stack up`. Tell your admins about the second factor, or set `auth.user_admin: one_factor` (or `off`) in `site.yaml` first. Scripts that wrote `authelia/users_database.yml` should use `ant-edituser -f <state_dir>/authelia/users/users_database.yml`. Also delete `services.chat` from `site.yaml`, and `secrets/chat_api_key` if you have one; `<state_dir>/chat_history.db` holds the old conversations, if any; delete it when you no longer need them |
+| **next release** | Fixes from the 2.50.0 scratch-site check. (1) `render` makes `stack/caddy` 0755 whatever the umask: under umask 077 it was 0700 and Caddy (root without capabilities) crash-looped. (2) `up` watches Caddy for a few seconds after starting it and fails with a hint when it does not stay up (Caddy has no healthcheck, so `--wait` counted a crash loop as started). (3) The sign-in redirect after an `/api/*` request keeps the port. | none required; a site that hit (1) runs `ant-stack render` and `ant-stack restart caddy` |
 
 #### Upgrading to 2.41.0
 
@@ -1356,6 +1365,7 @@ catalogue from git.
 | `check`: s3.enabled ... missing or empty | S3 key files not filled | step 4, the two `nano` lines |
 | `check`: port already in use | something else listens there | pick another `ports.https` and change `public_url` to match |
 | `check`: the containers would run as root (uid 0) | `ant-stack` ran under `sudo` (or as root) and `run_as` is not set | run it as the user that owns the stores, or set `run_as.uid` / `run_as.gid` in `site.yaml` |
+| `check`: Caddy may not be able to read `.../stack/caddy` (folder needs o+rx), or `up` says caddy is not staying up | `ant-stack` ran under a strict umask (077) before 2.50.1, so `stack/caddy` is 0700; Caddy runs as root without capabilities and cannot read it | `bin/ops/ant-stack render` (it resets the folder to 0755 since 2.50.1; before, `chmod 755 <state_dir>/stack/caddy`), then `bin/ops/ant-stack restart caddy` |
 | `check`: store not readable by uid | the data folder belongs to someone else | `sudo chown -R $USER /srv/anthive`, or set `run_as` |
 | browser: "connection is not private" | the site signs its own certificate | continue once, or trust it (see Certificates), or use `tls.mode: acme` |
 | `up` stops after a few minutes with `container ...-api-1 is unhealthy`, and `logs api` says `Found 0 databases` | release 2.45.1 with an empty store: its api never reports healthy without a dataset (fixed in 2.46.0) | upgrade, or clone the h5adstore and pull a collection, or add a dataset of your own (step 1, "Without access") |
