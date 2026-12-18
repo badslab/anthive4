@@ -17,7 +17,8 @@ What the gate refuses to delete:
   still deletes below its own prefix (no other site may live inside it) and logs a warning.
 
 Writes below ``_shared/``: data folders are create-only and immutable (HEAD first, conditional write with
-``IfNoneMatch`` where the call takes it, then a HEAD that checks size and sha256), a site writes only its own
+``IfNoneMatch`` where the call takes it (Hetzner accepts and ignores it, so the HEAD is the real check), then a HEAD
+that checks size and sha256), a site writes only its own
 registry record ``_shared/_sites/<site_id>.json``, and only the gc writes ``_shared/_gc/``.
 """
 from __future__ import annotations

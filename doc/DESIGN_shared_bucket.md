@@ -111,6 +111,10 @@ Why this layout:
   with `IfNoneMatch: '*'` where the store takes it, and verifies size and the `sha256` metadata by HEAD
   afterwards. When the key exists with the same sha256 the write is skipped, otherwise refused. The HEAD then
   write order has a race, but the only writer that could win it writes the same bytes.
+  Hetzner Object Storage (fsn1, probed 2026-12-18) accepts `IfNoneMatch: '*'` on PutObject and CopyObject and
+  then ignores it: the second write replaced the object without an error. `CopySourceIfMatch` does work (a
+  wrong ETag gives 412). So on that store the protection is the HEAD before the write, the content-derived
+  key and bucket versioning, not the conditional header; the code must never rely on a 412 from it.
 - **The manifest goes last.** It lists every file with sha256, size and mtime, plus the `.md`, `.h5ad.mus` and
   group `index.md` texts at publication, so a site can adopt from the bucket alone. A folder without a valid
   manifest is incomplete; nothing points at it, and the gc removes it after the grace period.

@@ -1141,6 +1141,61 @@ every delete while it cannot read that registry (a prefixed site still deletes b
 refused delete is logged with the code `S3GateRefused` and the key stays. The sites trust each other's key pairs:
 the gate stops mistakes in Anthive's own tools, not a person with the keys and the aws command.
 
+#### Setting up several sites on one server and one bucket
+
+The usual layout is one server running several sites (for example a public `anthive` site and an `intern`
+site) that keep their data in one bucket and share some datasets. The sites trust each other: they run on the
+same host, as the same user, with the same key pair. Set it up once like this.
+
+1. **One checkout, one site file per site.** Keep the anthive4 checkout at the release tag and give each site
+   its own file, for example `/srv/anthive/sites/anthive.yaml` and `/srv/anthive/sites/intern.yaml`. Name the
+   file in every `ant-stack` command, cron job and systemd unit, with `--site <file>` or `ANTHIVE_SITE=<file>`;
+   without it `ant-stack` reads `./site.yaml`.
+2. **What each site has of its own.** In each site file:
+   - `site.name`: the compose project name, the container prefix and the site's id in the bucket (deposit
+     staging folder, `_shared/_sites/<name>.json`). Two sites never share a name.
+   - `site.public_url` and `hostnames`, and the ports: `ports.https` (or `ports.http`) and `ports.tools` must
+     differ between the sites, or the second `up` fails on a port in use.
+   - `state_dir` (secrets, logins, deposits, logs): never shared.
+   - `data.h5adstore`: its own clone of its h5adstore repo. The `.md` files there decide what the site serves.
+   - `s3.prefix`: its own, for example `anthive` and `intern`. Neither may lie inside the other, and no group
+     folder of one site may be named like another site's prefix. At most one site may keep an empty prefix (the
+     bucket root); `check` warns about it (`[s3_prefix_empty]`).
+3. **What the sites share.** The same `s3.endpoint`, `s3.bucket` and key pair, the same `images.tag` (upgrade
+   all sites on a bucket together: a site on 2.51.0 or older does not know the delete gate or the registry),
+   and the same `run_as` user, which must be able to read every store. For hard-linked shared datasets
+   (step 7) the stores must sit on one file system, and each site lists the other sites' stores in
+   `data.extra_mounts`, so the files are visible at the same path inside its containers.
+4. **The bucket, once.** Turn on versioning and the lifecycle rules ("Bucket versioning and lifecycle" below)
+   before the first dataset is shared. That is the undo for every mistake the gate cannot stop.
+5. **Sharing on, on every site.** Set `s3.shared.enabled: true` in each site file, then on each site:
+   `bin/ops/ant-stack --site <file> check`, `up`, and `ingest -- ant write-manifest`. Each site then has a
+   record in `_shared/_sites/` and a list of the shared folders it uses. `bin/ops/ant-stack --site <file>
+   ingest -- ant shared status` on any site must now list every site with a list less than a day old.
+6. **Schedule two jobs.** Every site needs its list renewed more often than `s3.shared.refs_max_age_days`
+   (default 7), or the gc stops deleting: a daily `ant write-manifest` per site does it. One site, and only
+   one, runs the gc weekly. With cron, as the `run_as` user, after the PATH and flock lines of
+   `config/examples/anthive-sync.cron.example`:
+
+   ```
+   15 3 * * *  <REPO_PATH>/bin/ops/ant-stack --site /srv/anthive/sites/anthive.yaml ingest -- ant write-manifest
+   20 3 * * *  <REPO_PATH>/bin/ops/ant-stack --site /srv/anthive/sites/intern.yaml ingest -- ant write-manifest
+   30 4 * * 0  <REPO_PATH>/bin/ops/ant-stack --site /srv/anthive/sites/anthive.yaml ingest -- ant shared gc --apply
+   ```
+
+   With deposits on, each site also runs its own watcher (`bin/ops/ant-stack --site <file> watch`, one systemd
+   unit per site from `config/examples/anthive-ingest-watch-stack.service.example`); a watcher reads only its
+   own site's incoming folder.
+7. **Share a dataset.** On the site that has it, `ant shared publish <db_id>`; on the other site,
+   `ant shared adopt <db_id> --from <the other store's path>` (hard links, no extra space), commit the `.md`
+   files in both h5adstores and rescan both sites. The steps and options are in "Sharing a dataset between
+   sites" below.
+
+A site whose `anthive.yaml` is written by hand (a development box outside ant-stack) sets the same things by
+hand: `s3.prefix`, `shared_bucket.enabled: true` (the anthive.yaml name of `s3.shared`), and
+`datasets_deposit_site_id`, which otherwise defaults to the host name and would be the same for every site on
+the host.
+
 #### Sharing a dataset between sites
 
 A dataset that both sites serve can live once in the bucket, in an immutable folder below `_shared/`:
@@ -1218,12 +1273,12 @@ cat > lifecycle.json <<'EOF'
 {
   "Rules": [
     {
-      "ID": "anthive-recovery-window",
+      "ID": "anthive-undo-window",
       "Status": "Enabled",
       "Filter": {"Prefix": ""},
       "NoncurrentVersionExpiration": {"NoncurrentDays": 30},
       "Expiration": {"ExpiredObjectDeleteMarker": true},
-      "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}
+      "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 8}
     }
   ]
 }
@@ -1233,7 +1288,7 @@ aws s3api put-bucket-lifecycle-configuration --bucket <bucket> \
 ```
 
 Old versions are then kept 30 days, delete markers with no versions left behind are removed, and parts of
-uploads that never finished go after 7 days. Each push of a changed duckdb leaves the old one as a noncurrent
+uploads that never finished go after 8 days (longer than `datasets.max_open_days`). Each push of a changed duckdb leaves the old one as a noncurrent
 version for those 30 days, so count on extra storage while annotators are busy. To restore an object, list its
 versions (`aws s3api list-object-versions --bucket <bucket> --prefix <key>`) and copy the version you want
 back over the key. Object stores other than AWS differ in what they support (check
