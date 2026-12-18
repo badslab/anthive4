@@ -65,3 +65,34 @@ def test_no_smtp_or_no_username_leaves_it_unset(tmp_path, ant_stack):
     assert _authelia_env(ant_stack, site) == {}
     assert _smtp_problems(ant_stack, site) == []
 
+
+
+# ── auth.smtp.subject (2.52.2): sites that share one mailbox tell their mails apart ──────────────────
+
+
+def _rendered_subject(ant_stack, site) -> str:
+    return yaml.safe_load(ant_stack.render_authelia(site))['notifier']['smtp']['subject']
+
+
+def test_subject_defaults_to_anthive_title(tmp_path, ant_stack):
+    site = _load(ant_stack, tmp_path, SMTP)
+    assert _rendered_subject(ant_stack, site) == '[Anthive] {title}'
+
+
+def test_subject_from_site_yaml_reaches_authelia(tmp_path, ant_stack):
+    site = _load(ant_stack, tmp_path, {**SMTP, 'subject': '[Anthive intern] {title}'})
+    assert _rendered_subject(ant_stack, site) == '[Anthive intern] {title}'
+    assert not [p for p in ant_stack.check(site, running=True) if 'smtp_subject_no_title' in getattr(p, 'id', '')]
+
+
+def test_subject_must_be_one_non_empty_line(tmp_path, ant_stack):
+    import pytest
+    for index, bad in enumerate(['', '   ', 'two\nlines {title}', 'cr\r{title}', 42, 'x' * 201]):
+        with pytest.raises(ant_stack.SiteError, match='auth.smtp.subject'):
+            _load(ant_stack, tmp_path / f'bad{index}', {**SMTP, 'subject': bad})
+
+
+def test_subject_without_title_is_advice(tmp_path, ant_stack):
+    site = _load(ant_stack, tmp_path, {**SMTP, 'subject': 'Anthive intern'})
+    advice = [p for p in ant_stack.check(site, running=True) if getattr(p, 'id', '') == 'smtp_subject_no_title']
+    assert len(advice) == 1 and advice[0].scope == ant_stack.ADVICE_SCOPE

@@ -419,6 +419,14 @@ def validate_site(site: dict, path: Path) -> dict:
         raise SiteError(f"auth.user_admin must be one of {', '.join(USER_ADMIN_MODES)} "
                         f"(it only matters with auth.mode authelia)")
     site['auth']['user_admin'] = user_admin
+    smtp = site['auth'].get('smtp')
+    if isinstance(smtp, dict) and smtp.get('subject') is not None:
+        subject = smtp['subject']
+        if not isinstance(subject, str) or not subject.strip() or len(subject) > SMTP_SUBJECT_MAX:
+            raise SiteError(f"auth.smtp.subject must be a non-empty string of at most {SMTP_SUBJECT_MAX} "
+                            f"characters, for example '[Anthive intern] {{title}}'")
+        if any(char in subject for char in '\r\n\x00'):
+            raise SiteError('auth.smtp.subject must be one line (a line break would end the mail header)')
     facets_visible = site['site'].get('facets_visible')
     if facets_visible is not None and (
             not isinstance(facets_visible, list)
@@ -1321,6 +1329,17 @@ def render_caddy_servers(site: dict) -> str:
 # The SMTP password for Authelia's notifier: <state_dir>/authelia/secrets/smtp, /config/secrets/smtp inside.
 SMTP_PASSWORD_FILE = 'authelia/secrets/smtp'
 SMTP_PASSWORD_FILE_IN_AUTHELIA = '/config/secrets/smtp'
+#: Authelia's mail subject; {title} is the kind of mail (for example "Confirm your identity"). auth.smtp.subject
+#: overrides it, so two sites that send from one mailbox can be told apart.
+SMTP_SUBJECT_DEFAULT = '[Anthive] {title}'
+SMTP_SUBJECT_MAX = 200
+
+
+def smtp_subject(site: dict) -> str:
+    """The subject template Authelia's SMTP notifier uses (validated in ``validate_site``)."""
+    smtp = (site.get('auth') or {}).get('smtp')
+    subject = smtp.get('subject') if isinstance(smtp, dict) else None
+    return subject if subject is not None else SMTP_SUBJECT_DEFAULT
 
 
 def _smtp_needs_password(site: dict) -> bool:
@@ -1338,7 +1357,7 @@ def render_authelia(site: dict) -> str:
     if smtp:
         notifier = {'disable_startup_check': True, 'smtp': {
             'address': smtp['address'], 'username': smtp.get('username'),
-            'sender': smtp.get('sender'), 'subject': '[Anthive] {title}'}}
+            'sender': smtp.get('sender'), 'subject': smtp_subject(site)}}
     else:
         notifier = {'disable_startup_check': True,
                     'filesystem': {'filename': '/config/notification.txt'}}
@@ -2741,6 +2760,10 @@ def check(site: dict, running: bool = False) -> list[str]:
                 elif not _readable_by(smtp_file, uid, gid):
                     problems.append(Problem(f"{smtp_file} is not readable by uid {uid} (Authelia runs as that uid)",
                                             id='smtp_password_unreadable'))
+            if site['auth'].get('smtp') and '{title}' not in smtp_subject(site):
+                problems.append(Problem(f"auth.smtp.subject {smtp_subject(site)!r} has no {{title}}: every mail from "
+                                        f"Authelia (identity check, password reset, new device) gets the same "
+                                        f"subject", id='smtp_subject_no_title', scope=ADVICE_SCOPE))
             problems += _check_user_admin(site)
     problems += _check_s3(site)
     if (site.get('s3') or {}).get('enabled'):

@@ -1688,6 +1688,13 @@ missing or empty. Before 2.49.0 the container stack never passed this file
 to Authelia, so mail failed to log in, and Authelia's
 `disable_startup_check` hid it.
 
+Every mail Authelia sends has the subject `[Anthive] {title}`, where `{title}`
+is the kind of mail (identity check, password reset). When several sites send
+from one mailbox, give each its own with `auth.smtp.subject`, for example
+`subject: "[Anthive intern] {title}"` (since 2.52.2). It must be one line;
+`check` advises (`[smtp_subject_no_title]`) when it has no `{title}`. Run
+`ant-stack up` after a change: Authelia reads it at start.
+
 ### Internal datasets (`auth.internal_requires_auth`)
 
 A dataset whose annotation (`.h5ad.mus` or the `.env` cascade) does not say
@@ -1849,7 +1856,7 @@ resolve inside the containers.
 | `data.extra_mounts` | absolute host folders bind-mounted read-only at the same path into api, web, mcp and ingest: the targets of symlinks in your stores or library (see "A mirror with a hand-picked subset") |
 | `state_dir` | secrets, users, caches and the rendered config |
 | `scratch_dir` | disk for temporary DuckDB files and conversions (default: a docker volume) |
-| `auth.smtp` | Authelia mode only: `address`, `username`, `sender` for password-reset mail; with a `username` the password goes in `<state_dir>/authelia/secrets/smtp` (see "Login modes") |
+| `auth.smtp` | Authelia mode only: `address`, `username`, `sender` for password-reset mail, and optionally `subject` (default `[Anthive] {title}`; `{title}` is the kind of mail). Sites that send from one mailbox give each its own subject, such as `[Anthive intern] {title}`. With a `username` the password goes in `<state_dir>/authelia/secrets/smtp` (see "Login modes") |
 | `auth.internal_requires_auth` | whether datasets that are not `access: public` need a signed-in caller (default `true`; see "Internal datasets") |
 | `auth.user_admin` | Authelia mode only: the Users page for admins. `two_factor` (default: the page needs a second factor), `one_factor`, or `off` (no page, no `accounts` container; use `ant-adduser` / `ant-edituser`). See "Users and groups" |
 | `auth.*`, `tls.*`, `ports.*` | see above |

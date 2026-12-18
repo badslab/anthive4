@@ -113,6 +113,8 @@ auth:
   #   address: submission://smtp.example.org:587
   #   username: no-reply@example.org
   #   sender: "Anthive <no-reply@example.org>"
+  #   subject: "[Anthive] {title}"   # optional; {title} is the kind of mail. Give each site that sends
+  #                                  # from the same mailbox its own, e.g. "[Anthive intern] {title}"
   #   (with a username: the password goes in <state_dir>/authelia/secrets/smtp,
   #   one line, chmod 600; `ant-stack check` refuses a missing or empty file)
 
