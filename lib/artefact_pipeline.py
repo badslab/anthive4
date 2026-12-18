@@ -1722,9 +1722,10 @@ class ArtefactPublisher:
         path = md.with_suffix('.duckdb')
         key = f'{self.dataset_catalog_prefix}{md.parent.relative_to(self.store_root).as_posix()}/{path.name}'
         try:
-            # a dataset served from a shared folder gets its own copy first (lib/shared_data.py)
-            shared_data.detach_for_push(md, self.store_root, self.s3, self.bucket, self.dataset_catalog_prefix,
-                                        [path], log=self.log)
+            # a dataset served from a shared folder gets its own copy first (lib/shared_data.py); the .md loses
+            # shared_folder below, once the duckdb is verified
+            detachment = shared_data.detach_for_push(md, self.store_root, self.s3, self.bucket,
+                                                     self.dataset_catalog_prefix, [path], log=self.log)
             with writer_lock(path, timeout=600):
                 sha = sha256_file(path)
                 size = path.stat().st_size
@@ -1742,6 +1743,10 @@ class ArtefactPublisher:
             warnings.append(f'the catalog copy of {path.name} could not be verified (size or sha256); ant-sync push '
                             f'carries it later')
             return False
+        try:
+            shared_data.finish_detach(detachment, self.s3, self.bucket, log=self.log)
+        except Exception as exc:  # noqa: BLE001 - the pointer stays; the next push detaches again
+            warnings.append(f'{shared_data.SHARED_FIELD} not removed from the .md ({_code(exc)})')
         return True
 
     def _served_with_columns(self, db_id: str, specs: Sequence[Dict[str, Any]], warnings: List[str]) -> bool:

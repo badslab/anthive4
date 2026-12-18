@@ -7,13 +7,15 @@ Layout. One immutable folder per published version of a dataset::
         <basename>.duckdb
         <basename>.layer.<layer>.by_gene.parquet / .by_cell.parquet
         <basename>.scores.parquet, <basename>.de.parquet      (when the dataset has them)
+        _publisher.<site_id>.json                             (one per publishing site: .md text, mtimes)
         _manifest.json                                        (written last: the folder is complete)
 
 ``rel_dir`` is the dataset's folder in the store (``Sun2026``), ``sha12`` the first 12 hex digits of the h5ad's
 sha256 (the ``sha256`` of the ``.md``) and ``digest8`` the first 8 hex digits of the sha256 over the folder's
 file list with their sha256s. The name is derived from the content, so two sites that publish the same files
-write the same bytes to the same keys, and a changed file (new scores, a new duckdb) can never land in an
-existing folder. The ``.duckdb`` and its parquet sidecars keep their stem and sit together, as ant-serve's
+write the same bytes to the same keys (the manifest holds only names, sizes and sha256s, so its bytes are the
+same too; what differs per site goes to that site's own ``_publisher.<site_id>.json``), and a changed file (new
+scores, a new duckdb) can never land in an existing folder. The ``.duckdb`` and its parquet sidecars keep their stem and sit together, as ant-serve's
 S3 reads (``ATTACH s3://.../<stem>.duckdb``, sidecars next to it) need.
 
 Pointer. A site's dataset ``.md`` names its folder in ``shared_folder: _shared/<rel_dir>/<name>``. The pointer
@@ -22,12 +24,18 @@ makes the pointer stale by itself, and readers then use the site's own prefix ag
 
 Copy-on-write. Writers change local files only (a hard-linked file first gets its own inode,
 ``durable_io.break_hard_link``). The first push of a changed file of a shared dataset (``ant sync push``, the
-ingest pipeline, the h5ad merge, an obs-columns deposit) calls :func:`detach`: every file of the folder the
-push does not replace is copied (server side) below the site's own prefix, verified, and the ``shared_folder``
-key is removed from the site's ``.md``. Nothing is ever written into an existing ``_shared/`` folder.
+ingest pipeline, the h5ad merge, an obs-columns deposit) runs :func:`prepare_detach` before it uploads: every
+file of the folder the push does not replace is copied (server side) below the site's own prefix and verified.
+After the push is verified, :func:`finish_detach` removes the ``shared_folder`` key from the site's ``.md``, so
+a failed push leaves the pointer in place. Nothing is ever written into an existing ``_shared/`` folder.
 
-References. Each site writes ``<prefix>_catalog/shared_refs.json`` (the folders its ``.md`` files name) with
-its catalogue manifest; ``ant shared gc`` (lib/shared_gc.py) deletes only folders no registered site names.
+Own copies. :func:`publish` keeps the site's own copies below its prefix (a read-only mirror with an older
+checkout and a pending metadata update that reuses the published h5ad still read them); :func:`drop_own_copy`
+removes them as a separate step.
+
+References. Each site writes ``<prefix>_catalog/shared_refs.json`` (the folders its ``.md`` files name, and the
+folders it stopped naming with the time it did, ``released``) with its catalogue manifest; ``ant shared gc``
+(lib/shared_gc.py) deletes only folders no registered site names and none released within the grace period.
 """
 from __future__ import annotations
 
@@ -46,6 +54,10 @@ from checksum import sha256_file
 
 SHARED_FIELD = 'shared_folder'
 MANIFEST_NAME = '_manifest.json'
+PUBLISHER_PREFIX = '_publisher.'
+PUBLISHER_FORMAT = 'anthive.shared_publisher/1'
+#: how long a reference list remembers a folder it stopped naming (at least twice the gc grace period)
+RELEASED_KEEP_DAYS = 365
 MANIFEST_FORMAT = 'anthive.shared_folder/1'
 REFS_NAME = 'shared_refs.json'
 REFS_FORMAT = 'anthive.shared_refs/1'
@@ -202,8 +214,46 @@ def object_key(folder: str, name: str) -> str:
 
 
 def _file_entry(path: Path) -> Dict[str, Any]:
-    info = path.stat()
-    return {'sha256': sha256_file(path), 'size': info.st_size, 'mtime': int(info.st_mtime)}
+    """The manifest entry of a file: content only (sha256, size), the same on every site."""
+    return {'sha256': sha256_file(path), 'size': path.stat().st_size}
+
+
+def publisher_key(folder: str, site_id: str) -> str:
+    return object_key(folder, f'{PUBLISHER_PREFIX}{site_id}.json')
+
+
+def read_publishers(s3: Any, bucket: str, folder: str) -> List[Dict[str, Any]]:
+    """The ``_publisher.<site_id>.json`` records of a folder (sorted by key); unreadable ones are skipped."""
+    records: List[Dict[str, Any]] = []
+    prefix = object_key(folder, PUBLISHER_PREFIX)
+    try:
+        pages = list(s3.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=prefix))
+    except Exception:  # noqa: BLE001
+        return records
+    for key in sorted(str(obj['Key']) for page in pages for obj in page.get('Contents') or []):
+        try:
+            body = json.loads(s3.get_object(Bucket=bucket, Key=key)['Body'].read().decode('utf-8'))
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(body, dict) and body.get('format') == PUBLISHER_FORMAT:
+            records.append(body)
+    return records
+
+
+def known_mtimes(manifest: Dict[str, Any], publishers: Iterable[Dict[str, Any]] = ()) -> Dict[str, Set[int]]:
+    """{file name: mtimes a matching local file is known to have}: from the publisher records, and from the
+    entries of a manifest written before 2.50 (which carried one)."""
+    known: Dict[str, Set[int]] = {}
+    for name, entry in (manifest.get('files') or {}).items():
+        if isinstance(entry, dict) and entry.get('mtime') is not None:
+            known.setdefault(name, set()).add(int(entry['mtime']))
+    for record in publishers:
+        for name, mtime in (record.get('mtimes') or {}).items():
+            try:
+                known.setdefault(str(name), set()).add(int(mtime))
+            except (TypeError, ValueError):
+                continue
+    return known
 
 
 def read_manifest(s3: Any, bucket: str, folder: str) -> Dict[str, Any]:
@@ -250,27 +300,30 @@ def verify_folder(s3: Any, bucket: str, folder: str, manifest: Optional[Dict[str
     return manifest
 
 
-def local_file_matches(path: Path, entry: Dict[str, Any]) -> bool:
-    """The local file is the manifest's file: same size, and the recorded mtime or (when that differs) the
-    same sha256."""
+def local_file_matches(path: Path, entry: Dict[str, Any], mtimes: Iterable[int] = ()) -> bool:
+    """The local file is the manifest's file: same size, and one of the known ``mtimes`` (a publisher's, which a
+    hard link shares) or (when none fits) the same sha256."""
     try:
         info = path.stat()
     except OSError:
         return False
     if info.st_size != int(entry['size']):
         return False
-    if int(info.st_mtime) == int(entry.get('mtime') or -1):
+    if int(info.st_mtime) in set(mtimes):
         return True
     return sha256_file(path) == entry['sha256']
 
 
-def local_changes(directory: Path, basename: str, manifest: Dict[str, Any]) -> Tuple[List[Path], List[str]]:
-    """(local files that differ from the folder or are not in it, manifest names with no local file)."""
+def local_changes(directory: Path, basename: str, manifest: Dict[str, Any],
+                  publishers: Iterable[Dict[str, Any]] = ()) -> Tuple[List[Path], List[str]]:
+    """(local files that differ from the folder or are not in it, manifest names with no local file).
+    ``publishers`` (:func:`read_publishers`) supply the mtimes that spare a sha256 of an unchanged file."""
     files = manifest['files']
+    mtimes = known_mtimes(manifest, publishers)
     changed: List[Path] = []
     for path in bundle_files(directory, basename):
         entry = files.get(path.name)
-        if entry is None or not local_file_matches(path, entry):
+        if entry is None or not local_file_matches(path, entry, mtimes.get(path.name, ())):
             changed.append(path)
     missing = sorted(name for name in files if not (directory / name).exists())
     return changed, missing
@@ -308,17 +361,42 @@ def refs_key(prefix: str) -> str:
 
 
 def write_refs(s3: Any, bucket: str, prefix: str, store_root: Path, site_id: str,
-               extra: Iterable[str] = ()) -> Dict[str, Any]:
+               extra: Iterable[str] = (), keep_days: float = RELEASED_KEEP_DAYS) -> Dict[str, Any]:
     """Write this site's reference list (own prefix; ``extra`` folders count as referenced, for an adopt or
-    publish that is about to point a ``.md`` at them). Returns the body."""
+    publish that is about to point a ``.md`` at them). A folder the previous list named and this one does not
+    goes to ``released`` with the time it was let go (kept ``keep_days``): the gc counts its grace period from
+    the latest release, so a folder referenced between two gc runs is never swept early. Returns the body."""
     refs = build_refs(store_root)
     for folder in extra:
         refs.setdefault(parse_folder_key(folder).key, []).append('(pending)')
-    body = {'format': REFS_FORMAT, 'site_id': site_id, 'updated_at': _now_iso(),
-            'folders': {folder: sorted(set(paths)) for folder, paths in sorted(refs.items())}}
+    now = _now_iso()
+    try:
+        previous = read_refs(s3, bucket, prefix)
+    except SharedError:
+        previous = {}
+    released: Dict[str, str] = {}
+    cutoff = datetime.now(timezone.utc).timestamp() - keep_days * 86400
+    for folder, at in (previous.get('released') or {}).items():
+        moment = _parse_iso(at)
+        if folder not in refs and moment is not None and moment.timestamp() >= cutoff:
+            released[str(folder)] = str(at)
+    for folder in previous.get('folders') or {}:
+        if folder not in refs:
+            released[str(folder)] = now
+    body = {'format': REFS_FORMAT, 'site_id': site_id, 'updated_at': now,
+            'folders': {folder: sorted(set(paths)) for folder, paths in sorted(refs.items())},
+            'released': dict(sorted(released.items()))}
     s3.put_object(Bucket=bucket, Key=refs_key(prefix), Body=json.dumps(body, indent=2, sort_keys=True).encode('utf-8'),
                   ContentType='application/json', CacheControl='no-cache')
     return body
+
+
+def _parse_iso(text: Any) -> Optional[datetime]:
+    try:
+        moment = datetime.fromisoformat(str(text).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
 def read_refs(s3: Any, bucket: str, prefix: str) -> Dict[str, Any]:
@@ -348,7 +426,9 @@ def write_site_records(store_root: Path, s3: Any, bucket: str, cfg: Optional[Dic
     enabled = config_module.get_shared_bucket_settings(cfg)['enabled']
     if not (force or enabled or extra or build_refs(store_root)):
         return None
-    return write_refs(s3, bucket, identity.catalog_prefix, store_root, identity.site_id, extra)
+    grace = float(config_module.get_shared_bucket_settings(cfg)['gc_grace_days'])
+    return write_refs(s3, bucket, identity.catalog_prefix, store_root, identity.site_id, extra,
+                      keep_days=max(RELEASED_KEEP_DAYS, 2 * grace))
 
 
 # ── publish ─────────────────────────────────────────────────────────────────────
@@ -359,8 +439,6 @@ class PublishResult:
     folder: str
     written: List[str] = field(default_factory=list)       # keys written below the folder
     reused: List[str] = field(default_factory=list)        # keys that were there with the same content
-    removed_own: List[str] = field(default_factory=list)   # own-prefix keys removed through the gate
-    kept_own: List[str] = field(default_factory=list)
 
 
 def _verify_etag(s3: Any, bucket: str, key: str, path: Path, source_etag: str = '') -> None:
@@ -396,17 +474,35 @@ def _edit_md(md_path: Path, operations: Sequence[Dict[str, Any]]) -> None:
     atomic_write_text(md_path, apply_edits(text, list(operations)))
 
 
+def manifest_bytes(folder: str, rel_dir: str, basename: str, sha: str, files: Dict[str, Dict[str, Any]]) -> bytes:
+    """The folder's ``_manifest.json``: derived from the content alone, so every site that publishes the same
+    files writes the same bytes (a racing second write, on a store that ignores ``IfNoneMatch``, changes
+    nothing)."""
+    manifest = {'format': MANIFEST_FORMAT, 'folder': folder, 'rel_dir': rel_dir, 'basename': basename,
+                'h5ad_sha256': sha,
+                'files': {name: {'sha256': entry['sha256'], 'size': int(entry['size'])}
+                          for name, entry in sorted(files.items())}}
+    return json.dumps(manifest, indent=2, sort_keys=True).encode('utf-8')
+
+
+def _same_files(manifest: Dict[str, Any], files: Dict[str, Dict[str, Any]]) -> bool:
+    listed = {name: (str(entry.get('sha256')), int(entry.get('size', -1)))
+              for name, entry in (manifest.get('files') or {}).items()}
+    return listed == {name: (entry['sha256'], int(entry['size'])) for name, entry in files.items()}
+
+
 def publish(md_path: Path, store_root: Path, s3: Any, bucket: str, cfg: Optional[Dict[str, Any]] = None, *,
-            remove_own: bool = True, dry_run: bool = False, log: Log = print) -> PublishResult:
-    """Copy a site's dataset into an immutable ``_shared/`` folder, verify it, point the ``.md`` at it and
-    (``remove_own``) remove the site's own copies of those files through the gate.
+            dry_run: bool = False, log: Log = print) -> PublishResult:
+    """Copy a site's dataset into an immutable ``_shared/`` folder, verify it and point the ``.md`` at it. The
+    site's own copies below its prefix stay (:func:`drop_own_copy` removes them as a separate step).
 
     The local files are the source of truth (their sha256 is computed here). A file whose own-prefix object
     matches it (ETag) is copied server side; any other is uploaded. Each written object is checked by HEAD
-    (size, sha256 metadata) and ETag against the local file; the manifest is written last. The reference list
-    names the folder before the ``.md`` does, and the own copies go only after the whole folder verified
-    again. Raises SharedError when anything does not fit; a half-written folder has no manifest and no
-    reference, so the gc removes it."""
+    (size, sha256 metadata) and ETag against the local file. Then this site's ``_publisher.<site_id>.json``
+    (the ``.md``, sidecar and group ``index.md`` texts and the local mtimes) and, last, the content-derived
+    manifest; a manifest that is there already must list the same files and is not written again. The
+    reference list names the folder before the ``.md`` does. Raises SharedError when anything does not fit; a
+    half-written folder has no manifest and no reference, so the gc removes it."""
     import config as config_module  # noqa: PLC0415
     from metadata import parse_md_file  # noqa: PLC0415
 
@@ -427,6 +523,7 @@ def publish(md_path: Path, store_root: Path, s3: Any, bucket: str, cfg: Optional
     if f'{basename}.h5ad' not in names or f'{basename}.duckdb' not in names:
         raise SharedError(f'{rel_dir}/{basename}: publish needs the local .h5ad and .duckdb (pull them first)')
     files = {path.name: _file_entry(path) for path in paths}
+    mtimes = {path.name: int(path.stat().st_mtime) for path in paths}
     if files[f'{basename}.h5ad']['sha256'] != sha:
         raise SharedError(f'{rel_dir}/{basename}.h5ad has sha256 {files[basename + ".h5ad"]["sha256"][:12]}, '
                           f'the .md says {sha[:12] or "(none)"}')
@@ -440,44 +537,53 @@ def publish(md_path: Path, store_root: Path, s3: Any, bucket: str, cfg: Optional
             log(f'  would write {object_key(folder, name)}')
         return result
     gate = s3_gate.S3Gate.for_config(s3, bucket, cfg)
+    from s3_etag import etag_matches_file  # noqa: PLC0415
     for path in paths:
         entry = files[path.name]
         key = object_key(folder, path.name)
         own_key = f'{own_prefix}{rel_dir}/{path.name}'
         own_head = _head_or_none(s3, bucket, own_key)
         own_etag = str((own_head or {}).get('ETag', '')).strip('"')
-        from s3_etag import etag_matches_file  # noqa: PLC0415
         source_etag = ''
         if own_head is not None and int(own_head.get('ContentLength', -1)) == entry['size'] \
                 and own_etag and etag_matches_file(own_etag, path):
             source_etag = own_etag
             wrote = gate.copy_into_shared(own_key, key, entry['sha256'], entry['size'], own_etag,
-                                          extra_metadata={'original-mtime': str(entry['mtime'])})
+                                          extra_metadata={'original-mtime': str(mtimes[path.name])})
         else:
             wrote = gate.upload_shared(path, key, entry['sha256'], entry['size'],
-                                       extra_metadata={'original-mtime': str(entry['mtime'])})
+                                       extra_metadata={'original-mtime': str(mtimes[path.name])})
         _verify_etag(s3, bucket, key, path, source_etag)
         (result.written if wrote else result.reused).append(key)
     mus_path = directory / f'{basename}.h5ad.mus'
     index_md = directory / 'index.md'
     group_index = store_root / rel_dir.split('/', 1)[0] / 'index.md'
-    manifest = {
-        'format': MANIFEST_FORMAT, 'folder': folder, 'rel_dir': rel_dir, 'basename': basename,
-        'h5ad_sha256': sha, 'files': files, 'published_by': identity.site_id, 'published_at': _now_iso(),
-        'tool_version': s3_gate.tool_version(),
+    publisher = {
+        'format': PUBLISHER_FORMAT, 'folder': folder, 'site_id': identity.site_id, 'published_at': _now_iso(),
+        'tool_version': s3_gate.tool_version(), 'mtimes': mtimes,
         'md_text': md_path.read_text(encoding='utf-8'),
         'mus_text': mus_path.read_text(encoding='utf-8') if mus_path.is_file() else None,
         'index_md_text': (index_md if index_md.is_file() else group_index).read_text(encoding='utf-8')
         if (index_md.is_file() or group_index.is_file()) else None,
     }
-    raw = json.dumps(manifest, indent=2, sort_keys=True).encode('utf-8')
+    publisher_raw = json.dumps(publisher, indent=2, sort_keys=True).encode('utf-8')
+    record_key = publisher_key(folder, identity.site_id)
+    if _head_or_none(s3, bucket, record_key) is None:      # one per site; an earlier publish of ours stays
+        gate.put_shared(record_key, publisher_raw, hashlib.sha256(publisher_raw).hexdigest(),
+                        content_type='application/json')
+        result.written.append(record_key)
+    raw = manifest_bytes(folder, rel_dir, basename, sha, files)
     manifest_key = object_key(folder, MANIFEST_NAME)
-    existing = _head_or_none(s3, bucket, manifest_key)
-    if existing is None:
-        gate.put_shared(manifest_key, raw, hashlib.sha256(raw).hexdigest(), content_type='application/json')
-        result.written.append(manifest_key)
-    else:
-        result.reused.append(manifest_key)   # same folder name = same files; another site published it first
+    if _head_or_none(s3, bucket, manifest_key) is None:
+        try:
+            gate.put_shared(manifest_key, raw, hashlib.sha256(raw).hexdigest(), content_type='application/json')
+            result.written.append(manifest_key)
+        except s3_gate.GateRefused:
+            pass                       # another site wrote it in between: checked like any existing one below
+    if manifest_key not in result.written:
+        result.reused.append(manifest_key)
+    if not _same_files(read_manifest(s3, bucket, folder), files):
+        raise SharedError(f'{manifest_key} lists other files than this site publishes: not used')
     # the reference list names the folder before the .md does, so a gc never sees it unreferenced; the folder
     # is verified after that (a sweep that ran before the list was written would show here)
     write_site_records(store_root, s3, bucket, cfg, extra=[folder], force=True)
@@ -487,20 +593,97 @@ def publish(md_path: Path, store_root: Path, s3: Any, bucket: str, cfg: Optional
     write_site_records(store_root, s3, bucket, cfg, force=True)
     endpoint = str((cfg.get('s3') or {}).get('endpoint') or '')
     _restamp_mus(mus_path, bucket, object_key(folder, f'{basename}.h5ad'), endpoint, s3)
-    if remove_own:
-        verify_folder(s3, bucket, folder)
-        for name in sorted(files):
-            own_key = f'{own_prefix}{rel_dir}/{name}'
-            if _head_or_none(s3, bucket, own_key) is None:
-                continue
-            try:
-                gate.delete_object(own_key)
-                result.removed_own.append(own_key)
-            except s3_gate.GateRefused as exc:
-                log(f'  kept {own_key}: {exc.reason}')
-                result.kept_own.append(own_key)
-    log(f'  {len(result.written)} written, {len(result.reused)} already there, '
-        f'{len(result.removed_own)} own copies removed')
+    log(f'  {len(result.written)} written, {len(result.reused)} already there; the own copies below '
+        f'{own_prefix or "the bucket root"} stay (`ant shared drop-own-copy` removes them)')
+    return result
+
+
+# ── drop the own copies of a published dataset ──────────────────────────────────
+
+
+@dataclass
+class DropResult:
+    folder: str
+    removed: List[str] = field(default_factory=list)       # own keys deleted (or, dry run, to delete)
+    kept: List[str] = field(default_factory=list)          # own keys left, with the reason logged
+
+
+def pending_reuse(cfg: Optional[Dict[str, Any]], keys: Iterable[str]) -> List[Tuple[str, str]]:
+    """``[(deposit id, key)]`` of the pending deposits (still uploading, or uploaded and not yet live or
+    rejected) that copy one of ``keys`` in as a reused published file (``method: reuse``)."""
+    import config as config_module  # noqa: PLC0415
+    from dataset_deposit import DepositStore  # noqa: PLC0415
+    keys = sorted(set(keys))
+    if not keys:
+        return []
+    store = DepositStore.open_if_exists(config_module.get_ingest_state_dir(cfg, create=False))
+    if store is None:
+        return []
+    try:
+        placeholders = ', '.join('?' * len(keys))
+        rows = store._rows(
+            f"SELECT f.deposit_id, f.staging_key FROM files f JOIN deposits d ON d.id = f.deposit_id "
+            f"WHERE f.method = 'reuse' AND f.staging_key IN ({placeholders}) AND (d.state IN "
+            f"('uploading', 'completing') OR (d.state = 'uploaded' AND COALESCE(d.watch_state, '') NOT IN "
+            f"('live', 'rejected')))", keys)
+    finally:
+        store.close()
+    return sorted((str(row['deposit_id']), str(row['staging_key'])) for row in rows)
+
+
+def drop_own_copy(md_path: Path, store_root: Path, s3: Any, bucket: str, cfg: Optional[Dict[str, Any]] = None,
+                  *, apply: bool = False, log: Log = print) -> DropResult:
+    """Remove this site's own copies (below its catalog prefix) of a dataset whose ``.md`` points at a live
+    shared folder, through the gate. Only own objects with the size and sha256 (or ETag) of the folder's file
+    go; any other is kept and named. Refuses while a pending deposit reuses one of those keys. Before
+    ``--apply``: every read-only mirror of this site must have pulled the ``.md`` that names the folder (a
+    mirror with an older checkout reads the own copies). Dry run unless ``apply``."""
+    import config as config_module  # noqa: PLC0415
+    cfg = cfg if cfg is not None else config_module.get_config()
+    md_path = Path(md_path)
+    pointer = read_pointer(md_path, store_root)
+    if not pointer.live:
+        raise SharedError(f'{md_path.name} has no live {SHARED_FIELD} ({pointer.reason or pointer.state}): its own '
+                          f'copies are the dataset')
+    folder = pointer.folder.key
+    manifest = verify_folder(s3, bucket, folder)
+    identity = s3_gate.site_identity(cfg, bucket)
+    rel_dir = md_path.parent.resolve().relative_to(Path(store_root).resolve()).as_posix()
+    result = DropResult(folder=folder)
+    candidates: List[str] = []
+    for name, entry in sorted(manifest['files'].items()):
+        own_key = f'{identity.catalog_prefix}{rel_dir}/{name}'
+        head = _head_or_none(s3, bucket, own_key)
+        if head is None:
+            continue
+        shared_etag = str((_head_or_none(s3, bucket, object_key(folder, name)) or {}).get('ETag', '')).strip('"')
+        same = int(head.get('ContentLength', -1)) == int(entry['size']) and (
+            str((head.get('Metadata') or {}).get('sha256') or '') == entry['sha256']
+            or (shared_etag and str(head.get('ETag', '')).strip('"') == shared_etag))
+        if not same:
+            log(f'  kept {own_key}: not the file in {folder}/ (remove it by hand if it is not needed)')
+            result.kept.append(own_key)
+            continue
+        candidates.append(own_key)
+    blocking = pending_reuse(cfg, candidates)
+    if blocking:
+        raise SharedError('pending deposits reuse these files: ' + ', '.join(f'{deposit} ({key})'
+                                                                             for deposit, key in blocking)
+                          + '; drop the own copy after they are published or withdrawn')
+    gate = s3_gate.S3Gate.for_config(s3, bucket, cfg)
+    for own_key in candidates:
+        if not apply:
+            log(f'  would delete {own_key}')
+            result.removed.append(own_key)
+            continue
+        try:
+            gate.delete_object(own_key)
+            result.removed.append(own_key)
+        except s3_gate.GateRefused as exc:
+            log(f'  kept {own_key}: {exc.reason}')
+            result.kept.append(own_key)
+    log(f'{rel_dir}/{md_path.stem}: {len(result.removed)} own cop{"y" if len(result.removed) == 1 else "ies"} '
+        f'{"deleted" if apply else "would be deleted (dry run; --apply deletes)"}, {len(result.kept)} kept')
     return result
 
 
@@ -519,68 +702,144 @@ def _head_or_none(s3: Any, bucket: str, key: str) -> Optional[Dict[str, Any]]:
 # ── copy-on-write: detach before the first push of a changed file ───────────────
 
 
-def detach(md_path: Path, store_root: Path, s3: Any, bucket: str, own_prefix: str, *,
-           replacing: Iterable[str] = (), endpoint: str = '', dry_run: bool = False,
-           log: Log = print) -> Optional[str]:
-    """Make the site's own copy of a shared dataset before a push writes into its own prefix.
+@dataclass
+class Detachment:
+    """The copy phase of a detach is done: the files the push does not replace are below the own prefix. The
+    ``.md`` still names ``folder`` until :func:`finish_detach` (after the push uploaded and verified its files)."""
 
-    No ``shared_folder`` in the ``.md``: nothing to do (returns None). A live pointer: every file of the folder
-    that ``replacing`` (the file names the caller is about to push) does not name is copied server side to
-    ``<own_prefix><rel_dir>/<name>`` (pinned to the shared object's ETag) and checked by HEAD, then the key is
-    removed from the ``.md``. A stale or invalid pointer (the h5ad moved on): only the key is removed, nothing
-    is copied (the old derived files belong to the old h5ad). Never writes below ``_shared/``. Returns the
-    folder the dataset was detached from."""
+    md_path: Path
+    folder: str
+    state: str                      # the pointer state when the copy ran: live, stale or invalid
+    rel_dir: str
+    own_prefix: str
+    copied: List[str] = field(default_factory=list)
+    present: List[str] = field(default_factory=list)   # already below the own prefix with the same content
+
+
+def _own_copy_matches(head: Optional[Dict[str, Any]], entry: Dict[str, Any]) -> bool:
+    if head is None or int(head.get('ContentLength', -1)) != int(entry['size']):
+        return False
+    return str((head.get('Metadata') or {}).get('sha256') or '') == str(entry.get('sha256') or '')
+
+
+def _copy_to_own(s3: Any, bucket: str, source: str, target: str, entry: Dict[str, Any]) -> None:
+    """Server-side copy pinned to the shared object's ETag, its metadata (sha256, original-mtime) carried
+    explicitly: a managed multipart copy (above 5 GiB) does not carry metadata with ``MetadataDirective:
+    COPY``. Checked by HEAD (size and sha256)."""
+    head = s3.head_object(Bucket=bucket, Key=source)
+    condition = f'"{str(head.get("ETag", "")).strip(chr(34))}"'
+    metadata = dict(head.get('Metadata') or {})
+    metadata.setdefault('sha256', str(entry.get('sha256') or ''))
+    copy_source = {'Bucket': bucket, 'Key': source}
+    if int(entry['size']) <= SINGLE_COPY_MAX:
+        s3.copy_object(Bucket=bucket, Key=target, CopySource=copy_source, Metadata=metadata,
+                       MetadataDirective='REPLACE', CopySourceIfMatch=condition)
+    else:
+        s3.copy(copy_source, bucket, target, ExtraArgs={'Metadata': metadata, 'MetadataDirective': 'REPLACE',
+                                                        'CopySourceIfMatch': condition})
+    if not _own_copy_matches(_head_or_none(s3, bucket, target), entry):
+        raise SharedError(f'copy {target} does not have the size and sha256 of {source}: not verified')
+
+
+def prepare_detach(md_path: Path, store_root: Path, s3: Any, bucket: str, own_prefix: str, *,
+                   replacing: Iterable[str] = (), copy_stale: bool = False, dry_run: bool = False,
+                   log: Log = print) -> Optional[Detachment]:
+    """The copy phase of copy-on-write: run it before a push writes into the own prefix.
+
+    No ``shared_folder`` in the ``.md``: None. A live pointer: every file of the folder that ``replacing`` (the
+    file names the caller is about to push) does not name is copied server side to
+    ``<own_prefix><rel_dir>/<name>`` (pinned to the shared object's ETag, metadata carried, checked by HEAD);
+    a target that already holds the same size and sha256 is left alone, so a retried push copies nothing
+    twice. A stale pointer (the ``.md`` sha256 moved on) copies the same way only with ``copy_stale``: a
+    caller whose new h5ad keeps the matrix (the h5ad merge, an ingest ``update_patch``) passes it, since the
+    layer, score and DE files of the folder still fit; any other caller copies nothing (those files belong to
+    the old h5ad). An invalid pointer copies nothing. The ``.md`` is not touched here: :func:`finish_detach`
+    clears the pointer after the push. Never writes below ``_shared/``."""
     md_path = Path(md_path)
     pointer = read_pointer(md_path, store_root)
     if pointer.state == 'none':
         return None
-    folder = pointer.folder.key if pointer.folder else '(unreadable)'
-    replacing = set(replacing)
+    folder = pointer.folder.key if pointer.folder else str(_raw_pointer(md_path) or '(unreadable)')
     rel_dir = md_path.parent.resolve().relative_to(Path(store_root).resolve()).as_posix()
-    copied: List[str] = []
-    if pointer.live:
-        manifest = verify_folder(s3, bucket, folder)
-        for name, entry in sorted(manifest['files'].items()):
-            if name in replacing:
-                continue
-            source = object_key(folder, name)
-            target = f'{s3_gate.normalise_prefix(own_prefix)}{rel_dir}/{name}'
-            if target.startswith(s3_gate.SHARED_ROOT):
-                raise SharedError(f'refusing to copy into {target}: the own prefix lies below _shared/')
-            if dry_run:
-                log(f'  would copy {source} -> {target}')
-                continue
-            head = s3.head_object(Bucket=bucket, Key=source)
-            condition = f'"{str(head.get("ETag", "")).strip(chr(34))}"'
-            copy_source = {'Bucket': bucket, 'Key': source}
-            if int(entry['size']) <= SINGLE_COPY_MAX:
-                s3.copy_object(Bucket=bucket, Key=target, CopySource=copy_source, MetadataDirective='COPY',
-                               CopySourceIfMatch=condition)
-            else:
-                s3.copy(copy_source, bucket, target, ExtraArgs={'MetadataDirective': 'COPY',
-                                                                'CopySourceIfMatch': condition})
-            check = s3.head_object(Bucket=bucket, Key=target)
-            if int(check.get('ContentLength', -1)) != int(entry['size']):
-                raise SharedError(f'copy {target} has {check.get("ContentLength")} bytes, expected {entry["size"]}')
-            copied.append(target)
+    prefix = s3_gate.normalise_prefix(own_prefix)
+    detachment = Detachment(md_path, folder, pointer.state, rel_dir, prefix)
+    if (prefix + rel_dir).startswith(s3_gate.SHARED_ROOT):
+        raise SharedError(f'refusing to copy into {prefix}{rel_dir}/: the own prefix lies below _shared/')
+    if not (pointer.live or (pointer.state == 'stale' and copy_stale)):
+        return detachment
+    replacing = set(replacing)
+    manifest = verify_folder(s3, bucket, folder)
+    for name, entry in sorted(manifest['files'].items()):
+        if name in replacing:
+            continue
+        source = object_key(folder, name)
+        target = f'{prefix}{rel_dir}/{name}'
+        if dry_run:
+            log(f'  would copy {source} -> {target}')
+            continue
+        if _own_copy_matches(_head_or_none(s3, bucket, target), entry):
+            detachment.present.append(target)
+            continue
+        _copy_to_own(s3, bucket, source, target, entry)
+        detachment.copied.append(target)
+    return detachment
+
+
+def _raw_pointer(md_path: Path) -> Optional[str]:
+    from metadata import parse_md_file  # noqa: PLC0415
+    try:
+        meta, _ = parse_md_file(md_path)
+    except Exception:  # noqa: BLE001
+        return None
+    raw = (meta or {}).get(SHARED_FIELD)
+    return None if raw in (None, '') else str(raw).strip()
+
+
+def finish_detach(detachment: Optional[Detachment], s3: Any, bucket: str, *, endpoint: str = '',
+                  restamp: bool = True, dry_run: bool = False, log: Log = print) -> bool:
+    """The second phase: remove ``shared_folder`` from the ``.md``, only once the push uploaded and verified
+    every file it replaces (a failed or killed push leaves the pointer, and the next push runs both phases
+    again). Only a pointer that still names the folder the copy phase saw is removed. ``restamp`` points the
+    sidecar's ``s3_*`` block at the own h5ad when there is one. Returns True when the ``.md`` changed."""
+    if detachment is None:
+        return False
+    md_path = detachment.md_path
+    if _raw_pointer(md_path) != detachment.folder:
+        return False
     if dry_run:
         log(f'  would remove {SHARED_FIELD} from {md_path.name}')
-        return folder
+        return False
     from md_edit import delete_path  # noqa: PLC0415
     _edit_md(md_path, [delete_path([SHARED_FIELD])])
-    h5ad_target = f'{s3_gate.normalise_prefix(own_prefix)}{rel_dir}/{md_path.stem}.h5ad'
-    if pointer.live and _head_or_none(s3, bucket, h5ad_target) is not None:
+    h5ad_target = f'{detachment.own_prefix}{detachment.rel_dir}/{md_path.stem}.h5ad'
+    if restamp and _head_or_none(s3, bucket, h5ad_target) is not None:
         _restamp_mus(md_path.with_suffix('.h5ad.mus'), bucket, h5ad_target, endpoint, s3)
-    log(f'{rel_dir}/{md_path.stem}: own copy made from {folder} ({len(copied)} files copied, '
-        f'{SHARED_FIELD} removed from the .md)')
-    return folder
+    log(f'{detachment.rel_dir}/{md_path.stem}: own copy made from {detachment.folder} '
+        f'({len(detachment.copied)} files copied, {len(detachment.present)} already there; {SHARED_FIELD} '
+        f'removed from the .md)')
+    return True
+
+
+def detach(md_path: Path, store_root: Path, s3: Any, bucket: str, own_prefix: str, *,
+           replacing: Iterable[str] = (), endpoint: str = '', copy_stale: bool = False, dry_run: bool = False,
+           log: Log = print) -> Optional[str]:
+    """Both phases at once, for a caller with nothing to push in between (``replacing`` empty, or files that
+    are already below the own prefix). Returns the folder the dataset was detached from, None without a
+    pointer."""
+    detachment = prepare_detach(md_path, store_root, s3, bucket, own_prefix, replacing=replacing,
+                                copy_stale=copy_stale, dry_run=dry_run, log=log)
+    if detachment is None:
+        return None
+    finish_detach(detachment, s3, bucket, endpoint=endpoint, dry_run=dry_run, log=log)
+    return detachment.folder
 
 
 def detach_for_push(md_path: Path, store_root: Path, s3: Any, bucket: str, own_prefix: str,
-                    pushing: Iterable[Path], endpoint: str = '', log: Log = print) -> Optional[str]:
-    """:func:`detach` for a pusher that is about to upload ``pushing`` (local paths) of this dataset."""
-    return detach(md_path, store_root, s3, bucket, own_prefix, replacing={Path(path).name for path in pushing},
-                  endpoint=endpoint, log=log)
+                    pushing: Iterable[Path], copy_stale: bool = False, log: Log = print) -> Optional[Detachment]:
+    """:func:`prepare_detach` for a pusher about to upload ``pushing`` (local paths) of this dataset. The
+    pusher calls :func:`finish_detach` with the result once those uploads are verified."""
+    return prepare_detach(md_path, store_root, s3, bucket, own_prefix,
+                          replacing={Path(path).name for path in pushing}, copy_stale=copy_stale, log=log)
 
 
 # ── adopt ───────────────────────────────────────────────────────────────────────
@@ -628,6 +887,9 @@ def adopt(folder: str, store_root: Path, s3: Any, bucket: str, cfg: Optional[Dic
 
     name = parse_folder_key(folder)
     manifest = verify_folder(s3, bucket, name.key)
+    publishers = read_publishers(s3, bucket, name.key)
+    publisher = publishers[0] if publishers else {}
+    mtimes = known_mtimes(manifest, publishers)
     store_root = Path(store_root)
     directory = store_root / name.rel_dir
     md_path = directory / f'{name.basename}.md'
@@ -646,7 +908,7 @@ def adopt(folder: str, store_root: Path, s3: Any, bucket: str, cfg: Optional[Dic
             raise SharedError(f'{source_md} does not point at {name.key} (publish it there first)')
         md_text = source_md.read_text(encoding='utf-8')
     else:
-        md_text = str(manifest.get('md_text') or '')
+        md_text = str(manifest.get('md_text') or publisher.get('md_text') or '')
     if not md_text:
         raise SharedError(f'no .md text for {name.key}: give --from the store that published it')
     md_text = apply_edits(md_text, [_set_top(SHARED_FIELD, name.key)])
@@ -662,9 +924,9 @@ def adopt(folder: str, store_root: Path, s3: Any, bucket: str, cfg: Optional[Dic
     for file_name, entry in sorted(manifest['files'].items()):
         target = directory / file_name
         source = source_dir / file_name if source_dir else None
-        if target.exists() and local_file_matches(target, entry):
+        if target.exists() and local_file_matches(target, entry, mtimes.get(file_name, ())):
             continue
-        if source is not None and source.is_file() and local_file_matches(source, entry):
+        if source is not None and source.is_file() and local_file_matches(source, entry, mtimes.get(file_name, ())):
             how = _link_or_copy(source, target)
             (result.linked if how == 'linked' else result.copied).append(target)
         elif download:
@@ -673,7 +935,9 @@ def adopt(folder: str, store_root: Path, s3: Any, bucket: str, cfg: Optional[Dic
             if sha256_file(temp) != entry['sha256']:
                 temp.unlink(missing_ok=True)
                 raise SharedError(f'{file_name} downloaded with another sha256 than the manifest records')
-            os.utime(temp, (int(entry['mtime']), int(entry['mtime'])))
+            if mtimes.get(file_name):        # a publisher's mtime: the next push needs no sha256 of it
+                mtime = min(mtimes[file_name])
+                os.utime(temp, (mtime, mtime))
             os.replace(temp, target)
             result.downloaded.append(target)
         else:
@@ -683,7 +947,7 @@ def adopt(folder: str, store_root: Path, s3: Any, bucket: str, cfg: Optional[Dic
     if not group_index.exists():
         source_index = (Path(source_store) / name.rel_dir.split('/', 1)[0] / 'index.md') if source_store else None
         index_text = source_index.read_text(encoding='utf-8') if source_index is not None and source_index.is_file() \
-            else manifest.get('index_md_text')
+            else (manifest.get('index_md_text') or publisher.get('index_md_text'))
         if index_text:
             atomic_write_text(group_index, index_text)
             result.index_written = True
@@ -691,7 +955,7 @@ def adopt(folder: str, store_root: Path, s3: Any, bucket: str, cfg: Optional[Dic
     if not mus_target.exists():
         source_mus = source_dir / mus_target.name if source_dir else None
         mus_text = source_mus.read_text(encoding='utf-8') if source_mus is not None and source_mus.is_file() \
-            else manifest.get('mus_text')
+            else (manifest.get('mus_text') or publisher.get('mus_text'))
         if mus_text:
             durable_write_text(mus_target, mus_text)
     atomic_write_text(md_path, md_text)

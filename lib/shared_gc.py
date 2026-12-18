@@ -87,6 +87,13 @@ class RefsState:
     def referenced(self) -> Set[str]:
         return shared_data.referenced_folders(self.bodies.values())
 
+    def last_released(self, folder: str) -> Optional[datetime]:
+        """The latest time any site's list let ``folder`` go (``released``), None when none did."""
+        moments = [_parse_time(body.get('released', {}).get(folder)) for body in self.bodies.values()
+                   if isinstance(body.get('released'), dict)]
+        moments = [moment for moment in moments if moment is not None]
+        return max(moments) if moments else None
+
 
 def read_all_refs(s3: Any, bucket: str, now: datetime, refs_max_age_days: float) -> RefsState:
     """Read the registry (fresh, never the cache) and every registered site's reference list."""
@@ -191,13 +198,21 @@ def run(s3: Any, bucket: str, cfg: Optional[Dict[str, Any]] = None, *, apply: bo
     new_pending: Dict[str, str] = {}
     due: List[str] = []
     for folder in unreferenced:
+        # the grace period runs from the later of the mark and the last time a site's list let the folder go:
+        # a folder named again between two runs (and let go again) starts over, so it is swept only after
+        # it was unreferenced for the whole grace period
         first_seen = pending.get(folder)
+        released = refs.last_released(folder)
         if first_seen is None:
-            new_pending[folder] = _iso(now)
+            new_pending[folder] = _iso(max(now, released) if released else now)
             report.marked.append(folder)
             continue
-        new_pending[folder] = first_seen
         seen_at = _parse_time(first_seen)
+        if released is not None and released > seen_at:
+            seen_at = released
+            report.unmarked.append(folder)
+            report.marked.append(folder)
+        new_pending[folder] = _iso(seen_at)
         if now - seen_at >= grace:
             due.append(folder)
         else:
@@ -215,15 +230,28 @@ def run(s3: Any, bucket: str, cfg: Optional[Dict[str, Any]] = None, *, apply: bo
             due = []
         else:
             named_now = again.referenced
-            for folder in [folder for folder in due if folder in named_now]:
-                due.remove(folder)
-                new_pending.pop(folder, None)
-                report.unmarked.append(folder)
+            for folder in list(due):
+                released = again.last_released(folder)
+                if folder in named_now:
+                    due.remove(folder)
+                    new_pending.pop(folder, None)
+                    report.unmarked.append(folder)
+                elif released is not None and now - released < grace:
+                    due.remove(folder)
+                    new_pending[folder] = _iso(released)
+                    report.waiting[folder] = _iso(released + grace)
     for folder in due:
         if not apply:
             report.swept.append(folder)
             continue
-        keys = folders[folder]
+        # listed again now: a key written since the first listing (a publisher record, a file of a racing
+        # publish) goes too, and the manifest still goes first
+        try:
+            keys = sorted(str(obj['Key']) for page in s3.get_paginator('list_objects_v2').paginate(
+                Bucket=bucket, Prefix=folder + '/') for obj in page.get('Contents') or [])
+        except Exception as exc:  # noqa: BLE001
+            report.errors.append(f'{folder}: cannot list it again ({exc})')
+            continue
         manifest = shared_data.object_key(folder, shared_data.MANIFEST_NAME)
         ordered = ([manifest] if manifest in keys else []) + [key for key in keys if key != manifest]
         try:

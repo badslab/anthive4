@@ -1941,20 +1941,22 @@ class Pipeline:
         cfg = self.config
         store_h5ad = store_dir / f'{item.basename}{H5AD_SUFFIX}'
         store_mus = store_dir / f'{item.basename}{MUS_SUFFIX}'
+        import shared_data  # noqa: PLC0415
+        store_md = store_dir / f'{item.basename}.md'
+        derived = [store_dir / f'{item.basename}.duckdb', *sorted(store_dir.glob(f'{item.basename}.layer.*.parquet')),
+                   store_dir / f'{item.basename}.de.parquet']
+        detachment = None
+        pushed: Dict[str, Path] = {}
         try:
-            # a dataset served from a shared folder gets its own copy first (copy-on-write,
-            # lib/shared_data.py): nothing is written below _shared/, the .md loses shared_folder
-            import shared_data  # noqa: PLC0415
-            store_md = store_dir / f'{item.basename}.md'
-            pushing = [path for path in [store_h5ad if include_h5ad else None, store_dir / f'{item.basename}.duckdb',
-                                         *store_dir.glob(f'{item.basename}.layer.*.parquet'),
-                                         store_dir / f'{item.basename}.de.parquet'] if path is not None]
-            if shared_data.detach_for_push(store_md, cfg.store_root, self.s3, cfg.bucket, cfg.catalog_prefix,
-                                           pushing, endpoint=cfg.s3_endpoint or '', log=self.log):
-                for path in (store_md, store_mus):
-                    if str(path) in outcome.written:
-                        outcome.written[str(path)] = sha256_file(path)
-                self._update_resume(item, written=dict(outcome.written))
+            # a dataset served from a shared folder gets its own copy first (copy-on-write, lib/shared_data.py):
+            # the files this push does not replace are copied below the own prefix now, and the .md loses
+            # shared_folder only after the push is verified (below). Only files that exist are pushed, so only
+            # those count as replaced. An update_patch keeps the matrix: a stale pointer still copies the rest.
+            pushing = [path for path in [store_h5ad if include_h5ad else None, *derived]
+                       if path is not None and path.exists()]
+            detachment = shared_data.detach_for_push(store_md, cfg.store_root, self.s3, cfg.bucket,
+                                                     cfg.catalog_prefix, pushing, copy_stale=not include_h5ad,
+                                                     log=self.log)
             if include_h5ad:
                 key = self._catalog_key(item, store_h5ad.name)
                 self._upload(store_h5ad, key, outcome.sha256)
@@ -1971,16 +1973,47 @@ class Pipeline:
             mus_key = self._catalog_key(item, store_mus.name)
             self._upload(store_mus, mus_key)
             outcome.catalog_keys.append(mus_key)
-            for path in [store_dir / f'{item.basename}.duckdb', *sorted(store_dir.glob(f'{item.basename}.layer.*.parquet')),
-                         store_dir / f'{item.basename}.de.parquet']:
+            for path in derived:
                 if path.exists():
                     key = self._catalog_key(item, path.name)
                     self._upload(path, key)
                     outcome.catalog_keys.append(key)
+                    pushed[key] = path
         except Exception as exc:  # noqa: BLE001 - publication already happened; retried next poll
             outcome.warnings.append(f'push to the catalog failed: {exc}')
             return
         outcome.catalog_verified = self._verify_catalog(item, store_h5ad, outcome.sha256 or '', outcome)
+        if detachment is not None and outcome.catalog_verified:
+            self._finish_detach(item, outcome, detachment, pushed, store_md, store_mus, restamp=not include_h5ad)
+
+    def _finish_detach(self, item: Item, outcome: Outcome, detachment: Any, pushed: Dict[str, Path],
+                       store_md: Path, store_mus: Path, restamp: bool) -> None:
+        """Clear ``shared_folder`` once the h5ad is verified and every derived file pushed has its local size
+        on S3; otherwise the pointer stays and the next push (repush) runs both detach phases again."""
+        import shared_data  # noqa: PLC0415
+        cfg = self.config
+        for key, path in pushed.items():
+            try:
+                size = int(self.s3.head_object(Bucket=cfg.bucket, Key=key).get('ContentLength', -1))
+            except Exception:  # noqa: BLE001
+                size = -1
+            if size != path.stat().st_size:
+                outcome.warnings.append(f'{key} not verified on S3: {shared_data.SHARED_FIELD} kept in the .md')
+                return
+        mus_sha = sha256_file(store_mus) if store_mus.is_file() else None
+        try:
+            changed = shared_data.finish_detach(detachment, self.s3, cfg.bucket, endpoint=cfg.s3_endpoint or '',
+                                                restamp=restamp, log=self.log)
+            if changed and restamp and store_mus.is_file() and sha256_file(store_mus) != mus_sha:
+                self._upload(store_mus, self._catalog_key(item, store_mus.name))   # the sidecar names the own h5ad
+        except Exception as exc:  # noqa: BLE001
+            outcome.warnings.append(f'{shared_data.SHARED_FIELD} not removed from the .md ({exc})')
+            return
+        if changed:
+            for path in (store_md, store_mus):
+                if str(path) in outcome.written:
+                    outcome.written[str(path)] = sha256_file(path)
+            self._update_resume(item, written=dict(outcome.written))
 
     def repush(self, item: Item, kind: str, sha: str) -> Tuple[Optional[bool], List[str]]:
         """Retry the catalog push of a live item whose push or verification failed.

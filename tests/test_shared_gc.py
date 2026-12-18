@@ -111,6 +111,58 @@ def test_a_folder_named_again_loses_its_mark():
     assert FOLDER_B not in shared_gc.read_pending(s3, 'b')
 
 
+def test_a_folder_named_between_two_runs_starts_its_grace_period_again():
+    """Review finding 13: named and let go again between two runs (the gc never saw it named): the site's list
+    records the release, and the grace period runs from there."""
+    s3 = _bucket()
+    _run(s3, T0)
+    released_at = T0 + timedelta(days=20)
+    due = T0 + timedelta(days=31)
+    _refs(s3, 'sitea', 'siteA/', [FOLDER_A], due)
+    body = {'format': shared_data.REFS_FORMAT, 'site_id': 'siteb', 'updated_at': _iso(due), 'folders': {},
+            'released': {FOLDER_B: _iso(released_at)}}
+    s3.put(shared_data.refs_key('siteB/'), json.dumps(body).encode())
+    report = _run(s3, due)
+    assert not report.swept and report.waiting[FOLDER_B] == _iso(released_at + timedelta(days=30))
+    assert shared_gc.read_pending(s3, 'b')[FOLDER_B] == _iso(released_at)
+    assert len(s3.keys(FOLDER_B + '/')) == 3
+    later = released_at + timedelta(days=31)
+    _refs(s3, 'sitea', 'siteA/', [FOLDER_A], later)
+    body['updated_at'] = _iso(later)
+    s3.put(shared_data.refs_key('siteB/'), json.dumps(body).encode())
+    assert _run(s3, later).swept == [FOLDER_B]
+
+
+def test_write_refs_records_released_folders(tmp_path):
+    s3, md, result = _publish(tmp_path)
+    shared_data.detach(md, tmp_path / 'siteA', s3, 'b', 'siteA/', replacing=['ds.duckdb'], log=_quiet)
+    body = shared_data.write_site_records(tmp_path / 'siteA', s3, 'b', _cfg('siteA/', 'siteA'), force=True)
+    assert result.folder not in body['folders'] and result.folder in body['released']
+    again = shared_data.write_site_records(tmp_path / 'siteA', s3, 'b', _cfg('siteA/', 'siteA'), force=True)
+    assert again['released'][result.folder] == body['released'][result.folder]     # the first release time stays
+
+
+def test_the_sweep_lists_the_folder_again(monkeypatch):
+    """Review finding 13: a key written after the first listing (a publisher record) is deleted too."""
+    s3 = _bucket()
+    _run(s3, T0)
+    due = T0 + timedelta(days=31)
+    _refs(s3, 'sitea', 'siteA/', [FOLDER_A], due)
+    _refs(s3, 'siteb', 'siteB/', [], due)
+    original = shared_gc.read_all_refs
+    calls = []
+
+    def late_writer(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            s3.put(f'{FOLDER_B}/{shared_data.PUBLISHER_PREFIX}siteb.json', b'{}')
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(shared_gc, 'read_all_refs', late_writer)
+    assert _run(s3, due).swept == [FOLDER_B]
+    assert not s3.keys(FOLDER_B + '/')
+
+
 def test_the_sweep_rereads_the_refs_right_before_it_deletes(monkeypatch):
     s3 = _bucket()
     _run(s3, T0)
@@ -202,7 +254,7 @@ def test_published_then_dropped_folder_is_collected(tmp_path):
     """End to end: publish, the site detaches (its .md no longer names the folder), gc marks and sweeps."""
     s3, md, result = _publish(tmp_path)
     (md.parent / 'ds.duckdb').write_bytes(b'changed')
-    shared_data.detach_for_push(md, tmp_path / 'siteA', s3, 'b', 'siteA/', [md.parent / 'ds.duckdb'], log=_quiet)
+    shared_data.detach(md, tmp_path / 'siteA', s3, 'b', 'siteA/', replacing=['ds.duckdb'], log=_quiet)
     shared_data.write_site_records(tmp_path / 'siteA', s3, 'b', _cfg('siteA/', 'siteA'), force=True)
     now = datetime.now(timezone.utc)
     assert _run(s3, now).marked == [result.folder]

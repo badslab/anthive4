@@ -1,7 +1,8 @@
 """Shared datasets on one bucket (lib/shared_data.py, doc/DESIGN_shared_bucket.md).
 
 Fake S3 only. Covers the folder key and the ``.md`` pointer, publish (create-only writes below ``_shared/``,
-references before the ``.md``, own copies removed through the gate), copy-on-write at push time (detach),
+references before the ``.md``, a content-derived manifest, own copies kept until drop-own-copy),
+copy-on-write at push time (copy before the push, pointer cleared after it),
 adopt by hard link from another store, the hard-link break before every read-write duckdb open, and the
 ant-sync push split.
 """
@@ -145,16 +146,15 @@ def test_pointer_states(tmp_path):
 # ── publish ─────────────────────────────────────────────────────────────────────
 
 
-def test_publish_writes_folder_refs_then_md_and_removes_own_copies(tmp_path):
+def test_publish_writes_folder_refs_then_md_and_keeps_own_copies(tmp_path):
     s3, md, result = _publish(tmp_path)
     folder = result.folder
     assert _meta(md)['shared_folder'] == folder
     assert shared_data.read_pointer(md, tmp_path / 'siteA').live
     manifest = shared_data.verify_folder(s3, 'b', folder)
     assert set(manifest['files']) == {'ds.h5ad', 'ds.duckdb', 'ds.layer.counts.by_gene.parquet'}
-    # the own copies went (through the gate); the .md and .mus stay the site's
-    assert not s3.keys('siteA/Sun2026/')
-    assert sorted(result.removed_own) == sorted(f'siteA/Sun2026/{name}' for name in manifest['files'])
+    # review finding 9: the own copies stay (a lagging mirror and a pending reuse deposit read them)
+    assert {f'siteA/Sun2026/{name}' for name in manifest['files']} <= s3.keys('siteA/Sun2026/')
     refs = shared_data.read_refs(s3, 'b', 'siteA/')
     assert refs['folders'] == {folder: ['Sun2026/ds.md']}
     assert json.loads(s3.objects['_shared/_sites/sitea.json']['body'])['prefix'] == 'siteA/'
@@ -194,10 +194,47 @@ def test_publish_never_overwrites_a_shared_key(tmp_path):
 
 def test_second_site_publishing_the_same_files_reuses_the_folder(tmp_path):
     s3, _md_a, first = _publish(tmp_path)
+    manifest_key = f'{first.folder}/{shared_data.MANIFEST_NAME}'
+    manifest_before = s3.objects[manifest_key]['body']
     _s3, md_b, second = _publish(tmp_path, s3=s3, prefix='siteB/', site='siteB')
     assert second.folder == first.folder
-    assert not [key for key in second.written if key.startswith('_shared/')]
+    # only its own publisher record is new; the manifest is not written again
+    assert [key for key in second.written if key.startswith('_shared/')] == \
+        [shared_data.publisher_key(first.folder, 'siteb')]
+    assert s3.objects[manifest_key]['body'] == manifest_before
     assert _meta(md_b)['shared_folder'] == first.folder
+
+
+def test_manifest_bytes_are_content_derived(tmp_path):
+    """Review finding 14: racing publishers on a store that ignores IfNoneMatch write the same bytes."""
+    s3, md, result = _publish(tmp_path)
+    raw = s3.objects[f'{result.folder}/{shared_data.MANIFEST_NAME}']['body']
+    manifest = json.loads(raw)
+    assert set(manifest) == {'format', 'folder', 'rel_dir', 'basename', 'h5ad_sha256', 'files'}
+    assert all(set(entry) == {'sha256', 'size'} for entry in manifest['files'].values())
+    # another site's copy of the same files, with other mtimes and another .md text, gives the same bytes
+    store_b = _make_store(tmp_path / 'siteB')
+    for path in shared_data.bundle_files(store_b.parent, 'ds'):
+        os.utime(path, (1_000_000, 1_000_000))
+    files = {path.name: shared_data._file_entry(path) for path in shared_data.bundle_files(store_b.parent, 'ds')}
+    assert shared_data.manifest_bytes(result.folder, 'Sun2026', 'ds', _meta(md)['sha256'], files) == raw
+    publisher = json.loads(s3.objects[shared_data.publisher_key(result.folder, 'sitea')]['body'])
+    assert publisher['site_id'] == 'sitea' and publisher['md_text'].startswith('---')
+    assert set(publisher['mtimes']) == set(manifest['files'])
+
+
+def test_an_existing_manifest_with_other_files_is_refused(tmp_path):
+    s3 = SharedFakeS3()
+    md = _make_store(tmp_path / 'siteA')
+    _push_own(s3, md, 'siteA/')
+    files = {path.name: shared_data._file_entry(path) for path in shared_data.bundle_files(md.parent, 'ds')}
+    folder = shared_data.folder_key('Sun2026', 'ds', _meta(md)['sha256'], files)
+    bogus = json.loads(shared_data.manifest_bytes(folder, 'Sun2026', 'ds', _meta(md)['sha256'], files))
+    bogus['files']['ds.duckdb']['size'] = 1
+    s3.put(f'{folder}/{shared_data.MANIFEST_NAME}', json.dumps(bogus).encode())
+    with pytest.raises(shared_data.SharedError, match='other files'):
+        shared_data.publish(md, tmp_path / 'siteA', s3, 'b', _cfg('siteA/', 'siteA'), log=_quiet)
+    assert 'shared_folder' not in _meta(md)
 
 
 def test_publish_refuses_an_h5ad_that_is_not_the_md_version(tmp_path):
@@ -209,10 +246,49 @@ def test_publish_refuses_an_h5ad_that_is_not_the_md_version(tmp_path):
     assert not s3.keys('_shared/')
 
 
-def test_publish_keep_own_copy(tmp_path):
-    s3, _md, result = _publish(tmp_path, remove_own=False)
-    assert not result.removed_own
-    assert s3.keys('siteA/Sun2026/ds.')
+def _drop_own(s3: SharedFakeS3, md: Path, tmp_path: Path) -> None:
+    shared_data.drop_own_copy(md, tmp_path / 'siteA', s3, 'b', _cfg('siteA/', 'siteA'), apply=True, log=_quiet)
+
+
+def test_drop_own_copy_is_a_separate_dry_run_step(tmp_path, monkeypatch):
+    """Review finding 9: the own copies go only on request, never while a pending deposit reuses them."""
+    monkeypatch.setattr(shared_data, 'pending_reuse', lambda cfg, keys: [])
+    s3, md, _result = _publish(tmp_path)
+    s3.put('siteA/Sun2026/ds.duckdb', b'another duckdb', metadata={'sha256': 'f' * 64})
+    dry = shared_data.drop_own_copy(md, tmp_path / 'siteA', s3, 'b', _cfg('siteA/', 'siteA'), log=_quiet)
+    assert sorted(dry.removed) == ['siteA/Sun2026/ds.h5ad', 'siteA/Sun2026/ds.layer.counts.by_gene.parquet']
+    assert dry.kept == ['siteA/Sun2026/ds.duckdb']          # not the shared file: left for a person
+    assert s3.keys('siteA/Sun2026/ds.h5ad')                 # a dry run deletes nothing
+    _drop_own(s3, md, tmp_path)
+    assert s3.keys('siteA/Sun2026/') == {'siteA/Sun2026/ds.duckdb'}
+
+
+def test_drop_own_copy_refuses_while_a_pending_deposit_reuses_the_h5ad(tmp_path, monkeypatch):
+    from dataset_deposit import DepositStore
+    state = tmp_path / 'state'
+    state.mkdir()
+    monkeypatch.setattr(shared_data, 'pending_reuse', shared_data.pending_reuse)
+    import config as config_module
+    monkeypatch.setattr(config_module, 'get_ingest_state_dir', lambda cfg=None, create=True: state)
+    s3, md, _result = _publish(tmp_path)
+    store = DepositStore(state / 'deposits.sqlite')
+    store.conn.execute("INSERT INTO deposits (id, user, data_project, basename, state) VALUES "
+                       "('dep1', 'alice', 'Sun2026', 'ds', 'uploading')")
+    store.conn.execute("INSERT INTO files (deposit_id, name, kind, key, method, state, staging_key) VALUES "
+                       "('dep1', 'ds.h5ad', 'h5ad', '__incoming/Sun2026/ds.h5ad', 'reuse', 'staged', "
+                       "'siteA/Sun2026/ds.h5ad')")
+    store.conn.commit()
+    store.close()
+    with pytest.raises(shared_data.SharedError, match='dep1'):
+        _drop_own(s3, md, tmp_path)
+    assert s3.keys('siteA/Sun2026/ds.h5ad')
+
+
+def test_drop_own_copy_needs_a_live_pointer(tmp_path):
+    s3 = SharedFakeS3()
+    md = _make_store(tmp_path / 'siteA')
+    with pytest.raises(shared_data.SharedError, match='own'):
+        _drop_own(s3, md, tmp_path)
 
 
 # ── copy-on-write at push time ──────────────────────────────────────────────────
@@ -223,31 +299,72 @@ def _data_objects(s3: SharedFakeS3) -> dict:
             if key.startswith('_shared/') and not key.startswith('_shared/_sites/')}
 
 
-def test_detach_live_copies_the_rest_and_drops_the_pointer(tmp_path):
+def test_detach_copies_before_the_push_and_drops_the_pointer_after(tmp_path, monkeypatch):
+    """Review finding 6: the pointer leaves the .md only after the push; a failed push leaves it."""
+    monkeypatch.setattr(shared_data, 'pending_reuse', lambda cfg, keys: [])
     s3, md, result = _publish(tmp_path)
+    _drop_own(s3, md, tmp_path)
     shared_before = _data_objects(s3)
     (md.parent / 'ds.duckdb').write_bytes(b'duckdb-with-a-new-column')
-    folder = shared_data.detach_for_push(md, tmp_path / 'siteA', s3, 'b', 'siteA/', [md.parent / 'ds.duckdb'],
-                                         log=_quiet)
-    assert folder == result.folder
-    assert 'shared_folder' not in _meta(md)
-    # the files the push does not replace now live below the own prefix, byte for byte
+    detachment = shared_data.detach_for_push(md, tmp_path / 'siteA', s3, 'b', 'siteA/', [md.parent / 'ds.duckdb'],
+                                             log=_quiet)
+    assert detachment.folder == result.folder and detachment.state == 'live'
+    # the files the push does not replace now live below the own prefix, byte for byte, metadata carried
     assert s3.objects['siteA/Sun2026/ds.h5ad']['body'] == b'h5ad-bytes'
+    assert s3.objects['siteA/Sun2026/ds.h5ad']['metadata']['sha256'] == hashlib.sha256(b'h5ad-bytes').hexdigest()
     assert s3.objects['siteA/Sun2026/ds.layer.counts.by_gene.parquet']['body'] == b'layer-bytes'
     assert 'siteA/Sun2026/ds.duckdb' not in s3.objects          # the pusher uploads its own
     assert _data_objects(s3) == shared_before                   # nothing below _shared/ changed
+    # the push has not happened (or failed): the .md still names the folder
+    assert _meta(md)['shared_folder'] == result.folder
+    # a retry copies nothing twice
+    again = shared_data.detach_for_push(md, tmp_path / 'siteA', s3, 'b', 'siteA/', [md.parent / 'ds.duckdb'],
+                                        log=_quiet)
+    assert again.copied == [] and len(again.present) == 2
+    assert shared_data.finish_detach(again, s3, 'b', log=_quiet) is True
+    assert 'shared_folder' not in _meta(md)
     assert 'siteA/Sun2026/ds.h5ad' in (md.parent / 'ds.h5ad.mus').read_text()
     # a second detach finds no pointer
     assert shared_data.detach_for_push(md, tmp_path / 'siteA', s3, 'b', 'siteA/', [], log=_quiet) is None
 
 
-def test_detach_stale_pointer_only_drops_the_key(tmp_path):
-    s3, md, _result = _publish(tmp_path)
+def test_detach_stale_pointer_copies_nothing_unless_the_matrix_stayed(tmp_path, monkeypatch):
+    """Review finding 5: a merge or update_patch (copy_stale) still copies the layer files of a stale pointer."""
+    monkeypatch.setattr(shared_data, 'pending_reuse', lambda cfg, keys: [])
+    s3, md, result = _publish(tmp_path)
+    _drop_own(s3, md, tmp_path)
     md.write_text(SHA_LINE.sub('sha256: ' + 'e' * 64, md.read_text()))
     copies_before = [call for call in s3.calls if call[0] == 'copy_object']
-    shared_data.detach_for_push(md, tmp_path / 'siteA', s3, 'b', 'siteA/', [md.parent / 'ds.h5ad'], log=_quiet)
-    assert 'shared_folder' not in _meta(md)
+    plain = shared_data.detach_for_push(md, tmp_path / 'siteA', s3, 'b', 'siteA/', [md.parent / 'ds.h5ad'],
+                                        log=_quiet)
+    assert plain.state == 'stale' and plain.copied == []
     assert [call for call in s3.calls if call[0] == 'copy_object'] == copies_before
+    kept = shared_data.detach_for_push(md, tmp_path / 'siteA', s3, 'b', 'siteA/',
+                                       [md.parent / 'ds.h5ad', md.parent / 'ds.duckdb'], copy_stale=True, log=_quiet)
+    assert kept.copied == ['siteA/Sun2026/ds.layer.counts.by_gene.parquet']
+    shared_data.finish_detach(kept, s3, 'b', restamp=False, log=_quiet)
+    assert 'shared_folder' not in _meta(md)
+
+
+def test_detach_copy_above_5_gib_carries_the_metadata(tmp_path, monkeypatch):
+    """Review finding 8: the managed multipart copy gets the metadata explicitly (REPLACE)."""
+    monkeypatch.setattr(shared_data, 'pending_reuse', lambda cfg, keys: [])
+    s3, md, _result = _publish(tmp_path)
+    _drop_own(s3, md, tmp_path)
+    monkeypatch.setattr(shared_data, 'SINGLE_COPY_MAX', 1)
+    seen = []
+
+    def managed_copy(CopySource, Bucket, Key, ExtraArgs=None, **kwargs):  # noqa: N803
+        seen.append(dict(ExtraArgs or {}))
+        source = s3.objects[CopySource['Key']]
+        s3.objects[Key] = {**source, 'metadata': dict(ExtraArgs['Metadata'])
+                           if ExtraArgs.get('MetadataDirective') == 'REPLACE' else {}}
+
+    monkeypatch.setattr(s3, 'copy', managed_copy, raising=False)
+    shared_data.detach_for_push(md, tmp_path / 'siteA', s3, 'b', 'siteA/', [md.parent / 'ds.duckdb'], log=_quiet)
+    assert seen and all(args['MetadataDirective'] == 'REPLACE' and args['Metadata'].get('sha256')
+                        and args['CopySourceIfMatch'] for args in seen)
+    assert s3.objects['siteA/Sun2026/ds.h5ad']['metadata']['sha256'] == hashlib.sha256(b'h5ad-bytes').hexdigest()
 
 
 def test_detach_refuses_an_own_prefix_below_shared(tmp_path):
@@ -374,20 +491,35 @@ def test_ant_sync_push_skips_unchanged_shared_files_and_detaches_on_change(tmp_p
     s3, md, result = _publish(tmp_path)
     store = tmp_path / 'siteA'
     files = [(path, f'Sun2026/{path.name}') for path in shared_data.bundle_files(md.parent, 'ds')]
-    rest, skipped = sync._push_shared(files, s3, 'b', 'siteA/', store, dry_run=False)
-    assert (rest, skipped) == ([], 3)
+    rest, skipped, detachments = sync._push_shared(files, s3, 'b', 'siteA/', store, dry_run=False)
+    assert (rest, skipped, detachments) == ([], 3, [])
     assert _meta(md)['shared_folder'] == result.folder
 
+    shared_data.drop_own_copy(md, store, s3, 'b', _cfg('siteA/', 'siteA'), apply=True, log=_quiet)
     (md.parent / 'ds.duckdb').write_bytes(b'a newer duckdb')
-    rest, skipped = sync._push_shared(files, s3, 'b', 'siteA/', store, dry_run=True)
-    assert skipped == 0 and len(rest) == 3
+    rest, skipped, detachments = sync._push_shared(files, s3, 'b', 'siteA/', store, dry_run=True)
+    assert skipped == 0 and len(rest) == 3 and detachments == []
     assert _meta(md)['shared_folder'] == result.folder            # a dry run changes nothing
 
-    rest, skipped = sync._push_shared(files, s3, 'b', 'siteA/', store, dry_run=False)
+    rest, skipped, detachments = sync._push_shared(files, s3, 'b', 'siteA/', store, dry_run=False)
     assert skipped == 0 and len(rest) == 3
-    assert 'shared_folder' not in _meta(md)
     assert s3.objects['siteA/Sun2026/ds.h5ad']['body'] == b'h5ad-bytes'
     assert 'siteA/Sun2026/ds.duckdb' not in s3.objects
+    # the upload has not happened: the pointer stays
+    sync._finish_detachments(detachments, s3, 'b', 'siteA/')
+    assert _meta(md)['shared_folder'] == result.folder
+    for path, rel in rest:
+        s3.put(f'siteA/{rel}', path.read_bytes())
+    sync._finish_detachments(detachments, s3, 'b', 'siteA/')
+    assert 'shared_folder' not in _meta(md)
+
+
+def test_ant_sync_knows_inactive_shared_datasets(tmp_path):
+    """Review finding 10: push sends an inactive dataset's files, so it must see its pointer too."""
+    sync = _load_sync()
+    _s3, md, _result = _publish(tmp_path)
+    (md.parent / 'ds.inactive').write_text('')
+    assert 'Sun2026/ds' in sync._shared_datasets(tmp_path / 'siteA')
 
 
 def test_ant_sync_listing_reads_a_shared_dataset_from_its_folder(tmp_path):

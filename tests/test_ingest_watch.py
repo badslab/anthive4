@@ -662,3 +662,42 @@ def test_a_failed_chunk_keeps_the_chunks_that_finished_for_the_next_run(tmp_path
     progress = json.loads(dest.with_suffix('.h5ad.progress').read_text())
     assert progress['done'] == [0, 2, 3]
     assert dest.read_bytes()[:4] == b'abcd' and dest.read_bytes()[8:] == b'ijklmnop'
+
+
+def test_metadata_update_of_a_shared_dataset_copies_what_is_not_local(tmp_path):
+    """Review findings 6 and 7: the push replaces only files that exist locally (a .de.parquet that is only
+    in the shared folder is copied, not lost), and the pointer leaves the .md after the verified push."""
+    import hashlib
+
+    import shared_data
+    env = Env(tmp_path)
+    _live_v1(env)
+    group = env.store / 'WatchTest2026'
+    md = group / 'micro.md'
+    meta = yaml.safe_load(md.read_text().split('---\n')[1])
+    paths = [group / 'micro.h5ad', group / 'micro.duckdb']
+    files = {path.name: {'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'size': path.stat().st_size}
+             for path in paths}
+    files['micro.de.parquet'] = {'sha256': hashlib.sha256(b'de-rows').hexdigest(), 'size': len(b'de-rows')}
+    folder = shared_data.folder_key('WatchTest2026', 'micro', meta['sha256'], files)
+    for path in paths:
+        env.s3.put(f'{folder}/{path.name}', path.read_bytes(), metadata={'sha256': files[path.name]['sha256']})
+    env.s3.put(f'{folder}/micro.de.parquet', b'de-rows', metadata={'sha256': files['micro.de.parquet']['sha256']})
+    env.s3.put(f'{folder}/{shared_data.MANIFEST_NAME}',
+               shared_data.manifest_bytes(folder, 'WatchTest2026', 'micro', meta['sha256'], files))
+    md.write_text(md.read_text().replace('\nsha256: ', f'\nshared_folder: {folder}\nsha256: ', 1))
+    assert shared_data.read_pointer(md, env.store).live
+    assert not (group / 'micro.de.parquet').exists()
+    plain_copy = env.s3.copy_object
+
+    def copy_object(CopySourceIfMatch=None, **kwargs):  # noqa: N803 - boto3's pinned server-side copy
+        assert CopySourceIfMatch == f'"{env.s3.objects[kwargs["CopySource"]["Key"]]["etag"]}"'
+        return plain_copy(**kwargs)
+    env.s3.copy_object = copy_object
+    keys = env.deposit(seed=0, with_seeds=False, sidecar_extra={'tissue': 'prefrontal cortex',
+                                                                 'override_tissue': 'true'})
+    env.clock_value += 10
+    assert env.poll_twice() == {'live': 1}
+    assert env.row(keys['h5ad'])['kind'] == 'update_patch'
+    assert env.s3.objects[f'{CATALOG}WatchTest2026/micro.de.parquet']['body'] == b'de-rows'
+    assert 'shared_folder' not in yaml.safe_load(md.read_text().split('---\n')[1])

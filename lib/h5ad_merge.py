@@ -400,6 +400,10 @@ class H5adMerger:
         if meta.get('sha256') and str(meta['sha256']) != sha_before:
             raise MergeError(f'the store h5ad (sha256 {sha_before[:12]}) is not the published one '
                              f'({str(meta["sha256"])[:12]}); nothing merged')
+        # a dataset served from a shared folder: its own copy of every file the merge does not replace (layer
+        # parquets, scores, DE) is made now, while the .md still names the folder with the h5ad it was made
+        # from (lib/shared_data.py). The pointer leaves the .md in finish(), after the push is verified.
+        self._detach_shared(md)
         size = h5ad.stat().st_size
         if disk_free_bytes(dataset_dir) < size * 1.1 + 1024 ** 3:
             raise MergeError(f'not enough free disk next to the h5ad for a copy of {size / 1024 ** 3:.1f} GB')
@@ -465,12 +469,20 @@ class H5adMerger:
         if kept:
             result.warnings.append(f'{", ".join(kept)} changed in the duckdb while the merge ran; they stay pending '
                                    f'for the next merge')
-        self._detach_shared(md, result.warnings)
+        # again here (a merge swapped before 2.50, or a copy interrupted by a stop): the .md now has the new
+        # sha256, so the pointer is stale, and the merge kept the matrix, so the rest of the folder still fits
+        detachment = self._detach_shared(md)
         h5ad_ok = self._push(md.with_suffix('.h5ad'), meta['sha_after'], result.warnings)
-        self._push(md.with_suffix('.duckdb'), None, result.warnings)
+        duckdb_ok = self._push(md.with_suffix('.duckdb'), None, result.warnings)
         if not h5ad_ok:
             raise MergeError('the new h5ad could not be pushed to the catalog and verified; retried at the next run '
                              '(the store already holds the new version)')
+        if detachment is not None:
+            import shared_data  # noqa: PLC0415
+            if not duckdb_ok:
+                raise MergeError('the duckdb of a shared dataset could not be pushed and verified; shared_folder stays '
+                                 'in the .md and the post steps run again at the next run')
+            shared_data.finish_detach(detachment, self.s3, self.bucket, restamp=False, log=self.log)
         commit_paths = [md]
         if self._restamp_sidecar(md, result.warnings):
             commit_paths.append(md.with_suffix('.h5ad.mus'))
@@ -574,17 +586,20 @@ class H5adMerger:
         self._push(sidecar, None, warnings)
         return True
 
-    def _detach_shared(self, md: Path, warnings: List[str]) -> None:
-        """A dataset served from a shared folder gets its own copy before the push (lib/shared_data.py): the
-        merged h5ad and duckdb go below this site's prefix, never into ``_shared/``. The new h5ad makes the
-        pointer stale, so normally only the ``shared_folder`` key leaves the ``.md``."""
+    def _detach_shared(self, md: Path) -> Any:
+        """The copy phase of copy-on-write for a dataset served from a shared folder (lib/shared_data.py): every
+        file of the folder except the h5ad and the duckdb the merge pushes is copied below this site's prefix
+        (also from a stale pointer: the merge adds obs columns and keeps the matrix, so the layer, score and DE
+        files still fit). Files already copied are left alone. Returns the detachment (None without a pointer);
+        a failure is a MergeError, so nothing is pushed into the own prefix without the rest of the dataset."""
         import shared_data  # noqa: PLC0415
         try:
-            shared_data.detach_for_push(md, self.store_root, self.s3, self.bucket, self.catalog_prefix,
-                                        [md.with_suffix('.h5ad'), md.with_suffix('.duckdb')],
-                                        endpoint=self.s3_endpoint or '', log=self.log)
-        except Exception as exc:  # noqa: BLE001 - the push below still goes to the own prefix
-            warnings.append(f'the own copy of the shared dataset could not be made ({exc})')
+            return shared_data.detach_for_push(md, self.store_root, self.s3, self.bucket, self.catalog_prefix,
+                                               [md.with_suffix('.h5ad'), md.with_suffix('.duckdb')],
+                                               copy_stale=True, log=self.log)
+        except Exception as exc:  # noqa: BLE001
+            raise MergeError(f'the own copy of the shared dataset could not be made ({exc}); retried at the next '
+                             f'run') from exc
 
     def _push(self, path: Path, sha: Optional[str], warnings: List[str]) -> bool:
         """Upload one store file to the catalog with its sha256; verified by HEAD (size and sha256)."""
