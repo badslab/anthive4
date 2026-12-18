@@ -29,10 +29,23 @@ the spec drifting away from the running code.
 
 ---
 
-## Next release (unreleased)
+## 2.51.0 (2026-12-18)
 
-Additive REST fields (facet freshness) and one MCP change. Additive fields make this a minor
-release (2.51.0) by the usual rule.
+Additive REST fields (facet freshness) and one MCP change. The other changes of this release are in how a
+site is set up and run; the upgrade steps are in `doc/DEPLOY_CONTAINERS.md`, row 2.51.0.
+
+**Other changes (no REST contract change).**
+- Two sites can share one S3 bucket: every key a site writes (catalogue manifest, deposit staging, incoming,
+  archived versions) stays below its `s3.prefix`; `ant-stack check` warns (`s3_prefix_empty`) for an S3 site
+  without one. A site at the bucket root leaves keys of folders it does not have alone.
+- `ant-stack`: every command refuses to run as root, secrets and rendered files are written durably, initial
+  passwords are never printed and are dropped once changed, every `check` problem has a stable id, `up` fails
+  when Caddy crash-loops (GitLab #85, #39, #78, #93).
+- Catalogue uploads are verified against the ETag S3 computed, not our own metadata (GitLab #53).
+- The web MCP page installs the skills first, asks to check for them before installing, and never asks for the
+  personal MCP link in a chat; the help page lists the eight Anthive skills.
+- The web gene page's author DE list shares one fan-out per gene, answers busy instead of queueing and stops
+  after 40 s (GitLab #74).
 
 **Structured output of three facet tools (GitLab #121).** `get_facet_tests`, `facet_effects` and
 `facet_top_genes` now declare an `outputSchema` and answer with `structuredContent` next to the same text as
