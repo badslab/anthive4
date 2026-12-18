@@ -476,7 +476,9 @@ bin/ops/ant-stack up
 
 The first start takes a few minutes: the API scans the catalogue before it
 reports healthy, and `up` waits for that. It ends with
-`up: https://anthive.mylab.org:8443`.
+`up: https://anthive.mylab.org:8443`. On the way it prints
+`container "..." exited with status code 0` once: that is the `static`
+container, which copies files and stops. It is not an error.
 
 Open that address. With the default `tls.mode: internal` the browser warns
 about the certificate the first time, because the site signs its own; see
@@ -711,6 +713,9 @@ read their rendered config and secret files only at start, so the rendered
 compose file carries a hash of those files for each of them
 (`ANTHIVE_CONFIG_SHA`); when the hash changes, compose recreates that
 container. Caddy, Authelia and the static copy are recreated on every `up`.
+Authelia keeps sign-in sessions in memory, so after an `up` everyone signed in
+with a browser has to sign in again. MCP links and HTTP basic on `/api` are not
+affected.
 Since 2.45.1 this covers changes that only touch the rendered config, such as
 `auth.internal_requires_auth` or `auth.mode`; with 2.45.0 and older, run
 `bin/ops/ant-stack restart api web mcp` after such a change (or the old
@@ -1439,7 +1444,7 @@ catalogue from git.
 | `check`: s3.enabled ... missing or empty | S3 key files not filled | step 4, the two `nano` lines |
 | `check`: port already in use | something else listens there | pick another `ports.https` and change `public_url` to match |
 | any command: the containers would run as root (uid 0, or gid 0) | `ant-stack` ran under `sudo` (or as root, from a root crontab or a unit without `User=`) and `run_as` is not set | run it as the user that owns the stores, or set `run_as.uid` / `run_as.gid` in `site.yaml` |
-| `check`: Caddy may not be able to read `.../stack/caddy` (folder needs o+rx), or `up` says caddy is not staying up | `ant-stack` ran under a strict umask (077) before 2.51.0, so `stack/caddy` is 0700; Caddy runs as root without capabilities and cannot read it | `bin/ops/ant-stack render` (it resets the folder to 0755 since 2.50.1; before, `chmod 755 <state_dir>/stack/caddy`), then `bin/ops/ant-stack restart caddy` |
+| `up` says caddy is not staying up, or `check`: Caddy may not be able to read a file in `.../stack/caddy` | before 2.51.0 `ant-stack` under a strict umask (077) left `stack/caddy` 0700; Caddy runs as root without capabilities and cannot read it. Since 2.51.0 every command that renders (`check`, `render`, `up`, `pull`, `logs`, `restart`) sets the folder to 0755 again | `bin/ops/ant-stack render` (before 2.51.0: `chmod 755 <state_dir>/stack/caddy`), then `bin/ops/ant-stack restart caddy` |
 | `check`: store not readable by uid | the data folder belongs to someone else | `sudo chown -R $USER /srv/anthive`, or set `run_as` |
 | browser: "connection is not private" | the site signs its own certificate | continue once, or trust it (see Certificates), or use `tls.mode: acme` |
 | `up` stops after a few minutes with `container ...-api-1 is unhealthy`, and `logs api` says `Found 0 databases` | release 2.45.1 with an empty store: its api never reports healthy without a dataset (fixed in 2.46.0) | upgrade, or clone the h5adstore and pull a collection, or add a dataset of your own (step 1, "Without access") |
