@@ -17,7 +17,10 @@ client uses it. A link looks like
 Anyone holding the link acts as you: they see what you can see and their
 requests are logged under your name. So:
 
-- do not paste it into shared documents, chats, screenshots or tickets;
+- do not paste it into shared documents, chats, screenshots or tickets, and
+  not into a chat with your own AI app either: put it in the app's MCP
+  settings or type it in your own terminal (the anthive-setup skill tells
+  you where);
 - do not commit client config files that contain it;
 - if you think one leaked, press **Rotate** next to it on the MCP links
   page. That link's old URL stops working within half a minute and you get

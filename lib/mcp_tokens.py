@@ -376,7 +376,7 @@ def connection_name(base_url: str) -> str:
     Taken from the first meaningful host label of the site's public URL
     (``www`` and ``anthive`` are skipped when more labels follow), so people
     with several anthive servers get one name per site. IP addresses and
-    empty hosts give plain ``anthive``. web/browser.py's setup prompt uses
+    empty hosts give plain ``anthive``. web/browser.py's MCP page uses
     the same rule (``_mcp_connection_name``); a test keeps the two equal.
     """
     host = base_url.split('://', 1)[-1].split('/', 1)[0].split(':', 1)[0].lower()

@@ -3225,7 +3225,7 @@ def test_help_page_skills_and_mcp_facts(client):
             "https://gitlab.kuleuven.be/bdslab/anthive/skills.git -g -y --agent claude-code codex opencode pi") in text
     assert "https://gitlab.kuleuven.be/bdslab/anthive/skills/-/blob/main/INSTALL.md" in text
     assert "npx skills update -g" in text
-    assert "claude mcp add --transport http anthive" in text
+    assert "claude mcp add --transport http --scope user anthive" in text
     for tool in ("search_datasets", "get_dataset_info", "get_dataset_context", "search_genes",
                  "plot", "analytics_schema", "analytics_query", "analytics_viz", "module_score",
                  "list_module_scores", "list_genesets", "get_geneset", "search_literature",
@@ -3270,7 +3270,10 @@ def test_help_page_quick_start_first(client):
         url = f"https://gitlab.kuleuven.be/bdslab/anthive/skills/-/raw/main/zips/{name}.zip?inline=false"
         assert f'href="{url}"' in quick, name
     assert 'href="/api-guide"' in quick and 'href="/account/mcp"' in quick
-    assert "/MCP_CLIENTS.md" in quick and "setup prompt" in quick
+    assert "/MCP_CLIENTS.md" in quick and "short prompt from your MCP page" in quick
+    # The link goes into the app's settings or the user's own terminal, never into a chat.
+    assert "Never paste the link itself into a chat" in quick
+    assert "setup prompt" not in quick and "one paste" not in quick
     assert "human microglia from Alzheimer" in quick
     assert '\u2014' not in body
 
@@ -6505,7 +6508,7 @@ def test_account_mcp_renders_controls_when_signed_in(client):
     for marker in ('id="mcp-add-form"', 'id="mcp-add-label"', 'id="mcp-add-btn"',
                    'id="mcp-links-list"', 'id="mcp-link-select"',
                    'data-tab="claude-code"', 'data-tab="claude-desktop"', 'data-tab="json"',
-                   'data-snippet="claude_code"', 'data-snippet="json_url"'):
+                   'data-snippet="claude_code_user"', 'data-snippet="json_url"'):
         assert marker in text, marker
     # Same-origin calls to the multi-link backend contract.
     assert "'/api' + path" in text
@@ -6520,48 +6523,25 @@ def test_account_mcp_renders_controls_when_signed_in(client):
     assert "not enabled on this deployment" in text
 
 
-_FAKE_MCP_LINK = "https://anthive.example.org/mcp/u/amcp_SECRETTOKEN123"
+def _skill_prompt(user="mf"):
+    return browser._mcp_skill_prompt(
+        "anthive-example", "https://anthive.example.org", "https://anthive.example.org/api",
+        "https://anthive.example.org/mcp", user)
 
 
-def _setup_prompt(link=_FAKE_MCP_LINK):
-    return browser._mcp_setup_prompt(
-        link, "anthive-example", "https://anthive.example.org",
-        "https://anthive.example.org/api", "mf",
-        "https://gitlab.kuleuven.be/bdslab/anthive/anthive4/-/blob/main/doc")
-
-
-def test_mcp_setup_prompt_fills_in_link_and_commands():
-    prompt = _setup_prompt()
-    # The link goes into every client command, with the per-site name and user scope.
-    assert f"claude mcp add --transport http --scope user anthive-example {_FAKE_MCP_LINK}" in prompt
-    assert f"codex mcp add anthive-example --url {_FAKE_MCP_LINK}" in prompt
-    assert f"gemini mcp add --scope user --transport http anthive-example {_FAKE_MCP_LINK}" in prompt
-    assert "doc/MCP_CLIENTS.md" in prompt
-    # Skills, optional vark (login typed by the user), checks.
-    assert ("DISABLE_TELEMETRY=1 npx skills add https://gitlab.kuleuven.be/bdslab/anthive/skills.git"
-            " -g -y --agent claude-code codex opencode pi") in prompt
-    # Named agents, never the all-apps wildcard; the skills INSTALL.md is the canonical guide.
-    assert "--agent '*'" not in prompt
-    assert "gemini-cli for Gemini CLI" in prompt
-    assert "pi for Pi" in prompt
-    assert "https://gitlab.kuleuven.be/bdslab/anthive/skills/-/blob/main/INSTALL.md" in prompt
-    assert "curl -sSL https://gitlab.kuleuven.be/bdslab/anthive/vark/-/raw/main/install.sh | bash" in prompt
-    assert ("vark server login --name anthive-example --url https://anthive.example.org/api"
-            " --user mf") in prompt
-    assert "vark server check anthive-example -o json" in prompt
-    assert "the anthive-* folders must exist in ~/.claude/skills" in prompt
-    assert "Do not run the login yourself" in prompt
-    # Safety rules and the ask-first / stop-on-failure behaviour.
-    assert "works like my password" in prompt
-    assert "Never write it into a project folder, a git repository" in prompt
-    assert "Never repeat the link in full" in prompt
-    assert "Never ask me for my Anthive password" in prompt
-    assert "wait for my OK" in prompt
-    assert "If a step fails, stop." in prompt
-    # The masked example shows only the non-secret start.
-    assert "https://anthive.example.org/mcp/u/..." in prompt
-    assert prompt.count("SECRETTOKEN") == 4  # the fact line plus the three commands
-    assert "\u2014" not in prompt and "—" not in prompt
+def test_mcp_skill_prompt_holds_only_non_secret_facts():
+    prompt = _skill_prompt()
+    assert "Use the anthive-setup skill to connect this AI app to Anthive at https://anthive.example.org." in prompt
+    assert "Use the connection name anthive-example." in prompt
+    assert "My Anthive user name is mf." in prompt
+    assert "The API address is https://anthive.example.org/api" in prompt
+    assert "the MCP server address is https://anthive.example.org/mcp " in prompt
+    # The personal link never goes into the chat; the skill says where it goes.
+    assert "Do not ask me to paste my MCP link into this chat." in prompt
+    assert "Tell me where to put it myself" in prompt
+    assert "/mcp/u/" not in prompt and "amcp_" not in prompt
+    assert "\u2014" not in prompt and "honest" not in prompt.lower()
+    assert "<your Anthive user name>" in _skill_prompt(user="")
 
 
 def test_mcp_connection_name_from_site_host():
@@ -6575,37 +6555,53 @@ def test_mcp_connection_name_from_site_host():
     assert name("https://anthive") == "anthive"
 
 
-def test_account_mcp_setup_prompt_section(client):
+def test_account_mcp_setup_order_skills_then_connect_then_links(client):
     text = client.get("/account/mcp", headers={"Remote-User": "mf",
                                               "Host": "intern.example.org"}).text
-    for marker in ('id="mcp-paste"', 'id="mcp-paste-copy"', 'id="mcp-paste-prompt"',
-                   'id="mcp-paste-warn"', 'id="mcp-paste-nolink"', 'id="mcp-paste-desktop-note"'):
+    for marker in ('id="mcp-steps"', 'id="mcp-skills"', 'id="mcp-connect"', 'id="mcp-facts"',
+                   'id="mcp-skill-prompt"', 'id="mcp-mine"', 'id="mcp-paste-rule"', 'id="mcp-clients"'):
         assert marker in text, marker
-    # Beginner explanation, the Claude Desktop caveat, the don't-share warning.
-    assert "Claude Desktop and claude.ai cannot run commands" in text
-    assert 'href="/help#ai"' in text
-    assert "Do not share it" in text
-    assert "<code>anthive-intern</code>" in text
-    # The page carries the prompt with a placeholder only; JS swaps in the
-    # chosen link, so no secret is ever in the HTML.
-    placeholder = browser.MCP_PROMPT_LINK_PLACEHOLDER
-    assert placeholder in text
-    assert "amcp_" not in text
-    assert "promptTemplate.split(PROMPT_PLACEHOLDER).join(link.url)" in text
-    assert "npx skills add https://gitlab.kuleuven.be/bdslab/anthive/skills.git" in text
-    assert "vark server login --name anthive-intern --url https://intern.example.org/api --user mf" in text
-    # Without a link the prompt stays hidden behind the "add a link first" note.
-    assert '<div id="mcp-paste-ready" hidden>' in text
-    assert "Add a link above first" in text
-    # Copy copies the real text; the preview is masked like the snippets.
-    assert "copyText(promptText(), $('mcp-paste-copy'))" in text
-    assert "text.split(link.url).join(maskUrl(link.url))" in text
+    # Skills first, then the skill connects, then the links, then the manual route.
+    order = [text.index(f'id="{marker}"') for marker in
+             ('mcp-skills', 'mcp-connect', 'mcp-mine', 'mcp-clients')]
+    assert order == sorted(order)
+    # Skills per client, from the skills install guide.
+    assert "claude plugin marketplace add https://gitlab.kuleuven.be/bdslab/anthive/skills.git" in text
+    assert "claude plugin install anthive@anthive-skills --scope user" in text
+    assert ("DISABLE_TELEMETRY=1 npx skills add https://gitlab.kuleuven.be/bdslab/anthive/skills.git"
+            " -g -y --agent codex gemini-cli") in text
+    assert "--agent '*'" not in text
+    assert "zips/anthive-plugin.zip?inline=false" in text
+    assert "https://gitlab.kuleuven.be/bdslab/anthive/skills/-/blob/main/INSTALL.md#a2-get-the-skills" in text
+    # Connection details: non-secret facts only, the MCP address without a token.
+    for fact in ("<dd>anthive-intern</dd>", "<dd>mf</dd>", "<dd>https://intern.example.org</dd>",
+                 "<dd>https://intern.example.org/api</dd>", "<dd>https://intern.example.org/mcp</dd>"):
+        assert fact in text, fact
+    assert "Use the anthive-setup skill to connect this AI app to Anthive at https://intern.example.org." in text
+    assert "Do not ask me to paste my MCP link into this chat." in text
+    # No secret, and no trace of the old one-paste prompt that carried the link.
+    assert "amcp_" not in text and "/mcp/u/" not in text
+    assert 'id="mcp-paste"' not in text and "__ANTHIVE_MCP_LINK__" not in text
+    assert "promptTemplate" not in text and "Set up with one paste" not in text
+    assert not hasattr(browser, "_mcp_setup_prompt")
+    assert not hasattr(browser, "MCP_PROMPT_LINK_PLACEHOLDER")
+    # The links card says where a link may go, and what to do if it went into a chat.
+    assert "never into a chat message. If you did paste one into a chat, rotate it." in text
+    # Manual snippets are typed in a terminal or a settings file; Claude Code at user scope.
+    assert "Type or paste them in your own terminal" in text
+    assert "<code>--scope user</code> makes" in text
+    assert 'data-snippet="claude_code"' not in text
+    # Static snippets copy their own text; each card switches only its own tabs.
+    assert "data-copy-static" in text
+    assert "[['mcp-skills', 'mcp.skills_tab'], ['mcp-clients', 'mcp.client_tab']]" in text
+    # Help boxes behind (i) toggles.
+    assert 'data-help-for="mcp-skills-about"' in text and 'data-help-for="mcp-connect-about"' in text
 
 
-def test_account_mcp_setup_prompt_absent_when_signed_out(client):
+def test_account_mcp_setup_cards_absent_when_signed_out(client):
     text = client.get("/account/mcp").text
-    assert 'id="mcp-paste"' not in text
-    assert browser.MCP_PROMPT_LINK_PLACEHOLDER not in text
+    for marker in ('id="mcp-skills"', 'id="mcp-connect"', 'id="mcp-skill-prompt"'):
+        assert marker not in text, marker
 
 
 def test_mcp_templates_have_no_em_dashes():

@@ -88,8 +88,8 @@
       <li>{% if auth_mode == 'none' %}<strong>Look around.</strong>{% else %}<strong>Sign in and look around.</strong> The site asks for your login once per session.{% endif %} Type a gene, a disease or a cell type in the search box of the <a href="/home">front page</a> (<em>home</em> in the top bar; on other pages the magnifier button in the top bar opens the same search), or browse by disease, cell type or dataset (the <a href="/collections">collection list</a>, with its own search and <em>Filters</em>), then open a dataset to see its cells, plots and papers (<a href="#finding">finding data</a>).</li>
       {% if ui.mcp %}<li><strong>Connect your AI client.</strong> MCP is the way AI assistants use outside tools; a personal MCP link lets yours use anthive as you. Open your name at the top right and choose <strong>Connect an MCP client</strong>, which takes you to <a href="/account/mcp" id="quickstart-mcp-link">your MCP page</a>, and create a link there. Keep it private, it works like a password. The link acts with your groups as of your last signed-in visit; if you have not used the site for a day (<code>mcp.groups_max_age_hours</code>, default 24), it sees only public data until you open the site again.
         <ul>
-          <li><strong>Agents that can run commands</strong> (Claude Code, Codex, OpenCode, Cursor) are quickest. Copy the setup prompt from your MCP page and paste it into the agent: it connects anthive and installs the skills in one go, so you can skip step 3.</li>
-          <li><strong>Other clients</strong>, including Claude Desktop and claude.ai, are set up by hand. Your MCP page has ready-made snippets with your link filled in, and the <a href="{{ _docs }}/MCP_CLIENTS.md" target="_blank" rel="noopener" id="quickstart-mcp-clients-doc">client guide on GitLab</a> walks through more than 20 clients step by step.</li>
+          <li><strong>The easiest way</strong> is to install the skills first (step 3) and then copy the short prompt from your MCP page into your AI app. It holds only your connection details, nothing secret. The anthive-setup skill then connects the app and tells you where to put your link yourself, in your own terminal or in the app's connector settings. Never paste the link itself into a chat; if you did, rotate it.</li>
+          <li><strong>You can also do it by hand</strong> in any client, Claude Desktop and claude.ai included. Your MCP page has ready-made snippets with your link filled in, to type in your own terminal or your app's settings, and the <a href="{{ _docs }}/MCP_CLIENTS.md" target="_blank" rel="noopener" id="quickstart-mcp-clients-doc">client guide on GitLab</a> walks through more than 20 clients step by step.</li>
         </ul>
       </li>{% endif %}
       {% if ui.mcp or ui.api %}<li><strong>Install the skills.</strong> Skills are short written instructions your assistant reads when a task fits: which tool to use first, how to cite, which statistics not to trust.
@@ -259,8 +259,8 @@
       <li><strong>Anything else</strong> that can start a local program, through the <code>mcp-remote</code> bridge</li>
     </ul>
     <p>The short version for the most common ones (replace <code>&lt;your link&gt;</code> with your link, <code>https://&lt;this site&gt;/mcp/u/amcp_...</code>):</p>
-    <p><strong>Claude Code</strong>, once in a terminal (add <code>--scope user</code> to use it in every project):</p>
-    <div class="cmd"><pre>claude mcp add --transport http anthive &lt;your link&gt;</pre><button type="button" data-copy-help>Copy</button></div>
+    <p><strong>Claude Code</strong>, once in your own terminal (<code>--scope user</code> makes it work in every project and keeps the link out of project folders):</p>
+    <div class="cmd"><pre>claude mcp add --transport http --scope user anthive &lt;your link&gt;</pre><button type="button" data-copy-help>Copy</button></div>
     <p><strong>Codex</strong>:</p>
     <div class="cmd"><pre>codex mcp add anthive --url &lt;your link&gt;</pre><button type="button" data-copy-help>Copy</button></div>
     <p><strong>claude.ai and Claude Desktop</strong>: Customize, then Connectors, <em>Add custom connector</em>. Name it <em>anthive</em>, paste your link as the URL and choose no sign-in.</p>
@@ -335,7 +335,7 @@
     <div class="cmd"><pre>{{ _skills_install }}</pre><button type="button" data-copy-help>Copy</button></div>
     <p>Replace <code>claude-code codex opencode pi</code> with the apps you use, separated by spaces: <code>claude-code</code> (Claude Code), <code>codex</code> (Codex), <code>gemini-cli</code> (Gemini CLI), <code>opencode</code> (OpenCode), <code>pi</code> (Pi), <code>cursor</code> (Cursor), <code>github-copilot</code> (GitHub Copilot). Other names, and every step in detail, are in the <a href="{{ _skills_install_guide }}" target="_blank" rel="noopener">skills install guide</a>. Check the install with <code>ls ~/.claude/skills</code> (Claude Code only) or <code>ls ~/.agents/skills</code> (the other apps).</p>
     <p><code>--agent '*'</code> (all apps) also works, but it creates settings folders for about fifty apps you probably do not have and prints lines such as "Eve does not support global skill installation"; those lines are harmless.</p>
-    {% if ui.mcp %}<p>An agent that can run commands can also do this for you: the setup prompt on <a href="/account/mcp">your MCP page</a> connects anthive and installs the skills in one paste.</p>{% endif %}
+    {% if ui.mcp %}<p>Once the skills are installed, the anthive-setup skill can connect your app: <a href="/account/mcp">your MCP page</a> has a short prompt for it with your connection details, which are not secret.</p>{% endif %}
     <p>Update them now and then:</p>
     <div class="cmd"><pre>{{ _skills_update }}</pre><button type="button" data-copy-help>Copy</button></div>
     <ul>
