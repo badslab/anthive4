@@ -391,8 +391,8 @@ def _download_resumable(s3: Any, bucket: str, key: str, dest: Path, size: int, e
     progress_path.unlink(missing_ok=True)
 
 
-from s3_etag import (MAX_PARTS, MULTIPART_PART_SIZES_MB, candidate_part_sizes, etag_matches_file,  # noqa: E402,F401
-                     md5_file, multipart_etag, sha256_file)
+from s3_etag import (MAX_PARTS, MULTIPART_PART_SIZES_MB, adjusted_part_size,  # noqa: E402,F401
+                     candidate_part_sizes, etag_matches_file, md5_file, multipart_etag, sha256_and_etags, sha256_file)
 
 
 #: Fragments of uv, pip and network errors in a tool's output: the tool did not run, retry later.
@@ -1866,14 +1866,27 @@ class Pipeline:
         self.s3.upload_file(str(path), self.config.bucket, key, **kwargs)
 
     def _verify_catalog(self, item: Item, store_h5ad: Path, sha: str, outcome: Outcome) -> bool:
-        """HEAD the catalog h5ad: same size and verified content.
+        """HEAD the catalog h5ad: same size and the same bytes as the store file (GitLab #53).
 
-        The content counts as verified by our ``sha256`` metadata, or, for a
-        legacy object without it, by an ETag recomputed from the store file (MD5,
-        or a multipart ETag for the common part sizes). Only after such a match
-        is the ``sha256`` metadata backfilled; a failing backfill (e.g. an object
-        over 5 GB, where a self-copy needs a multipart copy) does not change the
-        verdict. No match: not verified, nothing is deleted.
+        The bytes count as verified only by the object's ETag, which S3
+        computes from what it received: the MD5 of the body for a single PUT,
+        or the multipart ETag for the part size this pipeline uploads with
+        (``MULTIPART_THRESHOLD``, adjusted as boto3 does), and for an object
+        another uploader wrote, a multipart ETag for one of the common part
+        sizes. The ETag is compared with one computed from the store file in
+        the same read as its sha256, which must be the published ``sha``. Our
+        own ``x-amz-meta-sha256`` proves nothing about the bytes (``_upload``
+        wrote it): it can refuse (when it names another sha256) but never
+        verify. It is backfilled after a match when missing; a failing
+        backfill (e.g. an object over 5 GB, where a self-copy needs a
+        multipart copy) does not change the verdict. No match: not verified,
+        so ``Outcome.deletable`` stays false and nothing is deleted.
+
+        Why the ETag: it is the cheapest checksum the server computed itself
+        (one local read, no transfer). A GET would move the whole file again,
+        and ``ChecksumSHA256`` needs backend support the lab store has not
+        shown. On a backend whose ETag is not an MD5 (e.g. SSE-KMS) nothing
+        verifies and the incoming copy stays, which is the safe side.
         """
         key = self._catalog_key(item, store_h5ad.name)
         try:
@@ -1881,23 +1894,26 @@ class Pipeline:
         except Exception as exc:  # noqa: BLE001
             outcome.warnings.append(f'catalog copy {key} not found ({exc})')
             return False
-        if int(head.get('ContentLength', -1)) != store_h5ad.stat().st_size:
+        size = store_h5ad.stat().st_size
+        if int(head.get('ContentLength', -1)) != size:
             outcome.warnings.append(f'catalog copy {key} has another size than the store h5ad')
             return False
         remote_sha = (head.get('Metadata') or {}).get('sha256')
-        if remote_sha:
-            if remote_sha != sha:
-                outcome.warnings.append(f'catalog copy {key} has sha256 {remote_sha[:12]}, expected {sha[:12]}')
-                return False
-            return True
-        if sha256_file(store_h5ad) != sha:
+        if remote_sha and remote_sha != sha:
+            outcome.warnings.append(f'catalog copy {key} has sha256 {remote_sha[:12]}, expected {sha[:12]}')
+            return False
+        local_sha, single_etag, multi_etag = sha256_and_etags(store_h5ad,
+                                                              adjusted_part_size(size, MULTIPART_THRESHOLD))
+        if local_sha != sha:
             outcome.warnings.append(f'the store h5ad does not have the expected sha256 {sha[:12]}')
             return False
         etag = str(head.get('ETag', '')).strip('"')
-        if not etag or not etag_matches_file(etag, store_h5ad):
-            outcome.warnings.append(f'catalog copy {key} has no sha256 metadata and its ETag {etag} does not match '
-                                    f'the store h5ad for any common part size: not verified')
+        if not etag or (etag not in (single_etag, multi_etag) and not etag_matches_file(etag, store_h5ad)):
+            outcome.warnings.append(f'catalog copy {key} has ETag {etag or "(none)"}, which does not match the '
+                                    f'store h5ad for any known part size: its bytes are not verified')
             return False
+        if remote_sha:
+            return True
         try:
             metadata = dict(head.get('Metadata') or {})
             metadata['sha256'] = sha
