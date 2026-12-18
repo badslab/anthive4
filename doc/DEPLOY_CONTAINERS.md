@@ -843,7 +843,7 @@ s3:
 1. Give the api a key pair to presign with:
    `<state_dir>/secrets/s3_incoming_access_key_id` and `s3_incoming_secret_access_key` (chmod 600). Limit it
    to `PutObject`, the multipart calls, `CopyObject`, `HeadObject`, `GetObject`, `DeleteObject` and listing on
-   `<s3.prefix>__deposits/*` (where uploads land) and `<s3.prefix>__incoming/*` (where complete copies them)
+   `<s3.prefix>/__deposits/*` (where uploads land) and `<s3.prefix>/__incoming/*` (where complete copies them)
    if your object store can scope keys (with an empty `s3.prefix` these are `__deposits/*` and `__incoming/*`).
    Every site that shares the bucket needs its own `s3.prefix` and `site.name` (or `datasets.site_id`), and
    only one watcher may read an incoming prefix; `check` reminds you (see "Two sites, one bucket"). Without these files the api presigns with the read-write pair
@@ -862,8 +862,8 @@ s3:
    ingest role's config on the host (it has container paths and `http://api:8080`: the publication then fails
    at the rescan). The api keeps the deposits in `<state_dir>/ingest/deposits.sqlite`
    and reads the watcher's progress and reports from the same folder. The incoming prefix
-   (`datasets.incoming_prefix`, default `<s3.prefix>__incoming/`), the catalog prefix (`datasets.catalog_prefix`,
-   default `s3.prefix`, where ant-sync keeps the catalogue) and the staging prefix (`<s3.prefix>__deposits/`)
+   (`datasets.incoming_prefix`, default `<s3.prefix>/__incoming/`), the catalog prefix (`datasets.catalog_prefix`,
+   default `s3.prefix`, where ant-sync keeps the catalogue) and the staging prefix (`<s3.prefix>/__deposits/`)
    are rendered into every config, so the api presigns
    into the folder the watcher reads and reuses published files from where the watcher pushes them. If the
    watcher has an `anthive.yaml` of its own, name it in `datasets.watcher_config`: `check` fails when its
@@ -882,7 +882,7 @@ s3:
    or the problem (`s3.enabled` off, no key pair).
 4. For e-mails to depositors (live, held, failed) set `ingest_watch.notify.smtp_host` in the watcher's config.
 5. Give the bucket a lifecycle rule `AbortIncompleteMultipartUpload` (for example after 8 days, longer than
-   `datasets.max_open_days`) on `<s3.prefix>__deposits/` and `<s3.prefix>__incoming/` (`__deposits/` and
+   `datasets.max_open_days`) on `<s3.prefix>/__deposits/` and `<s3.prefix>/__incoming/` (`__deposits/` and
    `__incoming/` with an empty `s3.prefix`; `check` prints the two). Expiry and withdraw abort the uploads they
    know; the rule catches the rest (a crashed server, an object store that lost an abort), which otherwise
    keep storage without showing in listings. With the AWS CLI against your endpoint:
@@ -1062,6 +1062,71 @@ the two is refused, and the 2.47.0 key `ingest_watch.incoming_bucket` is refused
 two buckets are then streamed through the watcher host and checked against their sha256
 (`ingest_watch.copy_mode: auto`); scope that pair to `__deposits/` (read, write) and `__incoming/` (read, write,
 delete) where the store can.
+
+### Two sites, one bucket
+
+Two sites, for example a public `anthive` site and an internal `intern` site, can keep their data in the same
+S3 bucket. Each site keeps everything below its own `s3.prefix` and never reads, overwrites or deletes the
+other site's keys. Below, `P/` stands for a site's prefix with a slash (`intern/`); an empty prefix is the
+bucket root.
+
+What each site needs:
+
+- **Its own h5adstore repo.** Clone it separately for each site (or keep two repos). The `.md` files of a
+  site's checkout decide which datasets it has; the bucket does not.
+- **Its own `s3.prefix`**, such as `anthive` and `intern`. Neither may lie inside the other (`intern` and
+  `intern/test` would mix), and no group folder of one site may be named like the other site's prefix.
+- **Its own `state_dir` and secrets**, and its own `site.name` (or `datasets.site_id`), so the deposit staging
+  folders differ. Key pairs scoped to `P/*` are better still where the object store can scope keys.
+- **Its own watcher** (`bin/ops/ant-stack watch`) when deposits are on. Leave `datasets.incoming_prefix` and
+  `datasets.catalog_prefix` unset: they follow `s3.prefix`.
+
+Everything a site writes lands below its prefix:
+
+| What | Key |
+| --- | --- |
+| datasets, sidecars, `static/` files, artefacts | `P/<Group>/...` |
+| archived dataset versions | `P/<Group>/_versions/...` |
+| catalogue manifest | `P/_catalog/manifest.json` |
+| facet test results | `P/_facet_tests/...` |
+| paper library PDFs and literature index | `P/_library/...`, `P/_library_index/...` |
+| deposit uploads (presigned) | `P/__deposits/<site_id>/...` |
+| incoming, read by the watcher | `P/__incoming/...` |
+
+A site whose `anthive.yaml` is written by hand (a watcher host outside ant-stack) gets the same defaults: when
+`ingest_watch.prefix`, `ingest_watch.catalog_prefix` and `datasets_deposit_staging_prefix` are not set, they
+follow `s3.prefix`.
+
+**Deposits stay on their site.** A dataset or artefact deposited on `intern` is published below `intern/`,
+committed to the `intern` h5adstore and served there only. To move a dataset to the other site by hand:
+
+1. Copy the group folder's tracked files (`index.md`, the dataset `.md` and `.h5ad.mus`, and
+   `static/artefacts/` records if you want the artefacts too) into the other site's h5adstore and commit them.
+2. Copy the data. On S3, copy the folder from one prefix to the other, for example
+   `aws s3 cp --recursive s3://<bucket>/intern/<Group>/ s3://<bucket>/anthive/<Group>/`, then on the target
+   `bin/ops/ant-stack ingest -- ant sync pull '<Group>/*' --include-duckdb`. On one host you can instead copy
+   or symlink the `.h5ad` and `.duckdb` into the target store (a symlink needs the source folder in
+   `data.extra_mounts`) and run `ant-stack ingest -- ant sync push '<Group>/*'`.
+3. `ant-stack up` (or `POST /api/admin/rescan`) on the target.
+
+The source site keeps its copy until you retire it there (`ant-inactive`, or remove the `.md`).
+
+**mus uploads.** `mus s3 upload` writes to `__incoming/<data_project>/` at the bucket root, below no prefix.
+Only a site whose incoming prefix is `__incoming/` picks those up: a site with an empty `s3.prefix`, or a
+prefixed site that sets `datasets.incoming_prefix: __incoming/`. Let at most one site of the bucket watch
+`__incoming/`, the one that should receive mus deposits; the other sites take deposits through the API (vark),
+which land in their own `P/__incoming/`. When no site watches the root, mus uploads stay there untouched.
+`check` warns (`[s3_incoming_outside_prefix]`) when a prefixed site watches outside its prefix, as a reminder
+that no other site may watch the same place.
+
+**One site at the root.** A site with an empty `s3.prefix` owns the bucket root, and its listings include the
+other site's keys. `ant sync` and `ant-ingest` leave every key in a folder the local store does not have
+alone and say so (`Left alone: 14 S3 key(s) in folders this store does not have: intern/ (14)`), so a root site
+next to an `intern` site works, but it must never get a group folder named `intern`. `check` prints a warning
+for every S3 site without a prefix (`[s3_prefix_empty]`); it does not block `check` or `up`.
+
+A site that sends deposits to a central watcher ("Send deposits to a central watcher" above) keeps staging in
+`__deposits/<site_id>/` and the watcher's `__incoming/` of the ingestion bucket: the watcher host reads those.
 
 ### A mirror with a hand-picked subset (symlinked stores and library)
 
@@ -1304,7 +1369,7 @@ Read every entry between your current version (top-right of the site, or
 | **2.48.0** | New logo and favicons. New front page: one search box under the logo, with browse links and, after a minute without activity, two example questions; the collection list moved to `/collections`, the front page is also at `/home`. A search button in the top bar of every page except the front page. Search also finds papers by their full text and datasets by author names. New optional `site.home_collection` opens one collection's page at `/` instead of the front page (see "Open one collection at /"). | none required. Optional: `site.home_collection`, then `ant-stack check` and `ant-stack up` |
 | **2.49.0** | Ops fixes. (1) `auth.smtp` with a `username` now really reaches Authelia: the password in `<state_dir>/authelia/secrets/smtp` is passed as `AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE` (before, password-reset mail failed to log in). (2) `ant-stack check` warns while `secrets/initial-passwords.txt` is older than a week; secrets and the Authelia user database are written to a temporary file and renamed into place. (3) The containers drop all Linux capabilities (Caddy keeps only `NET_BIND_SERVICE`) and run with `no-new-privileges`; `ant-stack check` refuses a site whose containers would run as root (uid 0, e.g. `sudo ant-stack up` without `run_as`). | with `auth.smtp.username` set: put the SMTP password in `<state_dir>/authelia/secrets/smtp`, `ant-stack check`, `ant-stack up`. Delete `secrets/initial-passwords.txt` once your users have logged in |
 | **2.50.0** | The in-app chat assistant is removed; AI use goes through the MCP server and the personal MCP links. The `/api/chat*` routes answer 404 (they already did on every site, where the assistant was off). `services.chat` in `site.yaml` and a `chat:` block in `anthive.yaml` are ignored with one warning; `secrets/chat_api_key` is no longer read. **Users page** for local accounts (authelia mode): admins add users, change groups, disable accounts and make new passwords at `/admin/users` (see "Users and groups"). (1) `up` moves the users file from `<state_dir>/authelia/users_database.yml` to `<state_dir>/authelia/users/users_database.yml` once, leaves a link at the old place and restarts Authelia; `check` reports the move as pending until then. (2) A new `accounts` container (profile `accounts`) and `secrets/accounts_secret` (made by `up`). (3) By default the page needs a second factor; each admin registers an authenticator app or security key on the first visit, with a code from `notification.txt` when the site has no SMTP. Nothing else asks for a second factor. (4) `ant-adduser` and `ant-edituser` take a lock, write an audit line and no longer need the Authelia binary; `ant-edituser --disable/--enable`. (5) `secrets/proxy_secret` (made by `up`): the api takes account changes only with Caddy's voucher, and `stack/.env` becomes readable by the site user only. Basic, trusted-proxy and none sites render exactly as before. | `ant-stack check` (it says where enrolment codes go), `ant-stack pull`, `ant-stack up`. Tell your admins about the second factor, or set `auth.user_admin: one_factor` (or `off`) in `site.yaml` first. Scripts that wrote `authelia/users_database.yml` should use `ant-edituser -f <state_dir>/authelia/users/users_database.yml`. Also delete `services.chat` from `site.yaml`, and `secrets/chat_api_key` if you have one; `<state_dir>/chat_history.db` holds the old conversations, if any; delete it when you no longer need them |
-| **next release** | Fixes from the 2.50.0 scratch-site check. (1) `render` makes `stack/caddy` 0755 whatever the umask: under umask 077 it was 0700 and Caddy (root without capabilities) crash-looped. (2) `up` watches Caddy for a few seconds after starting it and fails with a hint when it does not stay up (Caddy has no healthcheck, so `--wait` counted a crash loop as started). (3) The sign-in redirect after an `/api/*` request keeps the port. (4) Every `ant-stack` command that renders or starts a container (`ingest`, `watch`, `publish-library`, `up`, `logs`, ...) stops when the containers would run as root, uid 0 or gid 0: before, only `check` refused it, so `sudo ant-stack ingest` without `run_as` ran the ingest container as root. Only `build` and `config-path` still run as root. (5) `init` no longer prints the initial passwords; it names the users and the file, `secrets/initial-passwords.txt`. `check` (and so `up` and `init`) and `passwd` remove each line whose password has been changed since, and delete the file when no line is left. (6) Two sites can share one bucket (see "Two sites, one bucket"): everything a site writes goes below its `s3.prefix`. The catalogue manifest is `<s3.prefix>_catalog/manifest.json` (it was always written at the bucket root), the default incoming prefix is `<s3.prefix>__incoming/` and deposits stage in `<s3.prefix>__deposits/<site>/` (both were at the root whatever the prefix), the watcher and `ant-ingest` publish below `s3.prefix`, `ant-ingest prune --include-catalog-orphans` and `purge` look only below it, and `ant sync` leaves keys outside the store's own folders alone. A site without a prefix is unchanged; `check` now warns about the empty prefix (`[s3_prefix_empty]`, a warning, `check` still passes). | none required; a site that leaves the root incoming prefix in place keeps working. A site with an `s3.prefix` that took mus uploads from `__incoming/` at the bucket root now watches `<s3.prefix>__incoming/`: set `datasets.incoming_prefix: __incoming/` to keep the old place (`check` then warns that no other site may watch it) |
+| **next release** | Fixes from the 2.50.0 scratch-site check. (1) `render` makes `stack/caddy` 0755 whatever the umask: under umask 077 it was 0700 and Caddy (root without capabilities) crash-looped. (2) `up` watches Caddy for a few seconds after starting it and fails with a hint when it does not stay up (Caddy has no healthcheck, so `--wait` counted a crash loop as started). (3) The sign-in redirect after an `/api/*` request keeps the port. (4) Every `ant-stack` command that renders or starts a container (`ingest`, `watch`, `publish-library`, `up`, `logs`, ...) stops when the containers would run as root, uid 0 or gid 0: before, only `check` refused it, so `sudo ant-stack ingest` without `run_as` ran the ingest container as root. Only `build` and `config-path` still run as root. (5) `init` no longer prints the initial passwords; it names the users and the file, `secrets/initial-passwords.txt`. `check` (and so `up` and `init`) and `passwd` remove each line whose password has been changed since, and delete the file when no line is left. (6) Two sites can share one bucket (see "Two sites, one bucket"): everything a site writes goes below its `s3.prefix`. The catalogue manifest is `<s3.prefix>/_catalog/manifest.json` (it was always written at the bucket root), the default incoming prefix is `<s3.prefix>/__incoming/` and deposits stage in `<s3.prefix>/__deposits/<site>/` (both were at the root whatever the prefix), the watcher and `ant-ingest` publish below `s3.prefix`, `ant-ingest prune --include-catalog-orphans` and `purge` look only below it, and `ant sync` leaves keys outside the store's own folders alone. A site without a prefix is unchanged; `check` now warns about the empty prefix (`[s3_prefix_empty]`, a warning, `check` still passes). | A site without an `s3.prefix`: none. A site with an `s3.prefix` and deposits on: let open deposits finish or withdraw them before the upgrade, because the new release stages and watches below the prefix. If such a site took mus uploads from `__incoming/` at the bucket root, set `datasets.incoming_prefix: __incoming/` to keep that place (`check` then warns that no other site may watch it). When a prefixed site shared the bucket with a root site, the prefixed site's old manifest writes replaced the root site's `_catalog/manifest.json`: run `ant-stack ingest -- ant write-manifest` on the root site once after the upgrade |
 
 #### Upgrading to 2.41.0
 

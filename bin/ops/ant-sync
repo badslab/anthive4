@@ -178,8 +178,10 @@ def _in_store_namespace(rel: str, local_root: Path) -> bool:
 
 
 def _note_foreign(foreign: Optional[Dict[str, int]], rel: str) -> None:
-    if foreign is not None:
-        top = rel.split('/', 1)[0]
+    """Count a key outside the store's folders for the "Left alone" line. ``_`` folders (``__incoming/``,
+    ``_catalog/``, ``__deposits/``, ...) are the site's own working folders, skipped as always, not reported."""
+    top = rel.split('/', 1)[0]
+    if foreign is not None and not top.startswith('_'):
         foreign[top] = foreign.get(top, 0) + 1
 
 

@@ -3,7 +3,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["boto3", "pyyaml"]
 # ///
-"""ant-write-manifest — emit s3://<bucket>/<s3.prefix>_catalog/manifest.json.
+"""ant-write-manifest: write s3://<bucket>/<s3.prefix>/_catalog/manifest.json.
 
 Scans the local catalog (``data/h5adstore/``) and uploads a fresh
 ``_catalog/manifest.json`` below the site's prefix (``s3.prefix``, or

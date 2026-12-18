@@ -932,7 +932,7 @@ def site_s3_prefix(site: dict) -> str:
 
 def deposit_staging_root(site: dict) -> str:
     """Where this site's API deposits stage, without the site folder: ``__deposits/`` for a central-watcher site,
-    else ``<s3.prefix>__deposits/`` (the same rule as lib/config.deposit_staging_root)."""
+    else ``<s3.prefix>/__deposits/`` (the same rule as lib/config.deposit_staging_root)."""
     return DEPOSIT_STAGING_PREFIX if _central_block(site) is not None else site_s3_prefix(site) + DEPOSIT_STAGING_PREFIX
 
 
@@ -946,7 +946,7 @@ def lifecycle_hint(site: dict) -> str:
 
 def watch_prefixes(site: dict) -> tuple[str, str]:
     """(incoming prefix, catalog prefix) the api and the watcher must share. Both follow ``s3.prefix`` (where
-    ant-sync keeps the catalogue): ``<s3.prefix>__incoming/`` and ``<s3.prefix>``, unless
+    ant-sync keeps the catalogue): ``<s3.prefix>/__incoming/`` and ``<s3.prefix>``, unless
     ``datasets.incoming_prefix`` / ``datasets.catalog_prefix`` say otherwise. A central-watcher site keeps
     ``__incoming/`` (the watcher host's own default) unless it names one."""
     datasets = site.get('datasets') or {}
@@ -1057,7 +1057,7 @@ def render_anthive_yaml(site: dict, role: str = 'api') -> dict:
     # the api presigns into / reuses from the prefixes the watcher uses: one source for both
     cfg['ingest_watch'] = {'prefix': incoming, 'catalog_prefix': catalog}
     # explicit in every role: the api's config has no s3 block (s3.api_access none), so it could not derive
-    # <s3.prefix>__deposits/ itself and would stage where the watcher never sweeps
+    # <s3.prefix>/__deposits/ itself and would stage where the watcher never sweeps
     cfg['datasets_deposit_staging_prefix'] = deposit_staging_root(site)
     for key in ('max_gb', 'url_ttl_hours', 'max_open_days', 'max_open_per_user', 'max_pending_gb_per_user',
                 'update_policy', 'decision_days'):
@@ -2085,10 +2085,10 @@ def shared_bucket_advice(site: dict) -> list[str]:
         advice.append(Problem(
             f"s3.prefix is empty: this site owns the root of bucket {bucket!r}. That is fine while no other site "
             f"uses the bucket. A bucket shared by two sites needs a prefix per site (e.g. s3.prefix: "
-            f"{site['site']['name']!r}): a site at the root lists every other site's keys (as uncatalogued "
-            f"objects), a group folder of this store named like another site's prefix would mix the two, and two "
-            f"sites without a prefix overwrite each other's catalogue manifest and watch the same __incoming/. "
-            f"See doc/DEPLOY_CONTAINERS.md, \"Two sites, one bucket\"",
+            f"{site['site']['name']!r}): a site at the root lists every other site's keys (ant-sync and ant-ingest "
+            f"leave them alone and say so), a group folder of this store named like another site's prefix would "
+            f"mix the two, and two sites without a prefix overwrite each other's catalogue manifest and watch the "
+            f"same __incoming/. See doc/DEPLOY_CONTAINERS.md, \"Two sites, one bucket\"",
             id='s3_prefix_empty', scope=ADVICE_SCOPE))
         return advice
     incoming, catalog = watch_prefixes(site)

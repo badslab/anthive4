@@ -228,6 +228,10 @@ def test_namespace_rule(ant_sync, tmp_path):
     assert not ant_sync._in_store_namespace('intern/G9/static/paper.pdf', store)
     assert ant_sync._s3_key('a/b', '/intern/') == 'intern/a/b'
     assert ant_sync._rel_from_s3_key('intern/a/b', 'intern') == 'a/b'
+    foreign: dict = {}
+    for rel in ('_catalog/manifest.json', '__incoming/_selftest/x', '__deposits/s/d/f', 'intern/G9/c.duckdb'):
+        ant_sync._note_foreign(foreign, rel)
+    assert foreign == {'intern': 1}            # the site's own _ folders are skipped silently, as before
 
 
 @pytest.mark.parametrize('mode', ['all', 'priority'])

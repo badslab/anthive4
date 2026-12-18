@@ -224,9 +224,9 @@ datasets:
   update_policy: own        # who may deposit a new version: own (the original depositor, admins) | any
   decision_days: 0          # central watcher only: a deposit in needs_decision keeps its staged uploads this many
                             # days after completion, then expires (depositor e-mailed); 0: twice max_open_days
-  site_id: null             # this site's staging folder (<s3.prefix>__deposits/<site_id>/); default site.name. Unique per bucket
+  site_id: null             # this site's staging folder (<s3.prefix>/__deposits/<site_id>/); default site.name. Unique per bucket
   incoming_prefix: null     # where the watcher looks (the api copies completed deposits there); default
-                            # <s3.prefix>__incoming/; the watcher must use the same. mus uploads go to __incoming/
+                            # <s3.prefix>/__incoming/; the watcher must use the same. mus uploads go to __incoming/
                             # at the bucket root: only a site without s3.prefix sees them (or one that sets it here)
   catalog_prefix: null      # where published files live on S3; default s3.prefix (the ant-sync layout)
   watcher_config: null      # host path of the watcher's anthive.yaml, if it has its own: `check` compares the prefixes

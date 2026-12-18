@@ -236,7 +236,7 @@ def _site_prefixes(cfg: dict) -> Tuple[str, str]:
 
 def _list_incoming(client, bucket: str, filter_project: Optional[str],
                    incoming_prefix: str = INCOMING_PREFIX) -> List[dict]:
-    """List every object under the incoming prefix — returns full S3 metadata dicts."""
+    """Every object under the incoming prefix, as the full S3 metadata dicts."""
     paginator = client.get_paginator('list_objects_v2')
     prefix = incoming_prefix
     if filter_project:

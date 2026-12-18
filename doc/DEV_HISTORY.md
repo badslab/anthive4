@@ -333,6 +333,24 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
 
 - Next release: `_write_secret` and `_atomic_write` go through `lib/durable_io` (unique temp name, fsync of file and folder, mode set explicitly; GitLab #85). Tests: `tests/test_ant_stack_durable_writes.py`. `load_site` refuses uid 0 or gid 0 (`refuse_root`, `runs_as_root`, GitLab #39) for every command; only `build` and `config-path` pass `allow_root=True`; check's `run_as_root` problem stays for a site loaded that way. Tests: `tests/test_compose_hardening.py`. `ensure_secrets` never prints the initial passwords (GitLab #78); `prune_initial_passwords` (called by `check` and `passwd`) drops a line of `secrets/initial-passwords.txt` once its password no longer works (Authelia's users file holds another hash than the seed in `secrets/users.yaml`, or the seed no longer verifies it after `passwd`; an account not yet in the users file keeps its line) and deletes the file when none is left. Tests: `tests/test_secret_handling.py`.
 
+- Next release, two sites on one bucket (2026-12-18): every key a site writes stays below its `s3.prefix`
+  (doc/DEPLOY_CONTAINERS.md, "Two sites, one bucket"). Before, `catalog_manifest.DEFAULT_S3_KEY` put the manifest
+  at the bucket root whatever the prefix, the incoming and catalog prefixes of hand-written configs defaulted to
+  `__incoming/` and the root, deposit staging was `__deposits/<site>/` at the root, `ant-ingest prune
+  --include-catalog-orphans` listed the whole bucket (a root site would have deleted another site's keys) and a
+  root site's `ant-sync pull` downloaded `<other prefix>/<Group>/static/` files. Now `config.get_s3_prefix`,
+  `get_catalog_prefix` and `deposit_staging_root` derive every default from `s3.prefix` (`ingest_watch.prefix`,
+  `catalog_prefix` and `datasets_deposit_staging_prefix` default to null = follow it; a central-watcher site keeps
+  `__deposits/` and `__incoming/`), `write_manifest` needs `prefix=`, ant-stack renders the staging prefix into
+  every role (the api config has no s3 block when `s3.api_access: none`), and ant-sync / ant-ingest skip keys whose
+  first folder the local store lacks and print them ("Left alone"). `shared_bucket_advice` adds non-blocking
+  problems (scope `advice`, printed as `WARNING [id]`): `s3_prefix_empty`, `s3_incoming_outside_prefix`,
+  `s3_catalog_outside_prefix`. mus still uploads to the root `__incoming/`; only a root site or one with
+  `datasets.incoming_prefix: __incoming/` reads it. Checked on a scratch MinIO with two sites (prefixes
+  `anthive`/`intern`, then root/`intern`): pushes, manifests, API dataset and artefact deposits, the watcher, a
+  priority pull with eviction and a root-site pull left the other site's objects byte-identical (ETags). Tests:
+  `tests/test_shared_bucket_prefix.py`.
+
 ## ant-serve (from bin/api/CLAUDE.md)
 
 Measured timings and release notes that explained a rule in bin/api/CLAUDE.md; the rules stay there.

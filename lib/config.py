@@ -639,7 +639,7 @@ INGEST_WATCH_DEFAULTS: Dict[str, Any] = {
     'enabled': False,
     'interval_seconds': 300,
     'settle_seconds': 120,
-    # None: follow s3.prefix (``<s3.prefix>__incoming/`` and ``<s3.prefix>``), see get_ingest_watch_settings
+    # None: follow s3.prefix (``<s3.prefix>/__incoming/`` and ``<s3.prefix>``), see get_ingest_watch_settings
     'prefix': None,
     'catalog_prefix': None,
     'post_steps': ['score', 'gene_stats', 'module_variability', 'facet_test', 'facet_test_modules',
@@ -699,7 +699,7 @@ def get_ingest_watch_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str,
     > :data:`INGEST_WATCH_DEFAULTS`. The prefixes always end in ``/`` (an
     empty catalog prefix stays empty). Unset (null) prefixes follow the site's
     ``s3.prefix`` (:func:`get_s3_prefix`): the catalog prefix is ``s3.prefix``
-    itself and the incoming prefix ``<s3.prefix>__incoming/``, so two sites that
+    itself and the incoming prefix ``<s3.prefix>/__incoming/``, so two sites that
     share a bucket with different prefixes never watch or push each other's keys.
     """
     cfg = cfg if cfg is not None else get_config()
@@ -885,7 +885,7 @@ DEFAULT_STAGING_DIR = '__deposits/'
 def deposit_staging_root(cfg: Optional[Dict[str, Any]] = None, central: Optional[bool] = None) -> str:
     """The staging root of API deposits, without the site folder (ends in ``/``).
 
-    ``datasets_deposit_staging_prefix`` when set. Unset (null): ``<s3.prefix>__deposits/``, so a site's
+    ``datasets_deposit_staging_prefix`` when set. Unset (null): ``<s3.prefix>/__deposits/``, so a site's
     uploads stay in its own part of a shared bucket; a site that sends its deposits to a central watcher
     (``datasets_deposit_central_watcher``) keeps ``__deposits/`` at the bucket root, where that watcher reads
     every site's records (design section 24).
