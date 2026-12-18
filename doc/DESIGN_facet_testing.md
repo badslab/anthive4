@@ -680,9 +680,10 @@ per donor exist in enough donors (MTG: PVM 66 donors, lymphocyte 22, monocyte 4)
 ## Module-level tests (v1.1): `bin/annot/ant-facet-test-modules`
 
 Exploratory, same donors, strata, facets, contrasts, covariate rules and
-`n_lt5` rule as the gene tests (the sibling tool imports `plan_job`,
+`n_lt5` rule as the gene tests (both tools import `plan_job`,
 `build_donor_table`, `choose_strata`, `open_dataset` and `composition_test`
-from `ant-facet-test`, so the two cannot drift apart on design rules). The
+from `lib/facet_data.py`, so the two cannot drift apart on design rules; until
+GitLab #101 the modules tool loaded the `ant-facet-test` script itself). The
 unit of replication is again the donor. Eligibility is the gene-test scope
 without the counts requirement (a scores sidecar is required instead); datasets
 without a served raw-counts layer run variant A only and carry `no_counts` true.

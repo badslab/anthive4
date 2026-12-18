@@ -48,7 +48,9 @@ def _load_tool():
 
 
 mod = _load_tool()
-aft = mod.aft
+import facet_data  # noqa: E402
+from h5adstore import H5adEntry  # noqa: E402
+from metadata import get_api_config, parse_md_file  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +297,7 @@ def make_module_dataset(tmp_path: Path, n_f: int = 10, n_m: int = 10, with_count
     (experiment_dir / 'PLANT.grp').write_text('\n'.join(f'GENE{g}' for g in PLANT_GENES) + '\n')
     for name, gene_ids in null_sets.items():
         (experiment_dir / f'{name}.grp').write_text('\n'.join(f'GENE{g}' for g in gene_ids) + '\n')
-    entry = aft.H5adEntry(db_id='SY1/MOD', md_path=group_dir / f'{stem}.md',
+    entry = H5adEntry(db_id='SY1/MOD', md_path=group_dir / f'{stem}.md',
                           h5ad_path=group_dir / f'{stem}.h5ad', duckdb_path=database_path,
                           group_id='SY1', file_id='MOD', study='Syn2026', stem=stem)
     return store, geneset_root, entry
@@ -444,9 +446,9 @@ def test_dataset_without_counts_runs_variant_a_only(tmp_path):
     store, geneset_root, entry = make_module_dataset(tmp_path, with_counts=False)
     registry = mod.GenesetRegistry(geneset_root)
     registry.scan()
-    md_yaml, _ = aft.parse_md_file(entry.md_path)
-    assert aft.dataset_eligibility(entry, md_yaml, {'organism': 'human', 'experimental_system': 'post_mortem_tissue'},
-                                   aft.get_api_config(md_yaml)) == (False, 'no raw counts layer served')
+    md_yaml, _ = parse_md_file(entry.md_path)
+    assert facet_data.dataset_eligibility(entry, md_yaml, {'organism': 'human', 'experimental_system': 'post_mortem_tissue'},
+                                   get_api_config(md_yaml)) == (False, 'no raw counts layer served')
     manifest, out_root = _run(tmp_path, entry, store, geneset_root)
     assert manifest['status'] == 'done' and manifest['no_counts'] is True
     table = pd.read_parquet(out_root / 'Syn2026' / 'Syn_mod.facet_module_tests.parquet')
@@ -644,7 +646,7 @@ def test_app_nlgf_modules_skip_the_dataset_when_a_design_column_is_missing_or_th
 
 def test_app_nlgf_is_in_the_default_facets_and_sensitivity_facets_are_not():
     default = mod.build_parser().parse_args(['run', '--all']).facets.split(',')
-    assert 'app_nlgf' in default and not set(default) & set(aft.SENSITIVITY_FACETS)
+    assert 'app_nlgf' in default and not set(default) & set(facet_data.SENSITIVITY_FACETS)
 
 
 def test_design_subset_of_reads_the_celltype_source_suffix():

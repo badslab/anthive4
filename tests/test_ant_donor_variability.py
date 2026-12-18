@@ -36,7 +36,8 @@ def _load_tool():
 
 
 tool = _load_tool()
-aft = tool.aft
+from facet_data import md_file_sha256  # noqa: E402
+from h5adstore import H5adEntry  # noqa: E402
 dv = tool.dv
 
 N_GENES = 300
@@ -110,7 +111,7 @@ def make_dataset(tmp_path: Path, n_donors: int = 40, cells_per_donor: int = 60, 
     (experiment_dir / 'DONORSET.grp').write_text('\n'.join(f'GENE{g}' for g in range(20, 50)) + '\n')
     (experiment_dir / 'NOISESET.grp').write_text('\n'.join(f'GENE{g}' for g in range(60, 90)) + '\n')
     (experiment_dir / 'TINYSET.grp').write_text('GENE95\nGENE96\n')      # 2 genes: not a module (GitLab #25)
-    entry = aft.H5adEntry(db_id='SY1/VAR', md_path=group_dir / f'{stem}.md', h5ad_path=group_dir / f'{stem}.h5ad',
+    entry = H5adEntry(db_id='SY1/VAR', md_path=group_dir / f'{stem}.md', h5ad_path=group_dir / f'{stem}.h5ad',
                           duckdb_path=database_path, group_id='SY1', file_id='VAR', study='Syn2026', stem=stem)
     return store, geneset_root, entry
 
@@ -168,7 +169,7 @@ def test_donor_effect_genes_top_the_excess_ranking(planted):
 def test_manifest_records_method_gates_terms_and_versions(planted):
     manifest, out_root, (_, _, _, entry) = planted
     assert manifest['tool'] == tool.TOOL_VERSION and manifest['seed'] == tool.SEED
-    assert manifest['md_sha256'] == aft.md_file_sha256(entry.md_path)
+    assert manifest['md_sha256'] == md_file_sha256(entry.md_path)
     parameters = manifest['parameters']
     assert parameters['min_replicates'] == 12 and parameters['min_cells_per_replicate'] == 40
     assert parameters['share_min_residual_df'] == 20 and parameters['term_share_min_residual_df'] == 30
@@ -346,10 +347,10 @@ def test_manifest_is_current_checks_md_hash_and_tool_version(tmp_path):
     md = tmp_path / 'x.md'
     md.write_text('---\nid: x\n---\n')
     manifest = tmp_path / 'm.json'
-    manifest.write_text(json.dumps({'md_sha256': aft.md_file_sha256(md), 'tool': tool.TOOL_VERSION}))
+    manifest.write_text(json.dumps({'md_sha256': md_file_sha256(md), 'tool': tool.TOOL_VERSION}))
     assert tool.manifest_is_current(manifest, md)
     md.write_text('---\nid: y\n---\n')
     assert not tool.manifest_is_current(manifest, md)
     assert not tool.manifest_is_current(tmp_path / 'missing.json', md)
-    manifest.write_text(json.dumps({'md_sha256': aft.md_file_sha256(md), 'tool': 'old'}))
+    manifest.write_text(json.dumps({'md_sha256': md_file_sha256(md), 'tool': 'old'}))
     assert not tool.manifest_is_current(manifest, md)

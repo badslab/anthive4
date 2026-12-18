@@ -422,7 +422,7 @@ def test_fleet_cpu_split_and_plan(tmp_path):
     (entry.md_path.parent / 'Syn.h5ad.mus').write_text(
         'organism=human\nexperimental_system=post_mortem_tissue\n')
     registry = scan(build_genesetstore(tmp_path))
-    record = fleet.plan_dataset(entry, registry, store, fleet._load_gene_tool())
+    record = fleet.plan_dataset(entry, registry, store)
     assert record['skip_reason'] is None, record
     assert sorted(record['experiments']) == ['Syn/Everywhere', 'Syn/Micro', 'Syn/Panel']
     assert record['detail']['Syn/Micro']['cells'] == 20 and record['detail']['Syn/Everywhere']['cells'] == 40
