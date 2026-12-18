@@ -492,7 +492,7 @@ def delete_consumed(s3: Any, bucket: str, prefix: str, consumed: Dict[str, str],
                 record(key, etag, f'skipped:{keep[key]}')
             continue
         try:
-            outcome = _delete_if_unchanged(s3, bucket, key, etag, if_match)
+            outcome = _delete_if_unchanged(s3, bucket, key, etag, if_match, prefix)
         except Exception as exc:  # noqa: BLE001 - one failing key never stops the others or the poll
             outcome = f'skipped:error:{_error_code(exc)}'
         (deleted if outcome == 'deleted' else skipped).append(key)
@@ -501,8 +501,12 @@ def delete_consumed(s3: Any, bucket: str, prefix: str, consumed: Dict[str, str],
     return deleted, skipped
 
 
-def _delete_if_unchanged(s3: Any, bucket: str, key: str, etag: str, if_match: bool) -> str:
-    """HEAD-compare the ETag, then delete (with ``IfMatch`` when the backend enforces it)."""
+def _delete_if_unchanged(s3: Any, bucket: str, key: str, etag: str, if_match: bool, prefix: str = '') -> str:
+    """HEAD-compare the ETag, then delete through the gate (with ``IfMatch`` when the backend enforces it).
+    ``prefix`` (the incoming prefix this site watches) counts as one of this site's roots; the gate still
+    refuses ``_shared/`` and another registered site's prefix."""
+    import s3_gate  # noqa: PLC0415
+
     current = head_etag(s3, bucket, key)
     if current is None:
         return 'skipped:absent'
@@ -510,13 +514,13 @@ def _delete_if_unchanged(s3: Any, bucket: str, key: str, etag: str, if_match: bo
         return f'skipped:etag_changed:{current}'
     if not if_match:
         try:
-            s3.delete_object(Bucket=bucket, Key=key)
+            s3_gate.delete_object(s3, bucket, key, extra_roots=(prefix,))
         except Exception as exc:  # noqa: BLE001
             code = _error_code(exc)
             return 'skipped:absent' if code in ('NoSuchKey', '404') else f'skipped:error:{code}'
         return 'deleted'
     try:
-        s3.delete_object(Bucket=bucket, Key=key, IfMatch=f'"{etag}"')
+        s3_gate.delete_object(s3, bucket, key, extra_roots=(prefix,), IfMatch=f'"{etag}"')
         return 'deleted'
     except Exception as exc:  # noqa: BLE001
         code = _error_code(exc)
@@ -538,7 +542,8 @@ def _delete_selftest_object(s3: Any, bucket: str, prefix: str, key: str, **kwarg
     rest = key[len(f'{prefix}{SELFTEST_DIR}/'):] if prefix and key.startswith(f'{prefix}{SELFTEST_DIR}/') else ''
     if not rest or '/' in rest or not valid_segment(rest):
         raise ValueError(f'refusing to delete {key!r}: not a self-test object under {prefix}{SELFTEST_DIR}/')
-    s3.delete_object(Bucket=bucket, Key=key, **kwargs)
+    import s3_gate  # noqa: PLC0415
+    s3_gate.delete_object(s3, bucket, key, extra_roots=(prefix,), **kwargs)
 
 
 def if_match_selftest(s3: Any, bucket: str, prefix: str) -> str:

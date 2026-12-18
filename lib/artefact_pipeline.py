@@ -45,6 +45,7 @@ import artefact_deposit as rules
 from checksum import sha256_file
 import artefacts
 import dataset_deposit
+import s3_gate
 from ingest_pipeline import ObjInfo, TransientError, delete_consumed, deposit_login, ensure_inside, writer_lock
 
 FINAL = ('live', 'held', 'failed', 'needs_decision', 'rejected')
@@ -1869,7 +1870,8 @@ class ArtefactPublisher:
             self.db.record_deletion(log_key, key, str(head.get('ETag', '')).strip('"'), 'skipped:sha256_differs')
             return 'differs'
         try:
-            self.s3.delete_object(Bucket=self.bucket, Key=key)
+            s3_gate.delete_object(self.s3, self.bucket, key,
+                                  extra_roots=(self.catalog_prefix, self.dataset_catalog_prefix))
         except Exception as exc:  # noqa: BLE001
             if not _absent(exc):
                 raise TransientError(f'deleting {key} failed ({_code(exc)})') from exc
@@ -2314,7 +2316,8 @@ class ArtefactPublisher:
                 self.s3.put_object(Bucket=self.bucket, Key=key, Body=data,
                                    Metadata={'sha256': hashlib.sha256(data).hexdigest()})
             elif self._head_or_none(key) is not None:
-                self.s3.delete_object(Bucket=self.bucket, Key=key)
+                s3_gate.delete_object(self.s3, self.bucket, key,
+                                      extra_roots=(self.catalog_prefix, self.dataset_catalog_prefix))
         except Exception as exc:  # noqa: BLE001
             warnings.append(f'push of {sidecar.name} failed ({exc}); ant-sync push carries it later')
 

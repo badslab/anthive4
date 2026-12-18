@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+import s3_gate
+
 VERSIONS_DIR = '_versions'
 #: Suffixes moved into the version folder (relative to ``<basename>``).
 ARCHIVED_SUFFIXES = ('.h5ad', '.md', '.h5ad.mus', '.scores.parquet')
@@ -229,7 +231,11 @@ def purge(plan: PurgePlan, s3: Any = None, bucket: str = '',
     for key in plan.s3_keys:
         if f'/{VERSIONS_DIR}/{plan.basename}/' not in key:
             raise RuntimeError(f'refusing to delete {key}: not a {VERSIONS_DIR} key')
-        s3.delete_object(Bucket=bucket, Key=key)
+        # the catalog prefix the plan was made for (plan_purge checked every key against it) is this site's
+        # root for the gate, which still refuses _shared/ and another registered site's prefix
+        marker = f'{plan.rel_dir.strip("/")}/{VERSIONS_DIR}/{plan.basename}/'
+        root = key[:key.index(marker)] if marker in key else None
+        s3_gate.delete_object(s3, bucket, key, extra_roots=() if root is None else (root,))
         removed['s3_keys'] += 1
         if record:
             record('s3', key, key.split('/')[-2])

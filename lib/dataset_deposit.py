@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+import s3_gate
 from ingest_pipeline import (DE_DATA_EXTS, H5AD_SUFFIX, MUS_SUFFIX, delete_consumed, parse_sidecar_text,
                              valid_segment)
 
@@ -1294,8 +1295,8 @@ class DepositService:
         if row.get('method') == 'reuse' or not key.startswith(self._staging_folder(deposit_id)):
             return
         try:
-            self.s3.delete_object(Bucket=self.bucket, Key=key)
-        except Exception:  # noqa: BLE001 - absent is fine; the staging sweep retries
+            s3_gate.delete_object(self.s3, self.bucket, key, extra_roots=(self.settings.staging_prefix,))
+        except Exception:  # noqa: BLE001 - absent is fine; the staging sweep retries (a gate refusal is logged)
             pass
 
     def _staging_key(self, deposit_id: str, key: str) -> str:
@@ -1323,7 +1324,7 @@ class DepositService:
                 continue
             if keep_records and key[len(folder):] in (deposit_records.RECORD_NAME, deposit_records.RESULT_NAME):
                 continue
-            self.s3.delete_object(Bucket=self.bucket, Key=key)
+            s3_gate.delete_object(self.s3, self.bucket, key, extra_roots=(self.settings.staging_prefix,))
             removed.append(key)
         return removed
 

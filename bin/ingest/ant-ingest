@@ -91,6 +91,7 @@ from ingest_pipeline import (                                       # noqa: E402
 )
 from sidecar_merge import Conflict                                  # noqa: E402
 from checksum import sha256_file                                    # noqa: E402
+import s3_gate                                                      # noqa: E402
 
 INCOMING_PREFIX = '__incoming/'
 LEGACY_STAGING_DIR_REL = '.staging'          # pre-2026-10-14 staging inside the store
@@ -1134,7 +1135,8 @@ def cmd_prune(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
                if key in incoming_keys and head_etag(client, bucket, key) not in (None, etag)]
     for key in changed:
         _warn(f'kept {key}: its ETag changed since it was ingested (a newer upload)')
-    deleted_remote = _bulk_delete(client, bucket, [key for key in incoming_keys if key not in changed] + orphan_keys)
+    deleted_remote = _bulk_delete(client, bucket, [key for key in incoming_keys if key not in changed] + orphan_keys,
+                                  roots=(args.incoming_prefix, args.site_catalog_prefix))
 
     # Clear processed entries from the ledger.
     if not args.include_catalog_orphans:
@@ -1147,23 +1149,26 @@ def cmd_prune(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
     return 0
 
 
-def _bulk_delete(client, bucket: str, keys: List[str]) -> int:
-    """Delete S3 keys 1000 at a time (boto3 limit). Returns count deleted."""
-    deleted = 0
-    for i in range(0, len(keys), 1000):
-        batch = keys[i:i + 1000]
-        if not batch:
-            continue
+def _bulk_delete(client, bucket: str, keys: List[str], roots: Tuple[str, ...] = ()) -> int:
+    """Delete S3 keys through the gate (lib/s3_gate.py), 1000 at a time (boto3 limit). A key the gate refuses
+    (``_shared/``, another site's prefix, outside this site's roots) is kept and named. ``roots`` are the
+    incoming and catalog prefixes this run works below. Returns count deleted."""
+    gate = s3_gate.gate_for(client, bucket, extra_roots=roots)
+    allowed: List[str] = []
+    for key in keys:
         try:
-            resp = client.delete_objects(
-                Bucket=bucket,
-                Delete={'Objects': [{'Key': k} for k in batch], 'Quiet': True},
-            )
-            deleted += len(batch) - len(resp.get('Errors', []) or [])
-            for err in resp.get('Errors', []) or []:
-                _warn(f'delete failed for {err.get("Key")}: {err.get("Message")}')
-        except ClientError as exc:
-            _err(f'bulk delete failed: {exc}')
+            gate.check_delete(key)
+        except s3_gate.GateRefused as exc:
+            _warn(f'kept {key}: {exc.reason}')
+            continue
+        allowed.append(key)
+    try:
+        deleted, errors = gate.delete_objects(allowed)
+    except (ClientError, s3_gate.GateRefused) as exc:
+        _err(f'bulk delete failed: {exc}')
+        return 0
+    for key, message in errors:
+        _warn(f'delete failed for {key}: {message}')
     return deleted
 
 
