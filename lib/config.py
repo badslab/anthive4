@@ -606,12 +606,42 @@ def get_ingest_work_dir(cfg: Optional[Dict[str, Any]] = None, create: bool = Tru
     return path
 
 
+#: The incoming folder below a site's s3.prefix (mus writes ``__incoming/<data_project>/`` at the bucket root).
+DEFAULT_INCOMING_DIR = '__incoming/'
+
+
+def get_s3_prefix(cfg: Optional[Dict[str, Any]] = None) -> str:
+    """This site's folder in the bucket: ``s3.prefix`` without leading slashes and ending in ``/``, or ''.
+
+    Every key a site builds lives below it (catalogue, manifest, versions, artefacts, library, facet results,
+    and the incoming prefix unless ``ingest_watch.prefix`` says otherwise). Two sites that share one bucket
+    need two different prefixes, neither inside the other (doc/DEPLOY_CONTAINERS.md, "Two sites, one bucket").
+
+    Raises:
+        ConfigError: a prefix with an empty, ``.`` or ``..`` segment.
+    """
+    cfg = cfg if cfg is not None else get_config()
+    raw = str((cfg.get('s3') or {}).get('prefix') or '').strip().strip('/')
+    if not raw:
+        return ''
+    if any(part in ('', '.', '..') for part in raw.split('/')):
+        raise ConfigError(f'ERROR: [Config] s3.prefix {raw!r} has an empty, "." or ".." segment')
+    return raw + '/'
+
+
+def join_s3_prefix(prefix: str, rel: str) -> str:
+    """``<prefix><rel>`` for a prefix in any of the forms '', 'x', 'x/' (as :func:`get_s3_prefix` returns)."""
+    clean = str(prefix or '').strip().strip('/')
+    return f'{clean}/{rel.lstrip("/")}' if clean else rel.lstrip('/')
+
+
 INGEST_WATCH_DEFAULTS: Dict[str, Any] = {
     'enabled': False,
     'interval_seconds': 300,
     'settle_seconds': 120,
-    'prefix': '__incoming/',
-    'catalog_prefix': '',
+    # None: follow s3.prefix (``<s3.prefix>/__incoming/`` and ``<s3.prefix>``), see get_ingest_watch_settings
+    'prefix': None,
+    'catalog_prefix': None,
     'post_steps': ['score', 'gene_stats', 'module_variability', 'facet_test', 'facet_test_modules',
                    'ingest_index', 'manifest'],
     'post_step_timeout_seconds': 21600,
@@ -667,7 +697,10 @@ def get_ingest_watch_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str,
     Precedence per key: env ``ANTHIVE_INGEST_WATCH_<KEY>`` (``notify`` keys:
     ``ANTHIVE_INGEST_WATCH_NOTIFY_<KEY>``) > ``ingest_watch:`` in anthive.yaml
     > :data:`INGEST_WATCH_DEFAULTS`. The prefixes always end in ``/`` (an
-    empty catalog prefix stays empty).
+    empty catalog prefix stays empty). Unset (null) prefixes follow the site's
+    ``s3.prefix`` (:func:`get_s3_prefix`): the catalog prefix is ``s3.prefix``
+    itself and the incoming prefix ``<s3.prefix>/__incoming/``, so two sites that
+    share a bucket with different prefixes never watch or push each other's keys.
     """
     cfg = cfg if cfg is not None else get_config()
     block = cfg.get('ingest_watch') or {}
@@ -679,6 +712,10 @@ def get_ingest_watch_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str,
             continue
         env_value = os.environ.get(f'ANTHIVE_INGEST_WATCH_{key.upper()}', '').strip()
         raw = env_value if env_value else block.get(key, default)
+        if key in ('prefix', 'catalog_prefix') and raw is None:
+            site_prefix = get_s3_prefix(cfg)
+            settings[key] = site_prefix if key == 'catalog_prefix' else site_prefix + DEFAULT_INCOMING_DIR
+            continue
         settings[key] = _coerce_like(default, raw, key)
     notify_block = dict(block.get('notify') or {})
     notify: Dict[str, Any] = {}
@@ -807,11 +844,24 @@ def get_dataset_ingest_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[st
     }
 
 
-def _watch_catalog_prefix(cfg: Dict[str, Any]) -> str:
+def get_catalog_prefix(cfg: Optional[Dict[str, Any]] = None) -> str:
+    """Where the store's relative paths live in the bucket: ``ingest_watch.catalog_prefix`` when set, else
+    ``s3.prefix`` ('' or ending in ``/``). The one rule for the watcher, deposits, artefacts and the manifest.
+    An ingest_watch block that does not validate still gives this answer (never the bucket root by accident)."""
+    cfg = cfg if cfg is not None else get_config()
     try:
         return get_ingest_watch_settings(cfg)['catalog_prefix']
     except ConfigError:
-        return ''
+        env_value = os.environ.get('ANTHIVE_INGEST_WATCH_CATALOG_PREFIX', '').strip()
+        raw = env_value or (cfg.get('ingest_watch') or {}).get('catalog_prefix')
+        if raw is None:
+            return get_s3_prefix(cfg)
+        value = str(raw).strip().strip('/')
+        return (value + '/') if value else ''
+
+
+def _watch_catalog_prefix(cfg: Dict[str, Any]) -> str:
+    return get_catalog_prefix(cfg)
 
 
 def deposit_site_id(cfg: Optional[Dict[str, Any]] = None) -> str:
@@ -827,6 +877,27 @@ def deposit_site_id(cfg: Optional[Dict[str, Any]] = None) -> str:
     if not site_id:
         raise ConfigError(f'ERROR: [Config] datasets_deposit_site_id {raw!r} is not usable as a folder name')
     return site_id
+
+
+DEFAULT_STAGING_DIR = '__deposits/'
+
+
+def deposit_staging_root(cfg: Optional[Dict[str, Any]] = None, central: Optional[bool] = None) -> str:
+    """The staging root of API deposits, without the site folder (ends in ``/``).
+
+    ``datasets_deposit_staging_prefix`` when set. Unset (null): ``<s3.prefix>/__deposits/``, so a site's
+    uploads stay in its own part of a shared bucket; a site that sends its deposits to a central watcher
+    (``datasets_deposit_central_watcher``) keeps ``__deposits/`` at the bucket root, where that watcher reads
+    every site's records (design section 24).
+    """
+    cfg = cfg if cfg is not None else get_config()
+    raw = cfg.get('datasets_deposit_staging_prefix')
+    if raw is not None and str(raw).strip().strip('/'):
+        return str(raw).strip().strip('/') + '/'
+    if central is None:
+        central = _flag(_setting(cfg, 'datasets_deposit_central_watcher',
+                                 'ANTHIVE_DATASETS_DEPOSIT_CENTRAL_WATCHER', False), False)
+    return DEFAULT_STAGING_DIR if central else get_s3_prefix(cfg) + DEFAULT_STAGING_DIR
 
 
 def get_dataset_deposit_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -868,7 +939,7 @@ def get_dataset_deposit_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[s
         watch = get_ingest_watch_settings(cfg)
         prefix, notify = watch['prefix'], watch['notify']
     except ConfigError:
-        prefix, notify = '__incoming/', {}
+        prefix, notify = get_s3_prefix(cfg) + DEFAULT_INCOMING_DIR, {}
     central = _flag(_setting(cfg, 'datasets_deposit_central_watcher', 'ANTHIVE_DATASETS_DEPOSIT_CENTRAL_WATCHER',
                              False), False)
     return {
@@ -889,9 +960,8 @@ def get_dataset_deposit_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[s
         'async_complete_gb': number('datasets_deposit_async_complete_gb', 5.0),
         'complete_lease_minutes': number('datasets_deposit_complete_lease_minutes', 10.0),
         'site_id': deposit_site_id(cfg),
-        'catalog_prefix': _watch_catalog_prefix(cfg),
-        'staging_prefix': (str(cfg.get('datasets_deposit_staging_prefix') or '__deposits/').strip().lstrip('/')
-                           .rstrip('/') + '/' + deposit_site_id(cfg) + '/'),
+        'catalog_prefix': get_catalog_prefix(cfg),
+        'staging_prefix': deposit_staging_root(cfg, central=central) + deposit_site_id(cfg) + '/',
         'update_policy': policy,
         'prefix': prefix,
         'bucket': str(s3.get('bucket') or ''),
@@ -994,9 +1064,7 @@ def get_artefact_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any
         settings['credential_source'] = 's3'
     settings['bucket'] = str(settings['s3'].get('bucket') or '')
     settings['s3_readable'] = bool(settings['bucket'])
-    catalog_prefix = _watch_catalog_prefix(cfg) or str(base_s3.get('prefix') or '')
-    catalog_prefix = catalog_prefix.strip().strip('/')
-    settings['catalog_prefix'] = (catalog_prefix + '/') if catalog_prefix else ''
+    settings['catalog_prefix'] = get_catalog_prefix(cfg)
     return settings
 
 

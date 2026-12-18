@@ -3,12 +3,14 @@
 # requires-python = ">=3.10"
 # dependencies = ["boto3", "pyyaml"]
 # ///
-"""ant-write-manifest — emit s3://<bucket>/_catalog/manifest.json.
+"""ant-write-manifest: write s3://<bucket>/<s3.prefix>/_catalog/manifest.json.
 
 Scans the local catalog (``data/h5adstore/``) and uploads a fresh
-``_catalog/manifest.json`` to S3 so that mus can validate sidecar
-fields against the authoritative list of data_projects / file_ids /
-basenames at sidecar-write time.
+``_catalog/manifest.json`` below the site's prefix (``s3.prefix``, or
+``ingest_watch.catalog_prefix`` when set; the bucket root on a site without
+a prefix) so that mus can validate sidecar fields against the authoritative
+list of data_projects / file_ids / basenames at sidecar-write time. Two sites
+that share a bucket each write their own manifest under their own prefix.
 
 Always rewrites — the manifest reflects the current local catalog
 state, not a diff.
@@ -23,7 +25,7 @@ of every successful run; use this standalone tool when:
 
 Usage::
 
-    ant-write-manifest                              # default data folder
+    ant-write-manifest                              # the configured store
     ant-write-manifest --data-folder ./data/h5adstore
     ant-write-manifest --print                      # also print the JSON to stdout
 """
@@ -40,34 +42,30 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 _LIB_DIR = _SCRIPT_DIR.parent.parent / 'lib'
 sys.path.insert(0, str(_LIB_DIR))
 
-from catalog_manifest import build_manifest, write_manifest_to_s3, DEFAULT_S3_KEY  # noqa: E402
-from config import get_config  # noqa: E402
-
-import boto3  # noqa: E402
+from catalog_manifest import build_manifest, manifest_key, write_manifest_to_s3  # noqa: E402
+from config import get_catalog_prefix, get_config, get_data_folder  # noqa: E402
 
 
 def _s3_client(s3_cfg: dict):
+    import boto3  # noqa: PLC0415
+
     endpoint = s3_cfg.get('endpoint')
     return boto3.client(
         's3',
-        endpoint_url=f'https://{endpoint}' if endpoint else None,
-        region_name=s3_cfg.get('region', 'us-east-1'),
+        endpoint_url=(f'https://{endpoint}' if endpoint and '://' not in endpoint else endpoint) or None,
+        region_name=s3_cfg.get('region') or 'us-east-1',
         aws_access_key_id=s3_cfg.get('access_key_id'),
         aws_secret_access_key=s3_cfg.get('secret_access_key'),
     )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description='Rebuild + upload the anthive catalog manifest to S3.',
+        description='Rebuild + upload the anthive catalog manifest to S3 (below the site\'s s3.prefix).',
     )
     parser.add_argument(
-        '--data-folder', default='./data/h5adstore',
-        help='Local h5adstore root (default: ./data/h5adstore).',
-    )
-    parser.add_argument(
-        '--key', default=DEFAULT_S3_KEY,
-        help=f'S3 key for the manifest (default: {DEFAULT_S3_KEY}).',
+        '--data-folder', default=None,
+        help='Local h5adstore root (default: the configured store).',
     )
     parser.add_argument(
         '--print', dest='print_manifest', action='store_true',
@@ -77,20 +75,21 @@ def main() -> int:
         '--no-upload', action='store_true',
         help='Build the manifest but do not upload (useful for debugging).',
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    data_folder = Path(args.data_folder)
+    cfg = get_config()
+    data_folder = Path(args.data_folder) if args.data_folder else get_data_folder(cfg)
     if not data_folder.exists():
         print(f'ERROR: data folder does not exist: {data_folder}', file=sys.stderr)
         return 2
 
-    cfg = get_config()
     s3_cfg = cfg.get('s3') or {}
     bucket = s3_cfg.get('bucket')
     if not bucket and not args.no_upload:
         print('ERROR: anthive.yaml has no s3.bucket configured. '
               'Use --no-upload to test locally.', file=sys.stderr)
         return 2
+    prefix = get_catalog_prefix(cfg)
 
     manifest = build_manifest(data_folder)
     n_proj = len(manifest['data_projects'])
@@ -109,12 +108,12 @@ def main() -> int:
     # (pipeable into jq, etc.).
     summary = f'{n_proj} data_project(s), {n_ds} dataset(s) ({n_inactive} inactive)'
     if args.no_upload:
-        print(f'(no-upload) manifest built: {summary}', file=sys.stderr)
+        print(f'(no-upload) manifest built: {summary}; would go to s3://{bucket}/{manifest_key(prefix)}',
+              file=sys.stderr)
         return 0
 
-    client = _s3_client(s3_cfg)
-    write_manifest_to_s3(manifest, client, bucket, key=args.key)
-    print(f'✓ uploaded s3://{bucket}/{args.key} — {summary}', file=sys.stderr)
+    key = write_manifest_to_s3(manifest, _s3_client(s3_cfg), bucket, prefix=prefix)
+    print(f'uploaded s3://{bucket}/{key}: {summary}', file=sys.stderr)
     return 0
 
 

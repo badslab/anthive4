@@ -61,20 +61,26 @@ def test_the_api_and_the_watcher_share_the_prefixes(tmp_path, capsys):
     for name in ('s3_access_key_id', 's3_secret_access_key'):
         _secret(site, name, 'x')
     stack = ant_stack.render(site, quiet=True)
+    # every prefix of a site follows its s3.prefix (two sites, one bucket): incoming, catalog and staging
     for role_file in ('anthive-api.yaml', 'anthive-ingest.yaml'):
         rendered = yaml.safe_load((stack / role_file).read_text())
-        assert rendered['ingest_watch'] == {'prefix': '__incoming/', 'catalog_prefix': 'h5adstore/'}
+        assert rendered['ingest_watch'] == {'prefix': 'h5adstore/__incoming/', 'catalog_prefix': 'h5adstore/'}
         watch = config.get_ingest_watch_settings(rendered)
-        assert watch['prefix'] == '__incoming/' and watch['catalog_prefix'] == 'h5adstore/'
+        assert watch['prefix'] == 'h5adstore/__incoming/' and watch['catalog_prefix'] == 'h5adstore/'
         assert config.get_dataset_deposit_settings(rendered)['catalog_prefix'] == 'h5adstore/'
+        assert config.get_dataset_deposit_settings(rendered)['staging_prefix'].startswith('h5adstore/__deposits/')
     assert ant_stack._check_datasets(site) == []
     out = capsys.readouterr().out
-    assert 'ANTHIVE_INGEST_WATCH_PREFIX=__incoming/' in out and 'ANTHIVE_INGEST_WATCH_CATALOG_PREFIX=h5adstore/' in out
+    assert ('ANTHIVE_INGEST_WATCH_PREFIX=h5adstore/__incoming/' in out
+            and 'ANTHIVE_INGEST_WATCH_CATALOG_PREFIX=h5adstore/' in out)
     watcher = tmp_path / 'watcher.yaml'
     watcher.write_text('ingest_watch:\n  prefix: __incoming/\n  catalog_prefix: ""\n')
     other = _site(tmp_path, ant_stack, services={'dataset_deposit': True}, s3={**S3, 'prefix': 'h5adstore'},
                   datasets={'watcher_config': str(watcher)})
     problems = ant_stack._check_datasets(other)
     assert any('watcher config' in problem for problem in problems)
-    watcher.write_text('ingest_watch:\n  prefix: __incoming\n  catalog_prefix: h5adstore\n')
+    watcher.write_text('ingest_watch:\n  prefix: h5adstore/__incoming\n  catalog_prefix: h5adstore\n')
+    assert ant_stack._check_datasets(other) == []
+    # a watcher config that sets only s3.prefix derives the same prefixes
+    watcher.write_text('s3:\n  prefix: h5adstore\n')
     assert ant_stack._check_datasets(other) == []

@@ -111,6 +111,13 @@ for another bucket/prefix is ignored. `--propagate-deletes` refuses more than 5 
 more than 10% of the known PDFs unless `--force-deletes`. Tests:
 `tests/test_library_upload.py` (fake S3), `tests/test_library_sync_guard.py`.
 
+Two sites can share one bucket, each below its own `s3.prefix` (`doc/DEPLOY_CONTAINERS.md`, "Two sites, one
+bucket"). Every key goes through `_s3_key` / `_rel_from_s3_key`, and a listing keeps only keys in the store's
+namespace (`_in_store_namespace`: root files, `SYNC_PATH_PREFIXES`, or a first folder the local store has).
+The rest is never pulled, pushed against, evicted or reported as uncatalogued; `_print_foreign` names it in one
+"Left alone" line (`_` folders are skipped silently). `ant-stack check` warns (`s3_prefix_empty`, scope
+`advice`, never blocking) about an S3 site without a prefix. Tests: `tests/test_shared_bucket_prefix.py`.
+
 S3 credentials come from `anthive.yaml`:
 ```yaml
 s3:
