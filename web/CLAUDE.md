@@ -93,7 +93,7 @@ for now an SVG wrapping a 256 px PNG.
 | `/privacy` | privacy note: browser storage, server records, what reaches an AI provider over MCP (draft) | `privacy.html` |
 | `/admin/edit/{group}` · `/admin/edit/{group}/{file}` | index.md · dataset .md/.mus editors (admin) | `edit_*.html` |
 | `/admin/users` | the admin page for local Authelia accounts (doc/DESIGN_user_admin.md, preview `user-admin`): list with filter, add (one-time password dialog with Copy and the ant-adduser e-mail text), groups as tick boxes (known groups; unknown ones grey, removable only), name and e-mail, new password, disable and enable (no delete). `Depends(_require_user_admin)`: 404 unless `_user_admin_on()` (`config.get_user_admin_settings` enabled, read once into `_user_admin_cfg`, and `auth.mode` authelia or undeclared), 403 for anyone but a named admin. All data comes client-side from same-origin `/api/admin/users` (ant-serve forwards to the accounts service); DOM built with `textContent` only; the password leaves the page when the dialog closes; a 401 reloads through `/authelia/?rd=` (the two-factor rule). The user-menu entry `#user-admin-menu-link` is rendered server-side only when `user_admin_link(request)` (Jinja global). Help items `#help-account-password` (sites with local accounts) and `#help-user-admin` (admins with the page on) in the account section. Tests: the `user_admin` tests at the end of `tests/test_web_browser.py` | `admin_users.html` |
-| `/account/mcp` | connect an AI app, in order: install the skills (`#mcp-skills`, per-client tabs), let the anthive-setup skill connect (`#mcp-connect`: connection details and a prompt without secrets), the signed-in user's named MCP links (`#mcp-mine`: add with label / show / copy / rotate / revoke, the never-in-a-chat line `#mcp-paste-rule`), then the manual client snippets for a chosen link (`#mcp-clients`); admins also get the "All users' links" section (`#all`). 401 without `Remote-User` | `account_mcp.html` |
+| `/account/mcp` | connect an AI app, in order: check for the skills, then install them (`#mcp-skills`: the check step `#mcp-skills-check` with the question, then per-client tabs), let the anthive-setup skill connect (`#mcp-connect`: connection details and a prompt without secrets), the signed-in user's named MCP links (`#mcp-mine`: add with label / show / copy / rotate / revoke, the never-in-a-chat line `#mcp-paste-rule`), then the manual client snippets for a chosen link (`#mcp-clients`); admins also get the "All users' links" section (`#all`). 401 without `Remote-User` | `account_mcp.html` |
 | `/admin/mcp-links` | 307 redirect to `/account/mcp#all` | none |
 | `/api-guide` | how to use the REST API: login (basic auth on /api, netrc, env vars), curl first steps, pyvark, vark, admin-only endpoints and limits, API version; links on to `/api/docs`. Target of the user-menu entry `API` (`#api-menu-link`); the top bar has no API link (removed 2026-10-22, the dropdown renders in every auth mode, so the page stays reachable on auth.mode none too). Examples use `mcp.public_base_url` or the request host, always https; text adapts to `auth.mode` | `api_guide.html` |
 | `/papers/{citekey}` | one library paper: record, summary/topics (draft markers), linked datasets grouped by role with the reason, related papers grouped by kind with evidence, PDF + BibTeX | `paper.html` |
@@ -245,7 +245,19 @@ and Revoke confirm first because the old URL dies immediately.
 user to paste the personal MCP link into an AI chat (chat logs keep it; the
 earlier "Set up with one paste" prompt with the link in it, `#mcp-paste`,
 `_mcp_setup_prompt` and `MCP_PROMPT_LINK_PLACEHOLDER`, is gone). Order:
-(1) `#mcp-skills`, install the skills, three tabs (Claude Code plugin
+(1) `#mcp-skills`, "Check for the Anthive skills, then install them".
+It opens with the check step `#mcp-skills-check` (2026-12-18): one visible
+line, the question `#mcp-skills-check-prompt`
+(`ANTHIVE_SKILLS_CHECK_PROMPT`, "Which version of the Anthive skills am I
+using?", answered by section 3b of the anthive-setup skill) in a copy box and
+one line on what the answer means (a version: go on; the skill unknown:
+install; never a second copy next to an organization copy). The places to
+look per client (Customize > Plugins and Skills, `/skills` or `claude plugin
+list`, the `skills_version.py --latest` script) sit in the hidden doc box
+`#mcp-skills-check-about`. Many users get the `anthive` plugin from their
+Claude Team organization, and a personal copy next to it gives every skill
+twice. Never suggest `npx skills list -g` there: it is not documented. Then
+"Install them", three tabs (Claude Code plugin
 marketplace, `npx skills` for Codex/Gemini CLI/OpenCode/Cursor/others,
 plugin zip upload for claude.ai and Claude Desktop) with copyable commands
 and links into the skills INSTALL.md (`ANTHIVE_SKILLS_REPO`,
@@ -266,8 +278,10 @@ name per site from `_mcp_connection_name()` (`anthive-<first host label>`,
 kept equal to `mcp_tokens.connection_name`); site URL from
 `_site_base_url()` (`mcp.public_base_url` or request host).
 
-**Skills on /help.** `help.html` reads the same `ANTHIVE_SKILLS_REPO` and
-`ANTHIVE_SKILLS_INSTALL_GUIDE` (passed by `help_view`). Its `_skills` list is
+**Skills on /help.** `help.html` reads the same `ANTHIVE_SKILLS_REPO`,
+`ANTHIVE_SKILLS_INSTALL_GUIDE` and `ANTHIVE_SKILLS_CHECK_PROMPT` (passed by
+`help_view`); the quick start step and the Skills section (`#skills-check`)
+both check before they install. Its `_skills` list is
 exactly the eight `anthive-*` skills of the skills repository; the general
 skills (reproducible research, reports, figures, the Python workflow) moved
 to a lab repository and are never named or linked here, because anthive is

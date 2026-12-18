@@ -4469,6 +4469,7 @@ def help_view(request: Request):
         # the same skills repository and install guide as the MCP page
         "skills_repo": ANTHIVE_SKILLS_REPO,
         "skills_install_guide": ANTHIVE_SKILLS_INSTALL_GUIDE,
+        "skills_check_prompt": ANTHIVE_SKILLS_CHECK_PROMPT,
     })
 
 
@@ -4577,6 +4578,12 @@ def settings_view(request: Request):
 #: where the per-client install steps are kept up to date).
 ANTHIVE_SKILLS_REPO = 'https://gitlab.kuleuven.be/bdslab/anthive/skills'
 ANTHIVE_SKILLS_INSTALL_GUIDE = ANTHIVE_SKILLS_REPO + '/-/blob/main/INSTALL.md'
+#: What a user asks their AI app before installing anything. The anthive-setup
+#: skill answers it (finds every installed copy, reads the version, compares it
+#: with the latest release and the server); an app without the skills does not
+#: know it. Many users already have the skills from their Claude Team
+#: organization, and a second personal copy gives every skill twice.
+ANTHIVE_SKILLS_CHECK_PROMPT = 'Which version of the Anthive skills am I using?'
 
 _MCP_NAME_SKIP_LABELS = {'www', 'anthive'}
 
@@ -4624,9 +4631,10 @@ def _mcp_skill_prompt(connection_name: str, site_url: str, api_url: str,
 
 @router.get("/account/mcp", response_class=HTMLResponse, dependencies=[Depends(_require_ui('mcp'))])
 def account_mcp_view(request: Request):
-    """Connect an AI app: install the skills, let the anthive-setup skill
-    connect MCP, and the signed-in user's private MCP links (create, show,
-    copy, rotate, revoke) with per-client manual snippets.
+    """Connect an AI app: check whether the skills are there and install them
+    if not, let the anthive-setup skill connect MCP, and the signed-in user's
+    private MCP links (create, show, copy, rotate, revoke) with per-client
+    manual snippets.
 
     The page renders only facts that are not secret (connection name, user
     name, site, API and MCP server addresses without the token). Links and
@@ -4650,7 +4658,8 @@ def account_mcp_view(request: Request):
          "mcp_server_url": mcp_url,
          "mcp_skill_prompt": _mcp_skill_prompt(connection_name, site_url, api_url, mcp_url, user),
          "skills_repo": ANTHIVE_SKILLS_REPO,
-         "skills_install_guide": ANTHIVE_SKILLS_INSTALL_GUIDE})
+         "skills_install_guide": ANTHIVE_SKILLS_INSTALL_GUIDE,
+         "skills_check_prompt": ANTHIVE_SKILLS_CHECK_PROMPT})
 
 
 @router.get("/admin/users", response_class=HTMLResponse, dependencies=[Depends(_require_user_admin)])
