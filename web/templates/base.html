@@ -483,6 +483,13 @@
         /* Sitewide utilities (DRY - replace scattered inline color styles). */
         .muted    { color: var(--text-muted); }
         .muted-2  { color: #94a3b8; }
+        /* dataset status (doc/DESIGN_dataset_status.md): Private / Public badge, "not set" for a missing agreement or owner */
+        .st-badge { display: inline-block; padding: 0 6px; font-size: 10.5px; line-height: 1.6; font-weight: 600; border-radius: 3px;
+                    border: 1px solid; white-space: nowrap; font-family: var(--font); letter-spacing: .2px; }
+        .st-badge.st-private { color: #8a3a3b; border-color: #e3c7c7; background: #fbf4f4; }
+        .st-badge.st-public  { color: #335C67; border-color: #c4d6da; background: #f1f6f7; }
+        .st-unset { color: #94a3b8; font-style: italic; }
+        .st-ref { color: var(--text-muted); font-size: .95em; }
         /* facet scope label (human post-mortem / xenograft): shown on every facet result block */
         .fx-scope { display: inline-block; padding: 0 8px; margin: 1px 4px 1px 0; font-size: 11px; line-height: 1.6; border-radius: 9px;
                     border: 1px solid #b6c5da; background: #eaf0f8; color: #1e3a5f; white-space: nowrap; font-weight: 500;

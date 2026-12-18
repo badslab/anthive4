@@ -29,7 +29,7 @@
   {% set _trail = [(collection_name, '/browse/' ~ (a.group_id|urlencode))] %}
   {% if a.db_id %}{% set _trail = _trail + [(a.db_id.split('/')[1], '/browse/' ~ (a.db_id.split('/')[0]|urlencode) ~ '/' ~ (a.db_id.split('/')[1]|urlencode) ~ '#artefacts')] %}{% endif %}
   {{ breadcrumb(_trail + [(a.title, None)], ids=[("artefact", a.ref)]) }}
-  <h1>{{ a.title }}{% if a.internal %}<span class="art-tag" title="Only signed-in members see this artefact.">internal</span>{% endif %}</h1>
+  <h1>{{ a.title }}{% if a.internal %}<span class="art-tag" title="Only signed-in members see this private artefact.">private</span>{% endif %}</h1>
   {{ review_banner('artefacts') }}
   <div class="art-sub">{{ a.kind_label }}{% if a.latest %} · latest version v{{ a.latest }}{% endif %}{% if a.shown and a.shown != a.latest %} · showing v{{ a.shown }}{% endif %}
     {{ doc_toggle('art-help', 'About artefacts') }}</div>

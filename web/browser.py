@@ -1216,6 +1216,125 @@ _SOURCE_ABBREV = {
     'internal': '🧪',
     'external': '↓',
 }
+# Source in words: the stored 'internal' is about where the data came from, not who may see it.
+_SOURCE_WORDS = {'internal': 'lab-generated', 'external': 'imported'}
+
+
+# ── dataset status: visibility, agreement, owner (doc/DESIGN_dataset_status.md) ──
+# The API (GET /databases, /databases/{id}/info) carries `visibility` (private / public, derived from `access`),
+# `agreement`, `agreement_class` (open / restricted), `agreement_ref` and `owner`. The stored access value stays
+# `internal`; every user-facing text says "private". An older API without these fields still renders: the
+# visibility is derived from `access` here, the others read "not set".
+STATUS_NOT_SET = 'not set'
+_AGREEMENT_LABELS = {
+    'open': 'open licence',
+    'cellxgene': 'CellxGene',
+    'synapse': 'Synapse DUA',
+    'vib': 'VIB in-house',
+    'mta': 'MTA',
+}
+_AGREEMENT_TIPS = {
+    'open': 'Published under an open licence.',
+    'cellxgene': 'Downloaded from CellxGene Discover.',
+    'synapse': 'Held under the data use agreement of Synapse and the AD Knowledge Portal.',
+    'vib': 'In-house data, held under VIB and KU Leuven rules.',
+    'mta': 'Held under a material transfer or data sharing agreement.',
+}
+# Fallback class when the API does not send agreement_class; an unknown agreement counts as restricted.
+_OPEN_AGREEMENTS = {'open', 'cellxgene'}
+_VISIBILITY_TIPS = {
+    'private': 'A private dataset is for the people who sign in to this site. Do not pass the data on.',
+    'public': 'A public dataset may be shown to anyone and shared outside the lab.',
+}
+
+
+def _status_text(value: Any) -> str:
+    """One trimmed string from a status field (a list is joined)."""
+    if isinstance(value, (list, tuple)):
+        return ', '.join(str(item).strip() for item in value if str(item or '').strip())
+    return str(value if value is not None else '').strip()
+
+
+def visibility_word(access: Any) -> str:
+    """'public' for access public, 'private' for anything else (stored 'internal', missing, unknown)."""
+    return 'public' if _status_text(access).lower() == 'public' else 'private'
+
+
+def dataset_visibility(db: Dict[str, Any]) -> str:
+    """The API's `visibility` when it sends one, else derived from `access`."""
+    value = _status_text(db.get('visibility')).lower()
+    return value if value in ('private', 'public') else visibility_word(db.get('access'))
+
+
+def agreement_label(value: Any) -> str:
+    """Readable agreement ('synapse' -> 'Synapse DUA'); unknown values as they are, '' when missing."""
+    text = _status_text(value)
+    return _AGREEMENT_LABELS.get(text.lower(), text)
+
+
+def owner_label(value: Any) -> str:
+    """Readable lab name of an owner id ('de_strooper' -> 'De Strooper'); '' when missing."""
+    text = _status_text(value)
+    return ' '.join(part[:1].upper() + part[1:] for part in text.replace('_', ' ').split())
+
+
+def dataset_status(db: Dict[str, Any]) -> Dict[str, Any]:
+    """Everything the status line of one dataset shows (dataset page, collection table)."""
+    visibility = dataset_visibility(db)
+    agreement = _status_text(db.get('agreement'))
+    agreement_class = _status_text(db.get('agreement_class')).lower()
+    if agreement_class not in ('open', 'restricted'):
+        agreement_class = ('open' if agreement.lower() in _OPEN_AGREEMENTS else 'restricted') if agreement else ''
+    agreement_ref = _status_text(db.get('agreement_ref'))
+    owner = _status_text(db.get('owner'))
+    if agreement:
+        agreement_tip = _AGREEMENT_TIPS.get(agreement.lower(), 'Held under an agreement this site does not list.')
+        agreement_tip += (' The terms are open.' if agreement_class == 'open'
+                          else ' The terms are restricted; read them before you share data or results.')
+        if agreement_ref:
+            agreement_tip += f' Its reference is {agreement_ref}.'
+    else:
+        agreement_tip = 'The terms this dataset is held under are not recorded yet.'
+    return {
+        'visibility': visibility,
+        'visibility_label': visibility.capitalize(),
+        'visibility_tip': _VISIBILITY_TIPS[visibility],
+        'agreement': agreement,
+        'agreement_label': agreement_label(agreement),
+        'agreement_class': agreement_class,
+        'agreement_ref': agreement_ref,
+        'agreement_tip': agreement_tip,
+        'owner': owner,
+        'owner_label': owner_label(owner),
+        'owner_tip': ('The lab that answers for this data on this site.' if owner
+                      else 'The lab that answers for this data on this site is not recorded yet.'),
+    }
+
+
+def _count_labels(labels: List[str]) -> List[Dict[str, Any]]:
+    """[{label, n}] most common first, 'not set' last."""
+    counts: Dict[str, int] = defaultdict(int)
+    for label in labels:
+        counts[label or STATUS_NOT_SET] += 1
+    return sorted(({'label': label, 'n': n} for label, n in counts.items()),
+                  key=lambda item: (item['label'] == STATUS_NOT_SET, -item['n'], item['label'].lower()))
+
+
+def collection_status(dbs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The mix of visibility, agreements and owners over a collection's datasets, with counts."""
+    statuses = [dataset_status(db) for db in dbs]
+    return {
+        'n': len(statuses),
+        'visibility': _count_labels([s['visibility'] for s in statuses]),
+        'agreements': _count_labels([s['agreement_label'] for s in statuses]),
+        'owners': _count_labels([s['owner_label'] for s in statuses]),
+    }
+
+
+templates.env.filters['agreement_label'] = agreement_label
+templates.env.filters['owner_label'] = owner_label
+templates.env.filters['visibility_word'] = visibility_word
+templates.env.globals['visibility_tips'] = _VISIBILITY_TIPS
 
 
 # ── unified access + publication-status icon ─────────────────────────────────
@@ -1293,7 +1412,7 @@ def _access_pub_icon(access: Optional[str], publication_status: Optional[str]) -
     unpublished = pub_raw == 'unpublished'
     svg = _ACCESS_SVG[acc]
     color = _PUB_COLOR_UNPUBLISHED if unpublished else _PUB_COLOR_PUBLISHED
-    access_word = 'external' if acc == 'public' else 'internal'
+    access_word = visibility_word(acc)   # 'public' / 'private' (stored value 'internal')
     pub_word = 'unpublished' if unpublished else 'published'
     return {
         'svg': svg,
@@ -2138,12 +2257,14 @@ _TISSUE_PLAIN = {
 _CONTROL_VALUES = {'normal', 'control', 'healthy', 'none', 'not applicable'}
 _TAG_GROUP_WORD = {'organism': 'species', 'method': 'methods', 'tissue': 'regions',
                    'celltype': 'cell types', 'disease': 'conditions'}
+# Dataset status facets of the collection list (doc/DESIGN_dataset_status.md): never tags, filter chips only.
+STATUS_FACETS = ('visibility', 'agreement', 'owner')
 _TECH_PLAIN = {
     'sc/sn RNA': 'single-cell RNA', 'bulk RNA': 'bulk RNA', 'spatial': 'spatial',
     'proteomics': 'proteomics', 'other': 'other method',
 }
 _FACET_SKIP = {'', 'na', 'n/a', 'none', 'null', 'unknown', 'mixed', 'mix', 'other'}
-LANDING_FACETS = ('organism', 'celltype', 'tissue', 'method', 'disease')
+LANDING_FACETS = ('organism', 'celltype', 'tissue', 'method', 'disease') + STATUS_FACETS
 
 
 def _fold_text(text: str) -> str:
@@ -2167,7 +2288,14 @@ def _plain_facet_value(field: str, value: str) -> str:
 def _collection_facets(dbs: List[Dict]) -> Dict[str, List[str]]:
     """Plain-word facet values per field, unioned over a collection's datasets."""
     out: Dict[str, List[str]] = {}
+    statuses = [dataset_status(db) for db in dbs]
+    for field in STATUS_FACETS:
+        key = {'visibility': 'visibility', 'agreement': 'agreement_label', 'owner': 'owner_label'}[field]
+        out[field] = sorted({status[key] or STATUS_NOT_SET for status in statuses},
+                            key=lambda value: (value == STATUS_NOT_SET, value.lower()))
     for field in LANDING_FACETS:
+        if field in STATUS_FACETS:
+            continue
         values: List[str] = []
         for db in dbs:
             if field == 'method':
@@ -2215,8 +2343,10 @@ def _collection_search_text(name: str, group_id: str, paper: Dict, collection_me
         for key in ('id', 'file_id', 'basename', 'title', 'description', 'organism', 'tissue',
                     'celltype', 'cell_type', 'disease', 'condition', 'region', 'technology',
                     'suspension_type', 'experimental_system', 'accession', 'doi', 'pmid',
-                    'contributor', 'access', 'source', 'year'):
+                    'contributor', 'access', 'source', 'year', 'agreement', 'agreement_ref', 'owner'):
             parts += [str(v) for v in _as_list(db.get(key))]
+        status = dataset_status(db)
+        parts += [status['visibility'], status['agreement_label'], status['owner_label']]
         parts.append((db.get('markdown') or '')[:600])
     return _fold_text(' '.join(p for p in parts if p))
 
@@ -2239,12 +2369,13 @@ def _landing_tags(facets: Dict[str, List[str]], defaults: Dict[str, set]) -> Lis
 
 
 def _collection_access_label(access_values: List[str]) -> str:
-    """One access word per collection: 'public', 'internal' (or another
-    single non-public value), or 'partly public' when datasets disagree."""
-    values = sorted(set(access_values or ['internal']))
+    """One visibility word per collection: 'public', 'private', or 'partly public'
+    when datasets disagree. Takes stored access values ('internal' reads 'private')
+    or visibility words."""
+    values = sorted({visibility_word(value) for value in (access_values or ['internal'])})
     if len(values) == 1:
         return values[0]
-    return 'partly public' if 'public' in values else ', '.join(values)
+    return 'partly public'
 
 
 def landing_access_marks(collections: List[Dict]) -> str:
@@ -2254,22 +2385,22 @@ def landing_access_marks(collections: List[Dict]) -> str:
     mark. Majority public: non-public ones get the lock."""
     counts: Dict[str, int] = defaultdict(int)
     for coll in collections:
-        coll['access_label'] = _collection_access_label(coll.get('access_values') or [])
+        coll['access_label'] = _collection_access_label(coll.get('visibility_values') or coll.get('access_values') or [])
         counts[coll['access_label']] += 1
-    majority = max(counts.items(), key=lambda item: (item[1], item[0]))[0] if counts else 'internal'
+    majority = max(counts.items(), key=lambda item: (item[1], item[0]))[0] if counts else 'private'
     for coll in collections:
         label = coll['access_label']
         if label == majority:
             coll['access_mark'] = None
         elif label == 'public' or (majority != 'public' and label == 'partly public'):
             coll['access_mark'] = {'kind': 'public', 'text': label,
-                                   'title': f"{label}: shareable outside the lab"
+                                   'title': "Public collection, may be shared outside the lab"
                                             if label == 'public' else
-                                            "some datasets are public, others internal"}
+                                            "Some datasets are public, others private"}
         else:
             coll['access_mark'] = {'kind': 'lock', 'text': label,
-                                   'title': f"Not public ({label}): for signed-in lab members; "
-                                            f"do not share outside the group"}
+                                   'title': "Private collection, for the people who sign in to this site. "
+                                            "Do not pass the data on."}
     return majority
 
 
@@ -2446,8 +2577,10 @@ def get_collection_list(api_url: str) -> List[Dict]:
             'journal': paper_info.get('journal') or '',
             'paper_year': str(collection_meta.get('year') or ''),
             'added': _collection_added(collection_meta, last_modified),
-            'non_public': any(str(db.get('access') or 'internal').lower() != 'public' for db in dbs),
+            'non_public': any(dataset_visibility(db) != 'public' for db in dbs),
             'access_values': sorted({str(db.get('access') or 'internal').lower() for db in dbs}),
+            'visibility_values': sorted({dataset_visibility(db) for db in dbs}),
+            'status': collection_status(dbs),
             'search_text': _collection_search_text(name, group_id, paper_info, collection_meta, facets, dbs),
         })
 
@@ -2580,6 +2713,8 @@ def get_collection_datasets(api_url: str, group_id: str) -> tuple:
             'qc': db.get('designation') == 'qc' or db.get('qc') is True,
             'qc_of': db.get('qc_of'),
             'version':         (str(db.get('version')).strip() or None) if db.get('version') else None,
+            # Dataset status (visibility, agreement, owner): columns and row filters when they vary.
+            'status':          dataset_status(db),
         })
 
     # Constant-across-collection fields → header pills; varying fields → columns.
@@ -2618,12 +2753,19 @@ def get_collection_datasets(api_url: str, group_id: str) -> tuple:
             if abbrev == 'mix':
                 var_fields.append(field)
             continue
+        if field == 'access':
+            # Visibility is part of the collection status line (#coll-status), never a pill; a mix gets a column.
+            if len({dataset_visibility(db) for db in group_dbs}) > 1:
+                var_fields.append('visibility')
+            continue
         if abbrev and abbrev != 'mix':
             # single shared value across the whole collection → header pill
             is_icon = css == 'icon'
+            # source 'internal' means lab-generated, not private: say so instead of the stored word
+            shown = _SOURCE_WORDS.get(full.lower(), full) if field == 'source' else display_value(full)
             header_pills.append({
                 'cls': css,
-                'text': f'{abbrev} {display_value(full)}' if is_icon else display_value(full),
+                'text': f'{abbrev} {shown}' if is_icon else shown,
                 'title': f'{label}, {full}',
             })
         elif abbrev == 'mix':
@@ -2633,10 +2775,17 @@ def get_collection_datasets(api_url: str, group_id: str) -> tuple:
     # ties broken by name ASC.
     datasets.sort(key=lambda d: (-(d.get('dataset_date') or {}).get('sort_ts', 0.0), d['name']))
 
+    # Agreement and owner: one value for the whole collection reads in the status line; more than one gets a column.
+    status_mix = collection_status(group_dbs)
+    for field, key in (('agreement', 'agreements'), ('owner', 'owners')):
+        if len(status_mix[key]) > 1:
+            var_fields.append(field)
+
     collection_meta = {
         'pills': header_pills,
         'var_fields': var_fields,
         'publication_status': pub_status,
+        'status': status_mix if group_dbs else None,
     }
     return datasets, description_html, collection_meta
 
@@ -2713,7 +2862,8 @@ def index(request: Request):
 # visitor may see. Rules: lib/catalog_search.py.
 
 # Query parameters of the old landing page (the collection list); a link that carries one goes there.
-_COLLECTION_LIST_PARAMS = ('q', 'org', 'cell', 'tissue', 'method', 'disease', 'sort', 'view', 'search')
+_COLLECTION_LIST_PARAMS = ('q', 'org', 'cell', 'tissue', 'method', 'disease', 'vis', 'agreement', 'owner',
+                           'sort', 'view', 'search')
 
 # Two example questions under the search box. Each runs as a search; checked on the dev catalogue
 # (2026-10-26) to return the gene and datasets for a visitor who is not signed in.
@@ -3617,6 +3767,7 @@ def folder_view(request: Request, browse_id: str):
         "datasets": datasets,
         "collection_pills": collection_meta['pills'],
         "var_fields": collection_meta['var_fields'],
+        "collection_status": collection_meta.get('status'),
         "is_admin": _is_admin(request),
         "static_files": static_files,
         "papers": _collection_papers(_api_url(request), group_id,
@@ -4364,6 +4515,7 @@ def dataset_view(request: Request, folder_browse_id: str, dataset_browse_id: str
         "caveats_summary": caveats_summary,
         "publication_status": pub_status,
         "pub_icon": pub_icon,
+        "status": dataset_status(db),
         "is_admin": _is_admin(request),
         "mv_ctx": {
             "scope": "dataset",

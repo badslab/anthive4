@@ -774,7 +774,7 @@ window.antViews = window.antViews || (function () {
     var card = db.card || {};
     var cat = CATEGORIES[db.category];
     var details = [cat && db.category !== 'unclassified' ? cat.label : '', db.modality, card.organism, card.tissue, card.region, card.disease, card.technology,
-                   db.n_cells != null ? compact(db.n_cells) + (db.category === 'bulk' ? ' samples' : ' cells') : '', card.access === 'internal' ? 'internal access' : ''].filter(Boolean);
+                   db.n_cells != null ? compact(db.n_cells) + (db.category === 'bulk' ? ' samples' : ' cells') : '', card.access && card.access !== 'public' ? 'private' : ''].filter(Boolean);
     return '<div class="vx-card-title">' + esc(db.title || dbId) + '</div>' +
       (card.basename ? '<div class="vx-card-line">' + esc(card.basename) + '</div>' : '') +
       '<div class="vx-card-line">' + esc([card.collection, dbId].filter(Boolean).join(' / ')) + '</div>' +

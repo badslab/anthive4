@@ -207,3 +207,7 @@ terms:
   term: Effect bar
   definition_html: |
     The bar that shows an effect in forests and summary tables. It runs from a zero line on a fixed scale for its unit, so bars compare between rows, pages and facets: log2 fold change plus or minus 1 for two-group contrasts (a faint tick marks a 10 percent change), plus or minus 0.3 per Braak stage and per decade, plus or minus 0.5 per e4 allele; for gene sets the same scales in standard deviations of the donor score. A value beyond the scale ends in an arrowhead. Warm is up, cool is down, grey is not counted or descriptive only. In a forest a filled bar means the q of that cohort on its own is below 0.05 and an open bar means it is not, and the thin line is the 95 percent confidence interval. In a summary table the bar is the median over the counted cohorts, the whisker runs from the smallest to the largest cohort, and it is filled when the result replicates.
+- slug: dataset-status
+  term: Dataset status
+  definition_html: |
+    Three facts shown at the top of every dataset page. Private or public says who may see the dataset on this site (private data is for the people who sign in; public data may be shared). The agreement names the terms the data is held under: open licence, CellxGene, Synapse DUA, VIB in-house or MTA; all but the first two are restricted. The owner is the lab that answers for the data on this site. "not set" means a part is not recorded yet. More in <a href="#dataset-status">Dataset status</a>.

@@ -112,7 +112,7 @@ def test_the_collection_page_lists_its_artefacts(make_client):
     html = make_client().get('/browse/GroupA').text
     section = html[html.index('id="coll-artefacts"'):]
     assert 'href="/artefacts/GroupA/ds1/volcano"' in section and 'the collection' in section
-    assert 'internal</span>' in section and 'id="datasets-table"' in html
+    assert 'private</span>' in section and 'internal</span>' not in section and 'id="datasets-table"' in html
 
 
 def test_an_analysis_collection_without_datasets_renders(make_client):

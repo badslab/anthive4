@@ -21,7 +21,7 @@
   <tbody>
   {% for r in rows %}
     <tr data-kind="{{ r.kind }}">
-      <td data-label="Name"><a href="{{ r.url }}">{{ r.title }}</a>{% if r.internal %}<span class="art-tag" title="Only signed-in members see this artefact.">internal</span>{% endif %}</td>
+      <td data-label="Name"><a href="{{ r.url }}">{{ r.title }}</a>{% if r.internal %}<span class="art-tag" title="Only signed-in members see this private artefact.">private</span>{% endif %}</td>
       <td class="kind" data-label="Kind">{{ r.kind_label }}</td>
       {% if show_scope %}<td data-label="Belongs to">{% if r.db_id %}<a href="/browse/{{ r.db_id.split('/')[0]|urlencode }}/{{ r.db_id.split('/')[1]|urlencode }}" class="mono">{{ r.db_id }}</a>{% else %}the collection{% endif %}</td>{% endif %}
       <td class="num" data-label="Version">{% if r.latest %}v{{ r.latest }}{% endif %}{% if r.versions_live > 1 %} <span class="muted">({{ r.versions_live }} versions)</span>{% endif %}</td>
