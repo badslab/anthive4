@@ -585,7 +585,12 @@ leave out donors under 60 years, brain bank (`Source`) is the batch term.
 
 Nothing is written elsewhere in `data/`; `.h5ad`, `.duckdb` and `.md` files are
 only read. R lives in `envs/facet-test-r` (limma 3.62.1, edgeR 4.4.0, R 4.4.3);
-the `anthive-data` environment has neither package and was not modified.
+the `anthive-data` environment has neither package and was not modified. The
+environment is tracked as `envs/facet-test-r.yml` (readable spec, pinned) and
+`envs/facet-test-r.linux-64.explicit.txt` (exact builds with md5, exported from
+the environment of the published runs); `make facet-test-r-env` builds it from
+the lock and refuses to touch an existing prefix (GitLab #108). It is not yet in
+the ingest image.
 
 ## Reproducibility and determinism
 

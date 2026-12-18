@@ -1,0 +1,24 @@
+# R environment of the facet tests: bin/annot/ant-facet-test runs
+# bin/annot/facet_test_limma.R (limma-voom, edgeR TMM) with this R
+# (--rscript, $ANT_FACET_RSCRIPT, default envs/facet-test-r/bin/Rscript).
+#
+# The exact build is envs/facet-test-r.linux-64.explicit.txt (every package
+# with URL and md5); `make facet-test-r-env` creates the environment from it.
+# This file is the readable spec: the packages the script loads, pinned to the
+# versions the run manifests record (r_versions), plus their R dependencies.
+# Solving it on another day can pull other system libraries; use the lock for
+# results that must match the published ones. GitLab #108.
+name: facet-test-r
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - r-base=4.4.3
+  - bioconductor-limma=3.62.1
+  - bioconductor-edger=4.4.0
+  - r-data.table=1.18.6.1
+  - r-jsonlite=2.0.0
+  # R dependencies of limma / edgeR, pinned as installed
+  - r-statmod=1.5.2
+  - r-locfit=1.5_9.12
+  - r-lattice=0.23_1

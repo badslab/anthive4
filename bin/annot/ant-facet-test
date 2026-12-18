@@ -65,7 +65,9 @@ Usage::
   ant-facet-test summarize --out-dir DIR [--genes PTPRG,...]   # replication tables per facet scope
 
 Needs an R with limma and edgeR (``--rscript`` or $ANT_FACET_RSCRIPT, default
-envs/facet-test-r/bin/Rscript). The anthive-data env has neither package.
+envs/facet-test-r/bin/Rscript). The anthive-data env has neither package;
+``make facet-test-r-env`` builds envs/facet-test-r from its explicit lock
+(envs/facet-test-r.linux-64.explicit.txt, spec envs/facet-test-r.yml).
 """
 from __future__ import annotations
 
