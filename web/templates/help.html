@@ -4,20 +4,24 @@
 
 {% block content %}
 {% set _docs = docs_base_url() %}
-{% set _skills_repo = 'https://gitlab.kuleuven.be/bdslab/anthive/skills' %}
-{% set _skills_install = "DISABLE_TELEMETRY=1 npx skills add " ~ _skills_repo ~ ".git -g -y --agent claude-code codex opencode pi" %}
+{% set _skills_repo = skills_repo %}
+{% set _skills_install = "DISABLE_TELEMETRY=1 npx skills add " ~ _skills_repo ~ ".git -g -y --agent codex gemini-cli" %}
+{% set _skills_plugin_install = "claude plugin marketplace add " ~ _skills_repo ~ ".git\nclaude plugin install anthive@anthive-skills --scope user" %}
+{% set _skills_plugin_zip = _skills_repo ~ '/-/raw/main/zips/anthive-plugin.zip?inline=false' %}
 {% set _harness_links -%}
-<a href="https://claude.com/claude-code" target="_blank" rel="noopener noreferrer">Claude Code</a>, <a href="https://github.com/openai/codex" target="_blank" rel="noopener noreferrer">Codex</a>, <a href="https://opencode.ai" target="_blank" rel="noopener noreferrer">OpenCode</a>, <a href="https://github.com/badlogic/pi-mono" target="_blank" rel="noopener noreferrer">Pi</a>
+<a href="https://github.com/openai/codex" target="_blank" rel="noopener noreferrer">Codex</a>, <a href="https://opencode.ai" target="_blank" rel="noopener noreferrer">OpenCode</a>, <a href="https://github.com/badlogic/pi-mono" target="_blank" rel="noopener noreferrer">Pi</a>
 {%- endset %}
-{% set _skills_install_guide = _skills_repo ~ '/-/blob/main/INSTALL.md' %}
+{% set _skills_install_guide = skills_install_guide %}
 {% set _skills_update = 'DISABLE_TELEMETRY=1 npx skills update -g' %}
 {% set _skills = [
-  ('anthive-basics', 'Start here: connecting (MCP or REST), finding datasets, several servers, ground rules.' if ui.mcp else 'Start here: connecting over REST, finding datasets, several servers, ground rules.'),
-  ('anthive-setup', 'After the first install: updating the skills and vark, adding a second anthive server, replacing a revoked MCP link, finding out why tools are missing.' if ui.mcp else 'After the first install: updating the skills and vark, adding a second anthive server, finding out why tools are missing.'),
+  ('anthive-basics', 'Start here. Connecting (MCP or REST), finding datasets, several servers, ground rules.' if ui.mcp else 'Start here. Connecting over REST, finding datasets, several servers, ground rules.'),
+  ('anthive-setup', 'Installing and updating the skills, vark and the MCP link, adding a second anthive server, and finding out why tools are missing.' if ui.mcp else 'Installing and updating the skills and vark, adding a second anthive server, and finding out why tools are missing.'),
   ('anthive-dataset-analysis', 'Expression, plots, module scores, SQL, and statistics without overclaiming.'),
   ('anthive-literature', 'Searching and citing the paper library, and combining it with the data.'),
   ('anthive-paper-upload', "Preparing a paper's metadata and uploading it to the paper library. Only useful if you have upload rights."),
-  ('sc-reproducible-research', 'Reproducible AI-assisted analysis: frozen data, scripted pipelines, versioning, recorded environments and model use, independent checks. Needs no anthive server.'),
+  ('anthive-dataset-deposit', 'Depositing a dataset with vark, from preparing the h5ad and answering the questions from the paper to fixing the checks, uploading, updates and withdrawal. For curators.'),
+  ('anthive-artefact-deposit', 'Depositing analysis files (figures, tables, notebooks, reports, DE tables) as versioned artefacts with vark, and creating analysis collections. For analysts.'),
+  ('anthive-server-setup', 'Running your own anthive server with Docker, following the server guide. Needs no anthive server to start with.'),
 ] %}
 <style>
   .help { max-width: 920px; }
@@ -26,8 +30,8 @@
   .help .quickstart { border: 1px solid var(--border); border-radius: 6px; padding: 12px 16px 6px; margin: 4px 0 16px; }
   .help .quickstart > .section-head { margin-top: 0; }
   .help .quickstart > ol > li { margin-bottom: 8px; }
-  .help .quickstart .zips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; padding: 0; list-style: none; }
-  .help .quickstart .zips a { display: inline-block; border: 1px solid var(--border); border-radius: 4px; padding: 2px 8px; font-family: var(--font-mono); font-size: 11.5px; background: var(--bg); }
+  .help .zips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; padding: 0; list-style: none; }
+  .help .zips a { display: inline-block; border: 1px solid var(--border); border-radius: 4px; padding: 2px 8px; font-family: var(--font-mono); font-size: 11.5px; background: var(--bg); }
   .help .prompt { font-style: italic; }
   .help p, .help li, .help td { font-size: 13px; line-height: 1.6; }
   .help ul, .help ol { margin: 4px 0 8px 20px; }
@@ -94,15 +98,13 @@
       </li>{% endif %}
       {% if ui.mcp or ui.api %}<li><strong>Install the skills.</strong> Skills are short written instructions your assistant reads when a task fits: which tool to use first, how to cite, which statistics not to trust.
         <ul>
+          <li>In Claude Desktop and claude.ai, download <a href="{{ _skills_plugin_zip }}" id="quickstart-plugin-zip">anthive-plugin.zip</a> (do not unpack it), open Customize &gt; Plugins, press <em>Upload plugin</em> and choose the zip. It holds all the skills. Code execution must be switched on. In a Claude Team organization the admin adds the plugin once for everybody, so look under Customize &gt; Plugins first. Apps without a Plugins page take the skills one by one instead (<a href="#skills-claude-apps">step by step</a>).{% if ui.mcp %} Then add your MCP link under Customize &gt; Connectors.{% endif %}</li>
+          <li>In <a href="https://claude.com/claude-code" target="_blank" rel="noopener noreferrer">Claude Code</a>, run these two commands once in a terminal. They install the same plugin for your user in every project.
+            <div class="cmd"><pre id="quickstart-plugin-cmd">{{ _skills_plugin_install }}</pre><button type="button" data-copy-help>Copy</button></div>
+          </li>
           <li>In {{ _harness_links }}, Cursor, Gemini CLI and most other agents that read skill folders, run this once in a terminal. It needs <a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js</a>, the free program that provides <code>npx</code>.
             <div class="cmd"><pre id="quickstart-skills-cmd">{{ _skills_install }}</pre><button type="button" data-copy-help>Copy</button></div>
-            <p>Replace <code>claude-code codex opencode pi</code> with the apps you use, separated by spaces: <code>claude-code</code> (Claude Code), <code>codex</code> (Codex), <code>gemini-cli</code> (Gemini CLI), <code>opencode</code> (OpenCode), <code>pi</code> (Pi), <code>cursor</code> (Cursor), <code>github-copilot</code> (GitHub Copilot). Other names, and every step in detail, are in the <a href="{{ _skills_install_guide }}" target="_blank" rel="noopener">skills install guide</a>. Check the install with <code>ls ~/.claude/skills</code> (Claude Code only) or <code>ls ~/.agents/skills</code> (the other apps).</p>
-          </li>
-          <li>In Claude Desktop and claude.ai, download the zips and upload each one under Customize &gt; Skills, with code execution switched on (<a href="#skills-claude-apps">step by step</a>).{% if ui.mcp %} Then add your MCP link under Customize &gt; Connectors.{% endif %}
-            <ul class="zips">
-              {% for name, _desc in _skills %}<li><a href="{{ _skills_repo }}/-/raw/main/zips/{{ name }}.zip?inline=false">{{ name }}.zip</a></li>
-              {% endfor %}
-            </ul>
+            <p>Replace <code>codex gemini-cli</code> with the apps you use, separated by spaces: <code>codex</code> (Codex), <code>gemini-cli</code> (Gemini CLI), <code>opencode</code> (OpenCode), <code>pi</code> (Pi), <code>cursor</code> (Cursor), <code>github-copilot</code> (GitHub Copilot). Other names, and every step in detail, are in the <a href="{{ _skills_install_guide }}" target="_blank" rel="noopener">skills install guide</a>. Check the install with <code>ls ~/.agents/skills</code>.</p>
           </li>
         </ul>
       </li>
@@ -321,7 +323,7 @@
 
     <h3 class="subsection-head" id="skills">Skills</h3>
     <p>A <strong>skill</strong> is a small folder with instructions (a <code>SKILL.md</code>) that your assistant loads by itself when a task fits. {% if ui.mcp %}Where MCP gives the assistant access, a skill gives it judgement:{% else %}A skill gives the assistant judgement:{% endif %} which tool to call first, how to avoid misleading statistics, how to cite. Skills follow an open format, so the same skills work in Claude Code, Codex, OpenCode, Cursor, Gemini CLI, GitHub Copilot and many other agents.</p>
-    <p>The anthive skills are public at <a href="{{ _skills_repo }}" target="_blank" rel="noopener" id="help-skills-repo">gitlab.kuleuven.be/bdslab/anthive/skills</a>. Names starting with <code>anthive-</code> need access to an anthive server; names starting with <code>sc-</code> are general single-cell and research practice and work without anthive. Currently:</p>
+    <p>The anthive skills are public at <a href="{{ _skills_repo }}" target="_blank" rel="noopener" id="help-skills-repo">gitlab.kuleuven.be/bdslab/anthive/skills</a>. They all start with <code>anthive-</code> and need access to an anthive server, except <code>anthive-server-setup</code>, which helps you build one. Currently:</p>
     <div class="table-wrap">
     <table>
       <tr><th>Skill</th><th>For</th></tr>
@@ -329,11 +331,15 @@
       {% endfor %}
     </table>
     </div>
-    <p>The list grows; the repository always has the current set.</p>
+    <p>The repository always has the current set. All of them come as one Claude plugin called <code>anthive</code>; in Claude Code they are then named <code>/anthive:anthive-basics</code> and so on.</p>
+
+    <p id="skills-claude-code"><strong>Install in Claude Code.</strong> Install the plugin, once in a terminal:</p>
+    <div class="cmd"><pre>{{ _skills_plugin_install }}</pre><button type="button" data-copy-help>Copy</button></div>
+    <p>To let it update itself, open <code>/plugin</code> in Claude Code, then Marketplaces, <code>anthive-skills</code> and <em>Enable auto-update</em>. Use the plugin or the command below for Claude Code, not both, so no skill is there twice.</p>
 
     <p><strong>Install in {{ _harness_links }}, Cursor, Gemini CLI and other agents.</strong> Use the skills command-line tool (needs <a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js</a>). This installs every skill for the apps you name after <code>--agent</code>:</p>
     <div class="cmd"><pre>{{ _skills_install }}</pre><button type="button" data-copy-help>Copy</button></div>
-    <p>Replace <code>claude-code codex opencode pi</code> with the apps you use, separated by spaces: <code>claude-code</code> (Claude Code), <code>codex</code> (Codex), <code>gemini-cli</code> (Gemini CLI), <code>opencode</code> (OpenCode), <code>pi</code> (Pi), <code>cursor</code> (Cursor), <code>github-copilot</code> (GitHub Copilot). Other names, and every step in detail, are in the <a href="{{ _skills_install_guide }}" target="_blank" rel="noopener">skills install guide</a>. Check the install with <code>ls ~/.claude/skills</code> (Claude Code only) or <code>ls ~/.agents/skills</code> (the other apps).</p>
+    <p>Replace <code>codex gemini-cli</code> with the apps you use, separated by spaces: <code>codex</code> (Codex), <code>gemini-cli</code> (Gemini CLI), <code>opencode</code> (OpenCode), <code>pi</code> (Pi), <code>cursor</code> (Cursor), <code>github-copilot</code> (GitHub Copilot), and <code>claude-code</code> (Claude Code) only if you do not use the plugin. Other names, and every step in detail, are in the <a href="{{ _skills_install_guide }}" target="_blank" rel="noopener">skills install guide</a>. Check the install with <code>ls ~/.agents/skills</code> (or <code>ls ~/.claude/skills</code> for Claude Code).</p>
     <p><code>--agent '*'</code> (all apps) also works, but it creates settings folders for about fifty apps you probably do not have and prints lines such as "Eve does not support global skill installation"; those lines are harmless.</p>
     {% if ui.mcp %}<p>Once the skills are installed, the anthive-setup skill can connect your app: <a href="/account/mcp">your MCP page</a> has a short prompt for it with your connection details, which are not secret.</p>{% endif %}
     <p>Update them now and then:</p>
@@ -348,18 +354,18 @@
     <p>For example, only the basics and the literature skill:</p>
     <div class="cmd"><pre>{{ _skills_install }} --skill anthive-basics anthive-literature</pre><button type="button" data-copy-help>Copy</button></div>
 
-    <p id="skills-claude-apps"><strong>Install in Claude Desktop and claude.ai.</strong> These apps do not read skill folders from your disk, so you upload each skill as a zip.</p>
+    <p id="skills-claude-apps"><strong>Install in Claude Desktop and claude.ai.</strong> These apps do not read skill folders from your disk, so you upload the plugin as a zip.</p>
     <ol>
-      <li>Open the skills settings (Customize &gt; Skills; in older versions Settings &gt; Capabilities &gt; Skills) and check that code execution is switched on. Skills need it.</li>
-      <li>Choose <em>Upload skill</em> (or <strong>+</strong>) and pick a zip. Repeat for each skill you want, <code>anthive-basics</code> first. <code>anthive-setup</code> helps later, when you update or add a server.
-        <ul>
-          {% for name, _desc in _skills %}<li><a href="{{ _skills_repo }}/-/raw/main/zips/{{ name }}.zip?inline=false">{{ name }}.zip</a></li>
-          {% endfor %}
-        </ul>
-      </li>
+      <li>Download <a href="{{ _skills_plugin_zip }}" id="help-plugin-zip">anthive-plugin.zip</a> and do not unpack it.</li>
+      <li>Open Customize &gt; Plugins, press <em>Upload plugin</em> and choose the zip. Skills need code execution, so check under Customize (in older versions Settings &gt; Capabilities) that it is switched on.</li>
       {% if ui.mcp %}<li>Add your MCP link as a custom connector (Customize &gt; Connectors &gt; <em>Add custom connector</em>, no sign-in) so the skills have something to talk to.</li>{% endif %}
     </ol>
-    <p>To update, delete the old skill and upload the new zip. On a Team or Enterprise plan an organisation owner can upload the zips once for everyone.</p>
+    <p>In a Claude Team or Enterprise organization you install nothing yourself: an owner adds the plugin once for everybody under Organization settings &gt; Plugins &amp; skills &gt; Upload plugin. Look under Customize &gt; Plugins for <code>anthive</code>, provided by your organization. To update, upload the new <code>anthive-plugin.zip</code>; one with the same name replaces the old version.</p>
+    <p>If your app has no Plugins page, upload the skills one by one under Customize &gt; Skills &gt; <em>Upload skill</em>, <code>anthive-basics</code> and <code>anthive-setup</code> first. Use either the plugin or the single skills, not both.</p>
+    <ul class="zips" id="help-single-zips">
+      {% for name, _desc in _skills %}<li><a href="{{ _skills_repo }}/-/raw/main/zips/single/{{ name }}.zip?inline=false">{{ name }}.zip</a></li>
+      {% endfor %}
+    </ul>
     {% if ui.mcp %}<div class="warn"><strong>Custom connectors are called from Anthropic's cloud, also from Claude Desktop.</strong> They only reach an anthive site that is reachable from the internet. For a site on a campus network or VPN, use Claude Desktop with the <code>mcp-remote</code> bridge, or a client that runs on your machine such as Claude Code or Codex (see the <a href="{{ _docs }}/MCP_CLIENTS.md" target="_blank" rel="noopener">client guide</a>).</div>{% endif %}
 
     {% if ui.api %}<p><strong>The vark skill.</strong> If you use <a href="#code">vark</a>, <code>vark skill install</code> adds its own skill to the agents on your computer, and <code>vark upgrade</code> keeps it current.</p>{% endif %}

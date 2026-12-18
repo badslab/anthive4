@@ -42,7 +42,7 @@ your AI app. [doc/MCP_CLIENTS.md](doc/MCP_CLIENTS.md) has the steps for
 about 20 clients. Treat the link like a password; it carries your access.
 
 **Agent skills** teach the assistant anthive's workflows (setup, dataset
-analysis, literature, deposits, reproducible reports). They are public at
+analysis, literature, dataset and artefact deposits, running a server). They are public at
 [github.com/badslab/labskills](https://github.com/badslab/labskills), and
 the install guide there covers Claude, Codex, Cursor and others.
 
