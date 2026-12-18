@@ -1,6 +1,6 @@
 # Several sites on one bucket, sharing datasets safely
 
-Status: built 2026-12-18 (unreleased). Operator guide: `doc/DEPLOY_CONTAINERS.md`, "Two sites, one bucket",
+Status: released in 2.52.0 (2026-12-18). Operator guide: `doc/DEPLOY_CONTAINERS.md`, "Two sites, one bucket",
 "Sharing a dataset between sites", "Cleaning up shared folders" and "Bucket versioning and lifecycle".
 
 ## Goal

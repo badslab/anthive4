@@ -29,6 +29,17 @@ the spec drifting away from the running code.
 
 ---
 
+## 2.52.0 (2026-12-18)
+
+No REST or MCP change. Clients (pyvark, vark, the skills) need no update.
+
+Other changes:
+
+- One S3 delete gate for every tool (`lib/s3_gate.py`): no site deletes another site's keys or the shared folder.
+- Datasets shared between sites on one bucket: `ant shared` (status, publish, adopt, drop-own-copy, gc, forget-site),
+  the `.md` field `shared_folder`, the `site.yaml` block `s3.shared` (doc/DESIGN_shared_bucket.md).
+- Every catalogue manifest write registers the site in `_shared/_sites/`.
+
 ## 2.51.0 (2026-12-18)
 
 Additive REST fields (facet freshness) and one MCP change. The other changes of this release are in how a

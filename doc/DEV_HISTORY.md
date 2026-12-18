@@ -351,7 +351,7 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
   priority pull with eviction and a root-site pull left the other site's objects byte-identical (ETags). Tests:
   `tests/test_shared_bucket_prefix.py`.
 
-- Unreleased, shared datasets on one bucket (2026-12-18, doc/DESIGN_shared_bucket.md): one S3 delete gate
+- 2.52.0, shared datasets on one bucket (2026-12-18, doc/DESIGN_shared_bucket.md): one S3 delete gate
   (`lib/s3_gate.py`) for every delete in `lib/` and `bin/` (incoming clean-up, version purge, artefact and DE
   sidecar deletes, deposit staging, library sync, ant-ingest prune); it refuses `_shared/`, registered foreign
   prefixes and keys outside the site's roots, and a root site refuses everything while the registry
@@ -366,7 +366,7 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
   Deviation from the brief: copy-on-write happens at the first push, not the first local write (reasons in the
   design doc). Tests: `tests/test_s3_gate.py`, `tests/test_shared_data.py`, `tests/test_shared_gc.py`, the
   `s3.shared` tests in `tests/test_shared_bucket_prefix.py`. Fake S3 only; not yet checked on a scratch MinIO.
-- Unreleased, review of the shared bucket build (2026-12-18): fourteen findings fixed, each with a regression
+- 2.52.0, review of the shared bucket build (2026-12-18): fourteen findings fixed, each with a regression
   test. The gate: every manifest write registers the site (sharing on or off); registry objects count by their
   prefix whatever their format or site id, and a root site refuses deletes while one names no usable prefix; a
   taken site id makes `ant write-manifest` exit 1 and `ant-stack check` fail `[shared_site_id_taken]`; the
