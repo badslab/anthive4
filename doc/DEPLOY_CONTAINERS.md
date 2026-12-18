@@ -1754,11 +1754,13 @@ anthive:
 ```
 
 `ant-stack check` reads the store and fails (`restricted_data_anonymous`) when
-it holds datasets under a restricted agreement on a site that is reachable
-without a login (`auth.mode: none`, or `auth.internal_requires_auth: false`),
-and fails (`restricted_data_public`) for any such dataset with `access: public`.
-On `auth.mode: basic` it warns (`restricted_data_shared_logins`): everyone with
-a shared password sees the data, so the agreement must cover all of them. The
+it holds datasets under a restricted agreement on a site that serves internal
+datasets without a login (`auth.internal_requires_auth: false`), and fails
+(`restricted_data_public`) for any such dataset with `access: public`. On
+`auth.mode: none` with internal datasets hidden, the same id is advice: the
+data stay out of sight, but they sit on a public website. On `auth.mode: basic`
+it warns (`restricted_data_shared_logins`): everyone with a shared password
+sees the data, so the agreement must cover all of them. The
 api logs the same at every start and rescan.
 
 ### Cache warm-up after a start

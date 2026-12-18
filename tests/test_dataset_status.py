@@ -319,7 +319,10 @@ def test_stack_reads_the_store_with_the_sites_agreements(tmp_path, ant_stack):
 
 @pytest.mark.parametrize('auth, expected', [
     ({'mode': 'authelia'}, {'restricted_data_public': 'site'}),
-    ({'mode': 'none'}, {'restricted_data_public': 'site', 'restricted_data_anonymous': 'site'}),
+    # auth.mode none keeps internal datasets hidden: advice, never a block on `up`.
+    ({'mode': 'none'}, {'restricted_data_public': 'site', 'restricted_data_anonymous': 'advice'}),
+    ({'mode': 'none', 'internal_requires_auth': False},
+     {'restricted_data_public': 'site', 'restricted_data_anonymous': 'site'}),
     ({'mode': 'authelia', 'internal_requires_auth': False},
      {'restricted_data_public': 'site', 'restricted_data_anonymous': 'site'}),
     ({'mode': 'basic'}, {'restricted_data_public': 'site', 'restricted_data_shared_logins': 'advice'}),

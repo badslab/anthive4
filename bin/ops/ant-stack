@@ -3081,8 +3081,8 @@ def restricted_data_problems(site: dict, restricted: list[str] | None, public: l
     without a login can reach (doc/DESIGN_dataset_status.md). ``restricted`` None means the store could not be
     read: then a site without login, with ``internal_requires_auth: false`` or with shared logins gets a static
     advice. Problems: restricted datasets with ``access: public`` (served to anyone on every site), and restricted
-    datasets on a site with ``auth.mode: none`` or ``auth.internal_requires_auth: false``. Advice: restricted
-    datasets on ``auth.mode: basic`` (shared logins)."""
+    datasets on a site with ``auth.internal_requires_auth: false`` (served without a login). Advice: restricted
+    datasets on ``auth.mode: none`` that stay hidden (internal) and on ``auth.mode: basic`` (shared logins)."""
     mode = site['auth']['mode']
     out: list[str] = []
     if restricted is None:
@@ -3107,13 +3107,16 @@ def restricted_data_problems(site: dict, restricted: list[str] | None, public: l
         if not site['auth'].get('internal_requires_auth', True):
             how = ("auth.internal_requires_auth is false, so they are served to visitors without a login"
                    + (" (and auth.mode none: nobody logs in)" if mode == 'none' else ''))
+            extra = {}
         else:
+            # Hidden from every visitor while access is internal: advice, it must not block `up`.
             how = ("auth.mode none: a site without login. They are hidden from visitors while access is internal, "
                    "but the data sit on a public website")
+            extra = {'scope': ADVICE_SCOPE}
         out.append(Problem(
             f"{len(restricted)} dataset(s) under a restricted agreement on this site: {how}. Check that the "
             f"agreements allow it, or remove them from data.h5adstore ({names(restricted)})",
-            id='restricted_data_anonymous'))
+            id='restricted_data_anonymous', **extra))
     elif restricted and mode == 'basic':
         out.append(Problem(
             f"auth.mode basic: {len(restricted)} dataset(s) under a restricted agreement are seen by everyone who has "

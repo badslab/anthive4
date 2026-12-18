@@ -21,7 +21,7 @@ sys.path.insert(0, str(REPO_ROOT / 'lib'))
 import facet_data  # noqa: E402
 
 #: Callers that keep inactive datasets on purpose (see the module docstring).
-KEEP_INACTIVE = {'bin/meta/ant-set-replicate', 'bin/ops/ant-priority', 'bin/ops/ant-sync',
+KEEP_INACTIVE = {'bin/meta/ant-set-replicate', 'bin/meta/ant-status-backfill', 'bin/ops/ant-priority', 'bin/ops/ant-sync',
                  'bin/ingest/ant-migrate-to-parquet', 'bin/annot/ant-derive-disease', 'bin/annot/ant-score-fleet',
                  'bin/ingest/ant-merge-h5ad'}   # resolves a dataset the caller names
 

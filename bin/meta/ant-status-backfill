@@ -36,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'lib'))
 
 import h5adstore  # noqa: E402
 import md_edit  # noqa: E402
+import metadata  # noqa: E402
 import mus  # noqa: E402
 
 DEFAULT_STORE = Path(__file__).resolve().parent.parent.parent / 'data' / 'h5adstore'
@@ -172,8 +173,9 @@ def apply_row(row: Dict[str, str], entry, store: Path, today: str, write: bool) 
          'Caveat: dataset status and its evidence.' if status_parts else 'Caveat: vocabulary fix.'], today))
     new_md = md_edit.apply_edits(md_text, operations)
     if write:
-        sidecar.write_text(new_sidecar)
-        entry.md_path.write_text(new_md)
+        # Temp file plus rename: never write a store file in place (hard links, GitLab #86).
+        metadata.atomic_write_text(sidecar, new_sidecar)
+        metadata.atomic_write_text(entry.md_path, new_md)
         check = mus.resolve_annotation(entry.h5ad_path, root=store)
         wrong = {key: _text(check.get(key)) for key, value in updates.items() if _text(check.get(key)) != value}
         if wrong:
