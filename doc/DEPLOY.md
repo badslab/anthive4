@@ -9,8 +9,9 @@
 > `ant-supervisor`, behind Caddy and usually nginx). New sites must not use
 > it. It is kept so the hosts that still run this way can be upgraded and
 > operated, and for background on the multi-copy topology, Authelia and the
-> per-derivative summary files. Upgrading such a host to 2.45: see
-> [Upgrading a host install to 2.45](#upgrading-a-host-install-to-245).
+> per-derivative summary files. Upgrading such a host: see the newest
+> "Upgrading a host install" section below ([2.52](#upgrading-a-host-install-to-252)); a host still before 2.45
+> needs [Upgrading a host install to 2.45](#upgrading-a-host-install-to-245) first.
 > Leaving it for containers: see [Moving to containers](#moving-to-containers).
 
 End-to-end deployment guide covering two shapes.
@@ -31,6 +32,34 @@ Sister docs:
   Read that before wiring auth.
 
 ---
+
+## Upgrading a host install to 2.52
+
+Pull the code (`git checkout v2.52.1`) and restart api, web and mcp together, and the ingest watcher if this
+host runs one. 2.52.1 only fixes `ant-stack` (not used here) and `ant shared drop-own-copy`; upgrade to it
+rather than 2.52.0.
+
+What changes for a host install:
+
+- Every S3 delete of every tool (ingest cleanup of `__incoming/`, deposit staging, version purge, library
+  deletes, `ant ingest prune`) goes through one gate (`lib/s3_gate.py`). It refuses keys below `_shared/`,
+  below another registered site's prefix and outside this site's own folders; a refused delete is logged with
+  `S3GateRefused` and the key stays. A host with an empty `s3.prefix` (the bucket root) refuses every delete
+  while it cannot read `_shared/_sites/` in the bucket, so its key pair needs list and get rights there.
+- Every catalogue manifest write (`ant write-manifest`, `ant ingest`, the watcher after a publication)
+  registers the site in `_shared/_sites/<site_id>.json`. The site id is `datasets_deposit_site_id`, which
+  defaults to the host name. When another site on the same bucket runs on this host, set
+  `datasets_deposit_site_id` to a name of its own in `anthive.yaml`: `ant write-manifest` exits 1 when the id
+  is already registered with another prefix.
+- Run `ant write-manifest` once after the upgrade, so the other sites on the bucket know this site's prefix
+  before anything is deleted.
+- New optional block `shared_bucket` (`enabled`, `gc_grace_days`, `refs_max_age_days`,
+  `registry_cache_seconds`; env `ANTHIVE_SHARED_BUCKET_*`), the host form of `s3.shared` in `site.yaml`. Leave
+  it off unless this host shares datasets with other sites; then follow "Two sites, one bucket" in
+  [DEPLOY_CONTAINERS.md](DEPLOY_CONTAINERS.md) with `bin/ant shared ...` instead of
+  `ant-stack ingest -- ant shared ...`, and add the daily `ant write-manifest` to cron.
+- `ant sync push` edits a `.md` in one case: it removes `shared_folder` when it pushes a changed file of a
+  shared dataset. Commit that change in the h5adstore.
 
 ## Upgrading a host install to 2.48
 
