@@ -173,7 +173,7 @@ def test_counting_tools_leave_qc_companions_out():
     # every counting path reads is_secondary; the route and the checks guarantee it is true for a QC companion
     import gene_detection
     assert gene_detection  # the per-gene detection summary skips is_secondary datasets (lib/gene_detection.py)
-    source = (REPO / 'bin' / 'annot' / 'ant-facet-test').read_text()
+    source = (REPO / 'lib' / 'facet_data.py').read_text()   # dataset_eligibility of the facet tools (GitLab #101)
     assert "if md_yaml.get('is_secondary') is True:" in source
     assert facet_scopes.facet_exclusion_reason({}, {'qc': True, 'is_secondary': True}) is not None
 

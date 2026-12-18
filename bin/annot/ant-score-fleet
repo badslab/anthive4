@@ -4,7 +4,6 @@
 #   "duckdb>=1.3,<1.6",
 #   "pandas>=2.0.0,<3.0",
 #   "numpy>=1.24.0,<2.5",
-#   "scipy>=1.10.0",
 #   "pyarrow>=14.0",
 #   "pyyaml>=6.0",
 # ]
@@ -42,8 +41,6 @@ Usage::
 from __future__ import annotations
 
 import argparse
-import importlib.machinery
-import importlib.util
 import json
 import os
 import subprocess
@@ -61,23 +58,15 @@ repo_root = script_dir.parent.parent
 sys.path.insert(0, str(repo_root / 'lib'))
 
 from celltype_scope import applicable_experiments, cell_type_groups, group_summary  # type: ignore  # noqa: E402
+import facet_data  # type: ignore  # noqa: E402
+from metadata import get_api_config, parse_md_file  # type: ignore  # noqa: E402
 from geneset import GenesetRegistry  # type: ignore  # noqa: E402
-from h5adstore import iter_h5adstore  # type: ignore  # noqa: E402
+from h5adstore import iter_catalog_entries  # type: ignore  # noqa: E402
 from scores_parquet import delete_scores, scores_path, summarize  # type: ignore  # noqa: E402
 import mus  # type: ignore  # noqa: E402
 
 SOURCES = ('geneset', 'ucell')
 CPUS_PER_WORKER = 4
-
-
-def _load_gene_tool():
-    """Import the sibling ``ant-facet-test`` script (hyphenated, not a package)."""
-    loader = importlib.machinery.SourceFileLoader('ant_facet_test', str(script_dir / 'ant-facet-test'))
-    spec = importlib.util.spec_from_loader('ant_facet_test', loader)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules['ant_facet_test'] = module
-    loader.exec_module(module)
-    return module
 
 
 def store_roots(args: argparse.Namespace) -> Tuple[Path, Path]:
@@ -90,7 +79,7 @@ def store_roots(args: argparse.Namespace) -> Tuple[Path, Path]:
     return resolve(h5ad_root), resolve(geneset_root)
 
 
-def plan_dataset(entry: Any, registry: GenesetRegistry, h5ad_root: Path, aft: Any) -> Dict[str, Any]:
+def plan_dataset(entry: Any, registry: GenesetRegistry, h5ad_root: Path) -> Dict[str, Any]:
     """What the fleet does for one dataset.
 
     Returns:
@@ -106,10 +95,10 @@ def plan_dataset(entry: Any, registry: GenesetRegistry, h5ad_root: Path, aft: An
     if not entry.duckdb_path.exists():
         record['skip_reason'] = 'no .duckdb'
         return record
-    md_yaml, _ = aft.parse_md_file(entry.md_path)
+    md_yaml, _ = parse_md_file(entry.md_path)
     annotation = mus.resolve_annotation(entry.h5ad_path, root=h5ad_root)
-    api_config = aft.get_api_config(md_yaml)
-    eligible, reason = aft.dataset_eligibility(entry, md_yaml, annotation, api_config, require_counts=False)
+    api_config = get_api_config(md_yaml)
+    eligible, reason = facet_data.dataset_eligibility(entry, md_yaml, annotation, api_config, require_counts=False)
     sidecar = scores_path(entry.duckdb_path)
     existing = summarize(entry.duckdb_path) if sidecar.exists() else pd.DataFrame(columns=['source', 'catalog'])
     existing = existing[existing['source'].isin(SOURCES)] if len(existing) else existing
@@ -124,7 +113,7 @@ def plan_dataset(entry: Any, registry: GenesetRegistry, h5ad_root: Path, aft: An
     record['groups'] = group_summary(cells)
     organisms = {str(o).lower() for o in (annotation.get('organism') if isinstance(annotation.get('organism'), list)
                                           else [annotation.get('organism')] if annotation.get('organism') else [])}
-    if not organisms and entry.db_id in aft.ASSUME_HUMAN_DB_IDS:
+    if not organisms and entry.db_id in facet_data.ASSUME_HUMAN_DB_IDS:
         organisms = {'human'}
     record['detail'] = applicable_experiments(registry, cells['group'], organisms)
     record['experiments'] = sorted(record['detail'])
@@ -146,17 +135,15 @@ def build_plan(args: argparse.Namespace) -> List[Dict[str, Any]]:
         for error in registry.errors:
             print(f'store error: {error}', file=sys.stderr)
         sys.exit('ERROR: geneset store has unresolved errors; fix with `ant geneset validate`')
-    aft = _load_gene_tool()
     only = {x.strip() for x in args.only.split(',')} if args.only else None
     wanted_catalogs = {x.strip() for x in args.catalogs.split(',')} if args.catalogs else None
     plan: List[Dict[str, Any]] = []
-    for entry in iter_h5adstore(h5ad_root):
-        if any(part.startswith('_') for part in entry.md_path.relative_to(h5ad_root).parts):
-            continue
+    # served datasets only; an inactive one only when named in --only (GitLab #90)
+    for entry in iter_catalog_entries(h5ad_root, include_inactive=only is not None):
         if only and entry.db_id not in only and entry.readable_id not in only:
             continue
         try:
-            record = plan_dataset(entry, registry, h5ad_root, aft)
+            record = plan_dataset(entry, registry, h5ad_root)
         except Exception as exc:   # one broken dataset must not stop the plan
             record = {'db_id': entry.db_id, 'readable_id': entry.readable_id, 'n_cells': None, 'groups': {},
                       'experiments': [], 'stale': [], 'detail': {},

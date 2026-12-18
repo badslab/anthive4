@@ -77,3 +77,52 @@ def etag_matches_file(etag: str, path: Path) -> bool:
     return False
 
 
+
+
+#: s3transfer's part-size bounds (``ChunksizeAdjuster``): at least 5 MiB, at most 5 GiB per part.
+MIN_PART_SIZE = 5 * 1024 ** 2
+MAX_PART_SIZE = 5 * 1024 ** 3
+
+
+def adjusted_part_size(size: int, chunksize: int) -> int:
+    """The part size boto3 really uses for ``size`` bytes with ``multipart_chunksize=chunksize``.
+
+    Mirrors s3transfer's ``ChunksizeAdjuster``: clamp to [5 MiB, 5 GiB], then
+    double until the object fits in 10,000 parts.
+    """
+    part = min(max(chunksize, MIN_PART_SIZE), MAX_PART_SIZE)
+    while -(-size // part) > MAX_PARTS:
+        part *= 2
+    return part
+
+
+def sha256_and_etags(path: Path, part_size: int) -> tuple:
+    """One read of ``path``: ``(sha256 hex, single-part ETag, multipart ETag for part_size)``.
+
+    S3 computes the ETag from the bytes it received (the MD5 of the body for a
+    single PUT, the MD5 of the part MD5s plus ``-<parts>`` for a multipart
+    upload), so a match proves the stored bytes, not only our own metadata.
+    """
+    sha = hashlib.sha256()
+    whole = hashlib.md5()  # noqa: S324 - S3 ETag, not security
+    part_digests = []
+    part = hashlib.md5()  # noqa: S324
+    in_part = 0
+    block = 2 ** 20
+    with open(path, 'rb') as handle:
+        while True:
+            chunk = handle.read(min(block, part_size - in_part))
+            if not chunk:
+                break
+            sha.update(chunk)
+            whole.update(chunk)
+            part.update(chunk)
+            in_part += len(chunk)
+            if in_part == part_size:
+                part_digests.append(part.digest())
+                part = hashlib.md5()  # noqa: S324
+                in_part = 0
+    if in_part or not part_digests:
+        part_digests.append(part.digest())
+    multipart = hashlib.md5(b''.join(part_digests)).hexdigest() + f'-{len(part_digests)}'  # noqa: S324
+    return sha.hexdigest(), whole.hexdigest(), multipart

@@ -80,7 +80,7 @@ def _write_md(md_path: Path, api_rename: dict, obs_tags: dict, extra: dict) -> N
 
 
 def _write_index_md(dir_path: Path, group_id: str = 'TST') -> None:
-    """Write the group's index.md so `iter_h5adstore` accepts the entry."""
+    """Write the group's index.md (the group id of the catalogue walk)."""
     (dir_path / 'index.md').write_text(
         f'---\ngroup: TestStudy\ngroup_id: {group_id}\n---\n\n# Test Study\n'
     )
@@ -270,7 +270,7 @@ def test_obsnum_score_columns_ignores_bad_shapes(tmp_path):
 
 
 def _entry_for(duckdb_path: Path, md_path: Path, db_id: str = 'TST/TST'):
-    """Build the ``H5adEntry`` that ``iter_h5adstore`` would yield."""
+    """Build the ``H5adEntry`` that ``iter_catalog_entries`` would yield."""
     from h5adstore import H5adEntry  # type: ignore
     group_id, file_id = db_id.split('/')
     return H5adEntry(

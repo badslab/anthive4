@@ -150,6 +150,10 @@ COMPOSITION_ALPHA = 0.05
 BRAAK_HIGH_FROM = 3
 #: Control genes per module gene in the score_genes-style scoring of the module tools (scanpy's default).
 CTRL_SIZE = 50
+#: Smallest fraction of a sample's cells that must carry a module score (variant A, the scores sidecar). A module
+#: whose least covered sample of a unit is below it (``min_score_coverage``) is fitted and written, but left out of
+#: the unit's BH family (q NaN, ``low_coverage`` true) and out of the module replication (GitLab #26).
+MIN_SCORE_COVERAGE = 0.9
 
 
 def module_gate(facet: str) -> float:

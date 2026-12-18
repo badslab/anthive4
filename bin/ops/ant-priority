@@ -45,7 +45,8 @@ _LIB_DIR = _SCRIPT_DIR.parent.parent / 'lib'
 sys.path.insert(0, str(_LIB_DIR))
 
 from config import get_config, require_primary  # noqa: E402
-from h5adstore import iter_h5adstore, find_h5ad, H5adEntry   # noqa: E402
+# the catalogue walk, inactive datasets included: priority 0 is how one is parked (GitLab #90)
+from h5adstore import iter_catalog_entries, find_h5ad, H5adEntry   # noqa: E402
 from metadata import (                   # noqa: E402
     PRIORITY_DEFAULT,
     get_priority,
@@ -80,7 +81,7 @@ def _priority_default() -> int:
 
 
 def _entries(data_root: Path) -> List[H5adEntry]:
-    return sorted(iter_h5adstore(data_root), key=lambda h: h.db_id)
+    return sorted(iter_catalog_entries(data_root, include_inactive=True), key=lambda h: h.db_id)
 
 
 def _resolve(data_root: Path, arg: str) -> H5adEntry:
@@ -138,7 +139,7 @@ def _resolve_targets(data_root: Path, arg: str) -> List[H5adEntry]:
                 )
             if p.is_dir():
                 results: List[H5adEntry] = []
-                for entry in iter_h5adstore(data_root):
+                for entry in iter_catalog_entries(data_root, include_inactive=True):
                     try:
                         entry.md_path.resolve().relative_to(p)
                         results.append(entry)
@@ -146,7 +147,7 @@ def _resolve_targets(data_root: Path, arg: str) -> List[H5adEntry]:
                         pass
                 return results
             if p.suffix == '.md':
-                for entry in iter_h5adstore(data_root):
+                for entry in iter_catalog_entries(data_root, include_inactive=True):
                     if entry.md_path.resolve() == p:
                         return [entry]
                 return []
@@ -158,7 +159,7 @@ def _resolve_targets(data_root: Path, arg: str) -> List[H5adEntry]:
     # canonical + readable forms.
     if '*' in arg or '?' in arg:
         matches: List[H5adEntry] = []
-        for entry in iter_h5adstore(data_root):
+        for entry in iter_catalog_entries(data_root, include_inactive=True):
             if (_fnmatch.fnmatch(entry.db_id, arg)
                     or _fnmatch.fnmatch(entry.readable_id, arg)):
                 matches.append(entry)

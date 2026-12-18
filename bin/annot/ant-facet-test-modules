@@ -21,8 +21,8 @@ apoe4_carrier, braak, age and, in xenograft and mouse knock-in datasets,
 app_nlgf; never the sensitivity facets such as age_adjusted) for every module
 of every catalog present in the dataset's ``<stem>.scores.parquet`` sidecar.
 Strata, donor tables, covariates, batch rules, minimum donors and the n_lt5
-rule are the ones of the gene tool (they are literally its functions, imported
-from ``ant-facet-test``). ``app_nlgf`` follows the gene tool exactly: the
+rule are the ones of the gene tool (they are literally its functions, shared
+through ``lib/facet_data.py``). ``app_nlgf`` follows the gene tool exactly: the
 ``.md`` ``control_basis`` and ``app_nlgf_design`` (timepoint, graft line,
 covariate columns) split a stratum into one unit per timepoint and graft line
 (``celltype_source`` suffix ``@timepoint=6m|line=APOE33``, ``design_subset`` on
@@ -85,14 +85,14 @@ Usage::
   ant-facet-test-modules inventory [--out tsv]
   ant-facet-test-modules run --db-id G24/MMG [--facets braak,sex]
   ant-facet-test-modules run --all [--max-load 12]
+      # reruns a dataset whose .md, tool version or input files changed since its run, and once
+      # a run from before the input fingerprints (--trust-unrecorded-inputs skips those; GitLab #89)
   ant-facet-test-modules summarize --out-dir DIR
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
-import importlib.machinery
-import importlib.util
 import json
 import math
 import os
@@ -115,18 +115,13 @@ script_dir = Path(__file__).parent.resolve()
 lib_dir = script_dir.parent.parent / 'lib'
 sys.path.insert(0, str(lib_dir))
 
-
-def _load_gene_tool():
-    """Import the sibling ``ant-facet-test`` script (hyphenated, not a package)."""
-    loader = importlib.machinery.SourceFileLoader('ant_facet_test', str(script_dir / 'ant-facet-test'))
-    spec = importlib.util.spec_from_loader('ant_facet_test', loader)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules['ant_facet_test'] = module
-    loader.exec_module(module)
-    return module
-
-
-aft = _load_gene_tool()
+import facet_data  # type: ignore  # noqa: E402
+import facet_inputs  # type: ignore  # noqa: E402
+import donor_exclusions  # type: ignore  # noqa: E402
+import mus  # type: ignore  # noqa: E402
+import replicates  # type: ignore  # noqa: E402
+from donor_keys import COUNT_BASIS as DONOR_COUNT_BASIS, donor_key_map, key_digest  # type: ignore  # noqa: E402
+from metadata import get_api_config, parse_md_file  # type: ignore  # noqa: E402
 import facet_module_results  # type: ignore  # noqa: E402
 import facet_results  # type: ignore  # noqa: E402
 import facet_rules  # type: ignore  # noqa: E402
@@ -136,24 +131,20 @@ from celltype_groups import group_of  # type: ignore  # noqa: E402
 from celltype_scope import module_scope  # type: ignore  # noqa: E402
 from geneset import GenesetRegistry  # type: ignore  # noqa: E402
 from scores_parquet import scores_path  # type: ignore  # noqa: E402
+from facet_module_data import (  # type: ignore  # noqa: E402,F401
+    CTRL_SIZE, DEFAULT_SOURCES, GENE_LIST_SOURCE, METHOD_A, METHOD_B, MIN_MODULE_GENES, ModuleKey, N_BINS,
+    control_gene_indices, default_geneset_store, enough_module_genes, load_module_genes, module_in_stratum,
+    sidecar_modules, unit_seed)
 
-TOOL_VERSION = 'ant-facet-test-modules/2.1'
+TOOL_VERSION = facet_inputs.MODULE_TOOL_VERSION   # 'ant-facet-test-modules/2.1'; one definition for tool and readers
 EFFECT_GATE_STD = facet_rules.MODULE_STD_EFFECT_GATE   # two-group gate; per facet: facet_rules.module_gate
-SEED = aft.SEED                     # 20261004, base seed; unit seeds derive from it
+SEED = facet_data.SEED              # 20261004, base seed; unit seeds derive from it
 N_PERMUTATIONS = facet_rules.N_PERMUTATIONS   # default shuffles (floor of p_perm is 1 / 10,001)
-N_BINS = 25                         # scanpy score_genes defaults, as ant-score
-CTRL_SIZE = facet_rules.CTRL_SIZE
-MIN_MODULE_GENES = facet_rules.MIN_MODULE_GENES   # both variants, ant-score and ant-score-ext
-MIN_SCORE_COVERAGE = 0.9            # fraction of a sample's cells carrying a score
-DEFAULT_SOURCES = ('geneset', 'ucell')
-GENE_LIST_SOURCE = 'gene_list'      # source label of variant B (independent of the sidecar source)
-METHOD_A = 'cell_mean'
-METHOD_B = 'pseudobulk'
-MIN_RESIDUAL_DF = aft.MIN_RESIDUAL_DF
-MIN_TEST_RESIDUAL_DF = aft.MIN_TEST_RESIDUAL_DF
+#: fraction of a sample's cells carrying a score; below it a module leaves the BH family (GitLab #26)
+MIN_SCORE_COVERAGE = facet_rules.MIN_SCORE_COVERAGE
+MIN_RESIDUAL_DF = facet_rules.MIN_RESIDUAL_DF
+MIN_TEST_RESIDUAL_DF = facet_rules.MIN_TEST_RESIDUAL_DF
 Q_THRESHOLD = facet_rules.Q_THRESHOLD
-
-ModuleKey = Tuple[str, str, str]    # (source, catalog, module)
 
 
 # --------------------------------------------------------------------------
@@ -275,14 +266,10 @@ def n_distinct_label_permutations(facet: np.ndarray) -> float:
     return float(math.exp(min(log_value, 700.0)))
 
 
-def unit_seed(*parts: Any) -> List[int]:
-    """Deterministic numpy seed sequence from the base seed and a textual unit key."""
-    return [SEED, zlib.crc32('|'.join(str(p) for p in parts).encode())]
-
-
 def fit_modules(scores: pd.DataFrame, design: pd.DataFrame, batch_used: bool, descriptive_only: bool,
                  unit_key: Sequence[Any], n_permutations: int = N_PERMUTATIONS,
-                 directionless: Optional[Callable[[Any], bool]] = None) -> pd.DataFrame:
+                 directionless: Optional[Callable[[Any], bool]] = None,
+                 low_coverage: Optional[Callable[[Any], bool]] = None) -> pd.DataFrame:
     """Facet effect, parametric and permutation tests for every module of one unit.
 
     Args:
@@ -294,10 +281,13 @@ def fit_modules(scores: pd.DataFrame, design: pd.DataFrame, batch_used: bool, de
         n_permutations: number of label shuffles.
         directionless: predicate on the frame index (a module key); True modules are fitted but left out of the
             BH families (q NaN) and flagged in the ``directionless`` column.
+        low_coverage: predicate on a module key; True modules (a sample of the unit below ``MIN_SCORE_COVERAGE``
+            scored cells, variant A) are fitted but left out of the BH families (q NaN) and flagged in the
+            ``low_coverage`` column (GitLab #26).
 
     Returns:
         frame indexed by module with estimate, se, t, df, p_param, ci_low, ci_high,
-        std_effect, residual_sd, p_perm, q_param, q_perm, n_perm_effective, directionless.
+        std_effect, residual_sd, p_perm, q_param, q_perm, n_perm_effective, directionless, low_coverage.
         Modules with any non-finite donor score are dropped.
     """
     facet, nuisance, _ = build_design(design, batch_used)
@@ -324,7 +314,9 @@ def fit_modules(scores: pd.DataFrame, design: pd.DataFrame, batch_used: bool, de
             frame[column] = np.nan
     frame['directionless'] = np.array([bool(directionless(key)) for key in frame.index], dtype=bool) \
         if directionless is not None else False
-    in_family = ~frame['directionless'].to_numpy(dtype=bool)
+    frame['low_coverage'] = np.array([bool(low_coverage(key)) for key in frame.index], dtype=bool) \
+        if low_coverage is not None else False
+    in_family = ~frame['directionless'].to_numpy(dtype=bool) & ~frame['low_coverage'].to_numpy(dtype=bool)
     for source, target in (('p_param', 'q_param'), ('p_perm', 'q_perm')):
         frame[target] = np.nan
         frame.loc[in_family, target] = benjamini_hochberg(frame.loc[in_family, source].to_numpy())
@@ -340,29 +332,6 @@ def counts_to_log_cpm(counts: np.ndarray) -> np.ndarray:
     library = counts.sum(axis=1, keepdims=True).astype(np.float64)
     library[library == 0] = 1.0
     return np.log2(counts / library * 1e6 + 1.0).astype(np.float32)
-
-
-def control_gene_indices(gene_average: np.ndarray, module_genes: np.ndarray, n_bins: int,
-                         ctrl_size: int, rng: np.random.Generator) -> np.ndarray:
-    """Expression-matched control genes, scanpy ``score_genes`` logic.
-
-    Genes are cut into bins of equal rank size of their average expression
-    (``rank(method='min') // round(n_genes / (n_bins - 1))``). For every module
-    gene, ``ctrl_size`` genes are drawn without replacement from its bin
-    (module genes excluded; the whole bin when it holds fewer), and the union
-    is the control set.
-    """
-    n_items = max(int(np.round(len(gene_average) / (n_bins - 1))), 1)
-    bins = (pd.Series(gene_average).rank(method='min').to_numpy() // n_items).astype(int)
-    is_module = np.zeros(len(gene_average), dtype=bool)
-    is_module[module_genes] = True
-    chosen: List[np.ndarray] = []
-    for gene in module_genes:
-        candidates = np.flatnonzero((bins == bins[gene]) & ~is_module)
-        if len(candidates) > ctrl_size:
-            candidates = rng.choice(candidates, size=ctrl_size, replace=False)
-        chosen.append(candidates)
-    return np.unique(np.concatenate(chosen)) if chosen else np.array([], dtype=int)
 
 
 def background_matched_scores(log_cpm: np.ndarray, module_genes: Dict[ModuleKey, np.ndarray],
@@ -418,17 +387,6 @@ def correlate_methods(frame_a: pd.DataFrame, frame_b: pd.DataFrame) -> Dict[str,
 # --------------------------------------------------------------------------
 
 SCORE_BATCH_VALUES = 40_000_000    # score values buffered per batch of the donor-mean query (about 0.5 GB)
-
-
-def sidecar_modules(sidecar: Path, sources: Sequence[str]) -> pd.DataFrame:
-    """Distinct (source, catalog, module) of the scores sidecar."""
-    conn = duckdb.connect(':memory:')
-    try:
-        return conn.execute(
-            'SELECT DISTINCT source, catalog, module FROM read_parquet(?) WHERE source IN '
-            f'({",".join("?" for _ in sources)}) ORDER BY 1, 2, 3', [str(sidecar), *sources]).df()
-    finally:
-        conn.close()
 
 
 def cell_mean_scores(conn: duckdb.DuckDBPyConnection, sidecar: Path, sample_map: pd.DataFrame,
@@ -505,46 +463,6 @@ def pseudobulk_dense(long_counts: pd.DataFrame, sample_ids: np.ndarray, n_genes:
     return matrix
 
 
-def load_module_genes(registry: GenesetRegistry, modules: pd.DataFrame, symbols: pd.DataFrame
-                      ) -> Tuple[Dict[ModuleKey, np.ndarray], Dict[Tuple[str, str], Dict[str, int]]]:
-    """Gene-column indices (position in the sorted gene_id list) of every distinct
-    (catalog, module) of the sidecar (a module scored by several sources counts once; its
-    key carries the source label ``gene_list``).
-
-    Genes are matched exactly on the symbol, then on the stored gene name.
-    Modules without a ``.grp`` gene list or with fewer than MIN_MODULE_GENES
-    genes in the dataset are left out. Returns (indices, gene counts per module).
-    """
-    lookup: Dict[str, int] = {}
-    for column in ('gene_name', 'symbol'):               # symbol wins on conflicts
-        for position, name in enumerate(symbols[column].astype(str).to_numpy()):
-            lookup[name] = position
-    indices: Dict[ModuleKey, np.ndarray] = {}
-    counts: Dict[Tuple[str, str], Dict[str, int]] = {}
-    for catalog, module in sorted(set(zip(modules['catalog'], modules['module']))):
-        geneset = registry.genesets.get(f'{catalog}/{module}')
-        if geneset is None or geneset.format != 'grp':
-            continue
-        requested = sorted(set(geneset.genes))
-        found = sorted({lookup[g] for g in requested if g in lookup})
-        counts[(catalog, module)] = {'requested': len(requested), 'found': len(found)}
-        if len(found) >= MIN_MODULE_GENES:
-            indices[(GENE_LIST_SOURCE, catalog, module)] = np.array(found, dtype=int)
-    return indices, counts
-
-
-def enough_module_genes(columns: Iterable[ModuleKey], gene_counts: Dict[Tuple[str, str], Dict[str, int]]
-                        ) -> np.ndarray:
-    """Mask over variant A columns: False for a module with fewer than MIN_MODULE_GENES genes in the dataset.
-
-    ``gene_counts`` comes from ``load_module_genes`` (``.grp`` modules of the registry). A module without a count
-    (not in the registry, or a ranked ``.rnk`` list) is kept, as before. Variant A had no gene-count rule, so 1 and 2
-    gene scores entered the module BH families (GitLab #25).
-    """
-    return np.array([gene_counts.get((catalog, module), {}).get('found', MIN_MODULE_GENES) >= MIN_MODULE_GENES
-                     for _source, catalog, module in columns], dtype=bool)
-
-
 def module_is_directionless(registry: GenesetRegistry, catalog: str, module: str) -> bool:
     """Whether a gene set has no expected direction (``facet_module_results.directionless_reason``: GWAS or MAGMA
     list, bidirectional). A module the registry does not know falls back to the study name."""
@@ -556,41 +474,13 @@ def module_is_directionless(registry: GenesetRegistry, catalog: str, module: str
         geneset.experiment.metadata.get('software')) is not None
 
 
-def module_in_stratum(registry: GenesetRegistry, catalog: str, module: str, stratum_label: str) -> bool:
-    """Whether a module is tested in a stratum (cell type scope rule of the module docstring).
-
-    A module the registry does not know (no ``.grp`` in the store) has no declared scope and is
-    tested everywhere; a ``role: markers`` module is never tested.
-    """
-    geneset = registry.genesets.get(f'{catalog}/{module}')
-    if geneset is None:
-        return True
-    scope = module_scope(geneset)
-    return (not scope.is_markers) and scope.matches_label(stratum_label)
-
-
-def default_geneset_store() -> Path:
-    from config import get_config  # type: ignore
-    value = get_config().get('geneset_store') or 'data/genesetstore'
-    candidate = (script_dir.parent.parent / value).resolve()
-    if candidate.exists():
-        return candidate
-    try:   # git worktree: the data folders live in the main checkout
-        main_checkout = Path(aft.subprocess.run(
-            ['git', '-C', str(script_dir), 'rev-parse', '--git-common-dir'],
-            capture_output=True, text=True, check=True).stdout.strip())
-        return ((script_dir / main_checkout).resolve().parent / value).resolve()
-    except Exception:
-        return candidate
-
-
 # --------------------------------------------------------------------------
 # One dataset
 # --------------------------------------------------------------------------
 
 def module_eligibility(entry: Any, md_yaml: Dict[str, Any], annotation: Dict[str, Any],
                        api_config: Dict[str, Any]) -> Tuple[bool, str]:
-    eligible, reason = aft.dataset_eligibility(entry, md_yaml, annotation, api_config,
+    eligible, reason = facet_data.dataset_eligibility(entry, md_yaml, annotation, api_config,
                                                require_counts=False)
     if not eligible:
         return False, reason
@@ -724,24 +614,24 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
     ``lib/donor_exclusions.py``); ``all_donors`` writes the full-donor run to the supplementary folder.
     """
     started = time.time()
-    md_yaml, _ = aft.parse_md_file(entry.md_path)
-    api_config = aft.get_api_config(md_yaml)
-    annotation = aft.mus.resolve_annotation(entry.h5ad_path, root=store_root)
-    md_rule = aft.donor_exclusions.rule_from_md(md_yaml)
-    exclusion_rule = aft.donor_exclusions.combine(md_rule, exclusion_from or [], exclusion_where or [])
-    variant = (aft.donor_exclusions.VARIANT_ALL_DONORS if (all_donors and md_rule)
-               else aft.donor_exclusions.VARIANT_COUNTED)
+    md_yaml, _ = parse_md_file(entry.md_path)
+    api_config = get_api_config(md_yaml)
+    annotation = mus.resolve_annotation(entry.h5ad_path, root=store_root)
+    md_rule = donor_exclusions.rule_from_md(md_yaml)
+    exclusion_rule = donor_exclusions.combine(md_rule, exclusion_from or [], exclusion_where or [])
+    variant = (donor_exclusions.VARIANT_ALL_DONORS if (all_donors and md_rule)
+               else donor_exclusions.VARIANT_COUNTED)
     manifest: Dict[str, Any] = {
         'tool': TOOL_VERSION, 'db_id': entry.db_id, 'group': entry.study, 'file': entry.stem,
         'dataset_sha256': md_yaml.get('sha256'), 'md_path': str(entry.md_path),
-        'md_sha256': aft.md_file_sha256(entry.md_path),
-        'anthive4_git': aft.git_head(script_dir.parent.parent),
-        'h5adstore_git': aft.git_head(store_root),
-        'genesetstore_git': aft.git_head(registry.root),
+        'md_sha256': facet_data.md_file_sha256(entry.md_path),
+        'anthive4_git': facet_data.git_head(script_dir.parent.parent),
+        'h5adstore_git': facet_data.git_head(store_root),
+        'genesetstore_git': facet_data.git_head(registry.root),
         'timestamp_utc': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
         'seed': SEED, 'facets_requested': facets, 'sources': list(sources),
-        'facet_notes': aft.facet_notes_from_md(md_yaml),
-        'disease_basis': aft.disease_basis_of([md_yaml]),
+        'facet_notes': facet_data.facet_notes_from_md(md_yaml),
+        'disease_basis': facet_data.disease_basis_of([md_yaml]),
         'versions': package_versions(),
         'parameters': {
             'n_permutations': n_permutations, 'permutation': 'facet labels shuffled across donors, '
@@ -755,15 +645,15 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
             'pseudobulk_expression': 'log2(CPM + 1), library size = all-gene count sum',
             'control_seed': 'default_rng([base seed, crc32 of "stratum|source|catalog|module"])',
             'min_score_coverage': MIN_SCORE_COVERAGE,
-            'min_cells_per_sample': aft.MIN_CELLS_PER_SAMPLE, 'min_donors_dataset': aft.MIN_DONORS_DATASET,
-            'min_donors_per_level': aft.MIN_DONORS_PER_LEVEL, 'n_lt5_threshold': aft.N_LT5_THRESHOLD,
-            'numeric_min_donors_for_p': aft.NUMERIC_MIN_DONORS_FOR_P,
-            'numeric_min_replicates': aft.NUMERIC_MIN_REPLICATES, 'numeric_min_distinct': aft.NUMERIC_MIN_DISTINCT,
-            'min_residual_df': aft.MIN_RESIDUAL_DF, 'min_test_residual_df': aft.MIN_TEST_RESIDUAL_DF, 'small_sample_flag_blocks_test': False,
-            'min_donors_for_age_pmi': aft.MIN_DONORS_FOR_AGE_PMI,
-            'min_covariate_coverage': aft.MIN_COVARIATE_COVERAGE, 'disease_provisional': True,
+            'min_cells_per_sample': facet_rules.MIN_CELLS_PER_SAMPLE, 'min_donors_dataset': facet_rules.MIN_DONORS_DATASET,
+            'min_donors_per_level': facet_rules.MIN_DONORS_PER_LEVEL, 'n_lt5_threshold': facet_rules.N_LT5_THRESHOLD,
+            'numeric_min_donors_for_p': facet_rules.NUMERIC_MIN_DONORS_FOR_P,
+            'numeric_min_replicates': facet_rules.NUMERIC_MIN_REPLICATES, 'numeric_min_distinct': facet_rules.NUMERIC_MIN_DISTINCT,
+            'min_residual_df': facet_rules.MIN_RESIDUAL_DF, 'min_test_residual_df': facet_rules.MIN_TEST_RESIDUAL_DF, 'small_sample_flag_blocks_test': False,
+            'min_donors_for_age_pmi': facet_rules.MIN_DONORS_FOR_AGE_PMI,
+            'min_covariate_coverage': facet_rules.MIN_COVARIATE_COVERAGE, 'disease_provisional': True,
             'effect_gate_std_effect': EFFECT_GATE_STD,
-            'effect_gate_std_effect_by_facet': {name: facet_rules.module_gate(name) for name in aft.FACETS},
+            'effect_gate_std_effect_by_facet': {name: facet_rules.module_gate(name) for name in facet_data.FACETS},
             'effect_gate': 'passes_effect_gate = |std_effect| >= the facet gate (point estimate, descriptive); '
                            'replication gates on the lower 95 percent confidence bound of the standardised effect',
             'parametric_p_min_df': facet_rules.MODULE_PARAMETRIC_MIN_DF,
@@ -774,13 +664,13 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
     if not eligible:
         manifest.update(status='skipped', reason=reason)
         return manifest
-    facet_scope = aft.dataset_scope(entry, annotation, api_config)
+    facet_scope = facet_data.dataset_scope(entry, annotation, api_config)
     manifest['facet_scope'] = facet_scope
     # the modules tool has no pathology-adjusted age model (sensitivity facets); app_nlgf runs with the gene tool's design
-    facets = [f for f in aft.facets_for_scope(facet_scope, facets) if f not in aft.SENSITIVITY_FACETS]
+    facets = [f for f in facet_data.facets_for_scope(facet_scope, facets) if f not in facet_data.SENSITIVITY_FACETS]
     manifest['facets_tested_in_scope'] = facets
     try:
-        app_design = aft.app_nlgf_design_from_md(md_yaml)
+        app_design = facet_data.app_nlgf_design_from_md(md_yaml)
     except ValueError as exc:
         manifest.update(status='skipped', reason=str(exc))
         return manifest
@@ -791,34 +681,39 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
                                                   'rule, its counted run already uses every donor')
         return manifest
     sidecar = scores_path(entry.duckdb_path)
-    counts_info = aft.counts_layer_for(entry, md_yaml)
+    counts_info = facet_data.counts_layer_for(entry, md_yaml)
     no_counts = counts_info is None or not run_pseudobulk
     manifest['no_counts'] = counts_info is None
     manifest['counts_layer'] = counts_info[0] if counts_info else None
+    # input fingerprints, taken before the files are read (GitLab #26, #89; lib/facet_inputs.py)
+    manifest['inputs'] = facet_inputs.run_inputs(
+        'modules', entry.md_path, files={'scores_sidecar': sidecar,
+                                         'counts_sidecar': counts_info[1] if counts_info else None},
+        geneset_root=registry.root, catalogs=())
 
     work_dir = Path(tempfile.mkdtemp(prefix='ant_facet_mod_', dir=spill_base_dir()))
-    conn = aft.open_dataset(entry, api_config, threads=threads, memory_limit_gb=memory_limit_gb,
+    conn = facet_data.open_dataset(entry, api_config, threads=threads, memory_limit_gb=memory_limit_gb,
                             temp_dir=work_dir, store_root=store_root)
     conn.execute('SET preserve_insertion_order=false')
     try:
-        cat_columns = aft.view_columns(conn, 'obscat') if aft._has_view(conn, 'obscat') else {}
+        cat_columns = facet_data.view_columns(conn, 'obscat') if facet_data._has_view(conn, 'obscat') else {}
         wanted = ['ant_donor', 'ant_donor_uid', 'ant_sex', 'ant_host_sex', 'ant_disease', 'ant_apoe',
                   'ant_apoe4_carrier', 'ant_apoe_carrier', 'ant_app_nlgf', 'ant_braak', 'ant_age', 'ant_pmi',
                   'ant_cell_type', 'ant_author_cell_type',
-                  'ant_tissue', 'tissue_uberon', 'ant_region', *aft.AUTHOR_CLUSTER_COLUMNS]
-        extra = [c for c in cat_columns if (aft.CELLTYPE_CANDIDATE_RE.match(c) or aft.BATCH_NAME_RE.search(c))
+                  'ant_tissue', 'tissue_uberon', 'ant_region', *facet_data.AUTHOR_CLUSTER_COLUMNS]
+        extra = [c for c in cat_columns if (facet_data.CELLTYPE_CANDIDATE_RE.match(c) or facet_data.BATCH_NAME_RE.search(c))
                  and not c.startswith('ant_')]
-        design_columns = aft.design_columns_of(app_design) if 'app_nlgf' in facets else []
+        design_columns = facet_data.design_columns_of(app_design) if 'app_nlgf' in facets else []
         exclusion_columns = [c for c in (exclusion_rule.obs_columns if exclusion_rule else [])
-                             + aft.donor_exclusions.declared_columns(md_yaml) + design_columns
+                             + donor_exclusions.declared_columns(md_yaml) + design_columns
                              if c not in wanted and c not in extra]
-        member_columns = set(cat_columns) | set(aft.view_columns(conn, 'obsnum') if aft._has_view(conn, 'obsnum') else {})
-        replicate = aft.replicates.resolve_replicate(md_yaml, annotation, member_columns)
+        member_columns = set(cat_columns) | set(facet_data.view_columns(conn, 'obsnum') if facet_data._has_view(conn, 'obsnum') else {})
+        replicate = replicates.resolve_replicate(md_yaml, annotation, member_columns)
         manifest.update(replicate_unit=replicate['replicate_unit'], replicate_column=replicate['replicate_column'],
                         replicate_basis=replicate['basis'])
         if replicate['replicate_column'] and replicate['replicate_column'] not in wanted:
             wanted.append(replicate['replicate_column'])
-        cells = aft.cell_table(conn, wanted + extra + exclusion_columns)
+        cells = facet_data.cell_table(conn, wanted + extra + exclusion_columns)
         missing_design = [c for c in design_columns if c not in cells]
         if missing_design:
             manifest.update(status='skipped',
@@ -835,48 +730,48 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
             cells['ant_donor'] = cells[replicate['replicate_column']]
         if replicate['replicate_unit'] != 'donor' and 'ant_donor_uid' in cells:
             cells['ant_donor_uid'] = None      # the uid names a person; an animal or sample is keyed by its label
-        cells, exclusion_report = aft.donor_exclusions.apply_rule(cells, exclusion_rule, variant)
+        cells, exclusion_report = donor_exclusions.apply_rule(cells, exclusion_rule, variant)
         if exclusion_report is not None:
             manifest['donor_exclusion'] = exclusion_report
-        batch_column = (aft.donor_exclusions.declared_batch_column(md_yaml, cells)
-                        or aft.find_batch_column(conn, cells))
+        batch_column = (donor_exclusions.declared_batch_column(md_yaml, cells)
+                        or facet_data.find_batch_column(conn, cells))
         if batch_column is not None:
             cells['batch'] = cells[batch_column]
         manifest['batch_column'] = batch_column
         n_donors_all = int(cells['ant_donor'].dropna().astype(str).nunique())
         manifest['n_cells'] = int(len(cells))
         manifest['n_donors'] = n_donors_all
-        if n_donors_all < aft.MIN_DONORS_DATASET:
-            manifest.update(status='skipped', reason=f'{n_donors_all} replicates (< {aft.MIN_DONORS_DATASET}, '
+        if n_donors_all < facet_rules.MIN_DONORS_DATASET:
+            manifest.update(status='skipped', reason=f'{n_donors_all} replicates (< {facet_rules.MIN_DONORS_DATASET}, '
                                                       f'the smallest numeric test)')
             return manifest
 
-        donor_table, conflicts = aft.build_donor_table(cells, {
+        donor_table, conflicts = facet_data.build_donor_table(cells, {
             'timepoint': app_design['timepoint'], 'graft_line': app_design['graft_line'],
             'covariates': app_design['covariates']})
         manifest['donor_conflicts'] = conflicts
-        floors = aft.donor_exclusions.min_age_floors(md_yaml)
-        floors.setdefault('age', aft.AGE_FACET_MIN_AGE)
-        below_floor, age_floor_report = aft.donor_exclusions.below_age_floor(donor_table, floors)
+        floors = donor_exclusions.min_age_floors(md_yaml)
+        floors.setdefault('age', facet_rules.AGE_FACET_MIN_AGE)
+        below_floor, age_floor_report = donor_exclusions.below_age_floor(donor_table, floors)
         if age_floor_report:
             manifest['facet_min_age'] = age_floor_report
         # Cross-dataset donor keys (lib/donor_keys.py): ant_donor_uid, else
         # <group_id>:<ant_donor>. Each tested unit records its donors' keys so
         # replication can count distinct donors across datasets.
-        donor_key_of, donor_key_stats = aft.donor_key_map(
+        donor_key_of, donor_key_stats = donor_key_map(
             zip(cells['ant_donor'], cells['ant_donor_uid'] if 'ant_donor_uid' in cells
                 else [None] * len(cells)), entry.group_id)
-        manifest['donor_keys'] = {'basis': aft.DONOR_COUNT_BASIS, **donor_key_stats}
+        manifest['donor_keys'] = {'basis': DONOR_COUNT_BASIS, **donor_key_stats}
         manifest['null_control_seed'] = null_control_seed
         if null_control_seed is not None:
             # negative control: every facet column is shuffled across donors (age, PMI and
             # batch stay), so any hit is a false positive. Never write this to the real output.
             shuffler = np.random.default_rng([SEED, null_control_seed])
             facets = [name for name in facets if name != 'age']     # age is a covariate of the others: never shuffled
-            for facet_name in (name for name in aft.FACETS if name != 'age'):
+            for facet_name in (name for name in facet_data.FACETS if name != 'age'):
                 if facet_name in donor_table:
                     donor_table[facet_name] = donor_table[facet_name].to_numpy()[shuffler.permutation(len(donor_table))]
-        membership, strata_note = aft.choose_strata(cells, cat_columns)
+        membership, strata_note = facet_data.choose_strata(cells, cat_columns)
         manifest['celltype_note'] = strata_note
         manifest['celltype_sources'] = sorted(membership['source'].unique().tolist())
         cell_frame = cells.assign(pos=np.arange(len(cells)))[['pos', 'cell_id', 'ant_donor']]
@@ -888,8 +783,8 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
         sample_sizes = usable.groupby(['stratum', 'source', 'label', 'donor']).size() \
             .rename('n_cells').reset_index()
         n_groups = int(len(sample_sizes))
-        n_dropped_small = int((sample_sizes['n_cells'] < aft.MIN_CELLS_PER_SAMPLE).sum())
-        sample_sizes = sample_sizes[sample_sizes['n_cells'] >= aft.MIN_CELLS_PER_SAMPLE] \
+        n_dropped_small = int((sample_sizes['n_cells'] < facet_rules.MIN_CELLS_PER_SAMPLE).sum())
+        sample_sizes = sample_sizes[sample_sizes['n_cells'] >= facet_rules.MIN_CELLS_PER_SAMPLE] \
             .reset_index(drop=True)
         manifest['samples'] = {'n_donor_celltype_groups': n_groups,
                                'n_dropped_lt_min_cells': n_dropped_small, 'n_kept': int(len(sample_sizes))}
@@ -899,16 +794,16 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
         jobs: List[Dict[str, Any]] = []
         for stratum, frame in sample_sizes.groupby('stratum'):
             for facet in facets:
-                stratum_donor_labels = aft.donor_exclusions.stratum_donors(frame['donor'], facet, below_floor)
+                stratum_donor_labels = donor_exclusions.stratum_donors(frame['donor'], facet, below_floor)
                 subsets: List[Tuple[Optional[str], Iterable[str]]] = [(None, stratum_donor_labels)]
                 table, refuse = donor_table, None
                 if facet == 'app_nlgf':
-                    subsets = aft.split_by_design(donor_table, stratum_donor_labels, app_design)
+                    subsets = facet_data.split_by_design(donor_table, stratum_donor_labels, app_design)
                     if app_design['covariates']:
                         table = donor_table.assign(batch=donor_table['design_cov'])
                         refuse = ' and '.join(app_design['covariates'])
                 for subset_label, subset_donors in subsets:
-                    plan = aft.plan_job(table, facet, subset_donors, scope=facet_scope,
+                    plan = facet_data.plan_job(table, facet, subset_donors, scope=facet_scope,
                                         replicate_unit=replicate['replicate_unit'], refuse_confounded=refuse)
                     plan.update(stratum=str(stratum), label=str(frame['label'].iloc[0]), design_subset=subset_label,
                                 source=str(frame['source'].iloc[0]) + (f'@{subset_label}' if subset_label else ''))
@@ -927,7 +822,7 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
             manifest.update(status='skipped', reason=f'scores sidecar has no rows for sources {list(sources)}')
             return manifest
         catalog_report: Dict[str, Dict[str, int]] = {}
-        symbols = aft.gene_symbols(conn)
+        symbols = facet_data.gene_symbols(conn)
         module_genes, gene_counts = load_module_genes(registry, modules, symbols)
         for source, catalog, module in modules.itertuples(index=False):
             entry_report = catalog_report.setdefault(f'{source}::{catalog}', {
@@ -935,6 +830,9 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
             entry_report['n_modules_sidecar'] += 1
             entry_report['n_modules_with_gene_list_ge3'] += int((GENE_LIST_SOURCE, catalog, module) in module_genes)
         manifest['catalogs'] = catalog_report
+        # the gene set catalogs this run tested, by content digest (GitLab #89; the files were fingerprinted above)
+        manifest['inputs']['geneset_catalogs'] = facet_inputs.run_inputs(
+            'modules', None, geneset_root=registry.root, catalogs=modules['catalog'].astype(str))['geneset_catalogs']
 
         # ---- variant A: donor means of the per-cell scores
         pb_cells = usable.merge(keep[['stratum', 'donor', 'sample_idx']], on=['stratum', 'donor'], how='inner')
@@ -949,7 +847,7 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
         pb_error = None
         if not no_counts and len(keep) and module_genes:
             try:
-                long_counts = aft.pseudobulk(conn, counts_info[1], pb_cells[['cell_id', 'sample_idx']])
+                long_counts = facet_data.pseudobulk(conn, counts_info[1], pb_cells[['cell_id', 'sample_idx']])
                 gene_order = symbols['gene_id'].to_numpy()
                 position_of_gene = pd.Series(np.arange(len(gene_order)), index=gene_order)
                 long_counts = long_counts.assign(gene_id=position_of_gene.reindex(long_counts['gene_id']).to_numpy())
@@ -972,7 +870,7 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
                 background_scores = {}
         manifest['pseudobulk_error'] = pb_error
 
-        sidecar_dir = aft.donor_exclusions.result_dir(out_root, entry.study, md_rule is not None, all_donors)
+        sidecar_dir = donor_exclusions.result_dir(out_root, entry.study, md_rule is not None, all_donors)
         if samples_only:
             stale = samples_only_problem(sidecar_dir, entry.stem, manifest['md_sha256'], jobs)
             if stale:
@@ -997,29 +895,29 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
                                       'facet_scope': facet_scope, 'design_subset': job.get('design_subset'),
                                       'control_basis': app_design['control_basis'] if job['facet'] == 'app_nlgf' else None}
             if job['status'] != 'ok':
-                record.update(analysis_level=aft.replicates.LEVEL_CELL,
-                              analysis_level_label=aft.replicates.CELL_LEVEL_LABEL,
+                record.update(analysis_level=replicates.LEVEL_CELL,
+                              analysis_level_label=replicates.CELL_LEVEL_LABEL,
                               analysis_level_reason=job['status'])
                 unit_records.append(record)
                 continue
-            numeric_facet = job['facet'] in aft.NUMERIC_FACETS
-            level = aft.replicates.analysis_level(
+            numeric_facet = job['facet'] in facet_data.NUMERIC_FACETS
+            level = replicates.analysis_level(
                 replicate['replicate_unit'], numeric_facet,
                 n_per_level=None if numeric_facet else job['level_counts'],
                 n_replicates=job['level_counts'].get('n_donors') if numeric_facet else None,
                 n_distinct=job['level_counts'].get('n_distinct') if numeric_facet else None)
             record.update(analysis_level=level['analysis_level'], analysis_level_label=level['label'],
                           analysis_level_reason=level['reason'])
-            below_floor = level['analysis_level'] == aft.replicates.LEVEL_BELOW_FLOOR
+            below_floor = level['analysis_level'] == replicates.LEVEL_BELOW_FLOOR
             design = job['design'].reset_index(drop=True)
             record['donor_key_digests'] = sorted({
-                aft.key_digest(donor_key_of.get(str(donor), f'{entry.group_id}:{donor}'))
+                key_digest(donor_key_of.get(str(donor), f'{entry.group_id}:{donor}'))
                 for donor in design['donor']})
             sample_ids = [sample_key[(job['stratum'], donor)] for donor in design['donor']]
             stratum_cells = sample_n_cells.reindex(sample_ids).to_numpy()
             proportions = pd.Series(stratum_cells / donor_totals.reindex(design['donor']).to_numpy(),
                                     index=design['donor'])
-            composition_p = aft.composition_test(proportions, design.set_index('donor'), job['facet'])
+            composition_p = facet_data.composition_test(proportions, design.set_index('donor'), job['facet'])
             # the subset joins the key only when there is one, so the seeds of every other unit stay as they were
             unit_key = (entry.db_id, job['stratum'], job['facet'], *([job['design_subset']] if job['design_subset'] else []))
             record.update(
@@ -1029,7 +927,7 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
                 n_donors_analysed=job['n_donors_analysed'],
                 n_donors_dropped_covariate=job['n_donors_dropped_covariate'],
                 composition_p=composition_p,
-                composition_flag=bool(composition_p is not None and composition_p < aft.COMPOSITION_ALPHA),
+                composition_flag=bool(composition_p is not None and composition_p < facet_data.COMPOSITION_ALPHA),
                 n_cells_in_stratum=int(stratum_cells.sum()),
                 n_distinct_label_permutations=n_distinct_label_permutations(design['facet_value'].to_numpy()))
             per_method: Dict[Tuple[str, str], pd.DataFrame] = {}      # (method, source) -> frame
@@ -1050,11 +948,14 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
                         continue
                     try:
                         a_frame = fit_modules(sub, design, job['batch_used'], below_floor, unit_key, n_permutations,
-                                              directionless=lambda key: module_is_directionless(registry, key[1], key[2]))
+                                              directionless=lambda key: module_is_directionless(registry, key[1], key[2]),
+                                              low_coverage=lambda key, coverage=low_cov: bool(
+                                                  coverage.get(key, 1.0) < MIN_SCORE_COVERAGE))
                     except ValueError as exc:
                         record[f'method_A_{source}_error'] = str(exc)
                         continue
                     a_frame['min_score_coverage'] = low_cov.reindex(a_frame.index).to_numpy()
+                    record[f'n_modules_low_coverage_{source}'] = int(a_frame['low_coverage'].sum())
                     per_method[(METHOD_A, source)] = a_frame
             # variant B
             scores_b = background_scores.get(job['stratum'])
@@ -1096,14 +997,14 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
                 frame['celltype_source'] = job['source']
                 frame['design_subset'] = job['design_subset']
                 level_counts = job['level_counts']
-                if job['facet'] in aft.NUMERIC_FACETS:
-                    frame['contrast'] = aft.NUMERIC_CONTRAST[job['facet']]
+                if job['facet'] in facet_data.NUMERIC_FACETS:
+                    frame['contrast'] = facet_data.NUMERIC_CONTRAST[job['facet']]
                     frame['level_ref'] = None
                     frame['level_test'] = None
                     frame['n_donors_ref'] = np.nan
                     frame['n_donors_test'] = np.nan
                 else:
-                    reference, tested = aft.CONTRAST[job['facet']]
+                    reference, tested = facet_data.CONTRAST[job['facet']]
                     frame['contrast'] = f'{tested}_vs_{reference}'
                     frame['level_ref'], frame['level_test'] = reference, tested
                     frame['n_donors_ref'] = level_counts[reference]
@@ -1119,10 +1020,10 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
                 frame['covariates'] = ','.join(job['covariates'])
                 frame['composition_p'] = composition_p
                 frame['composition_flag'] = record['composition_flag']
-                frame['provisional'] = aft.PROVISIONAL_FLAGS.get(job['facet'], False)
+                frame['provisional'] = facet_data.PROVISIONAL_FLAGS.get(job['facet'], False)
                 frames.append(frame)
 
-        out_dir = aft.donor_exclusions.result_dir(out_root, entry.study, md_rule is not None, all_donors)
+        out_dir = donor_exclusions.result_dir(out_root, entry.study, md_rule is not None, all_donors)
         out_dir.mkdir(parents=True, exist_ok=True)
         if frames:
             table = pd.concat(frames, ignore_index=True)
@@ -1145,7 +1046,7 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
         manifest['multi_tissue_donors'] = int((donor_table['n_tissues'] > 1).sum())
         manifest.update(status='done', runtime_seconds=round(time.time() - started, 1))
         (out_dir / f'{entry.stem}.facet_module_run_manifest.json').write_text(
-            json.dumps(manifest, indent=2, default=aft._json_default))
+            json.dumps(manifest, indent=2, default=facet_data._json_default))
         return manifest
     finally:
         conn.close()
@@ -1165,8 +1066,8 @@ def replicated_modules(table: pd.DataFrame, out_root: Path, cohort_table: Path,
     group (``FacetResults.counting_units``), the cohort p value of a direction is the two-sided p halved
     when the estimate has that sign (1 minus the half otherwise), where p is the parametric p of a unit with at least
     30 residual df and the permutation p otherwise (``facet_module_results.select_p``), the m - 1 largest are combined
-    by Simes, BH over the modules of the family gives ``r_value``; ``replicated`` is r < 0.05. Directionless sets are
-    left out. The effect gate is a separate served condition: at least 2 cohorts whose lower 95 percent confidence
+    by Simes, BH over the modules of the family gives ``r_value``; ``replicated`` is r < 0.05. Directionless sets and
+    low-coverage rows (``facet_module_results.low_coverage_of``, GitLab #26) are left out. The effect gate is a separate served condition: at least 2 cohorts whose lower 95 percent confidence
     bound of the standardised effect, in the replicated direction, reaches ``min_std_effect`` (default the facet's
     ``facet_rules.module_gate``: 0.2 per contrast, 0.2/3 per Braak stage, 0.2 per decade, 0.1 per e4 allele)
     (``effect_gate_passed``, ``n_cohorts_ge_gate``; a module without a replicated direction carries no gate); the
@@ -1217,7 +1118,7 @@ def replicated_modules(table: pd.DataFrame, out_root: Path, cohort_table: Path,
                                       if 'directionless' in keyed.columns else False) \
                 | (keyed['catalog'].astype(str) + '/' + keyed['module'].astype(str)).map(
                     facet_module_results.default_directionless).to_numpy()
-            keyed = keyed[~keyed['directionless']].copy()
+            keyed = keyed[~keyed['directionless'] & ~facet_module_results.low_coverage_of(keyed)].copy()
             keyed['p_use'], keyed['q_use'], _parametric = facet_module_results.select_p(keyed)
             keyed['std_ci_low'], keyed['std_ci_high'] = facet_module_results.standardised_bounds(keyed)
             gate = facet_rules.module_gate(facet) if min_std_effect is None else min_std_effect
@@ -1371,19 +1272,19 @@ def summarize_results(out_root: Path, out_dir: Path, cohort_table: Optional[Path
 # --------------------------------------------------------------------------
 
 def _entries(store_root: Path) -> Dict[str, Any]:
-    return {e.db_id: e for e in aft.iter_h5adstore(store_root) if not e.study.startswith('_')}
+    return facet_data.catalog_entries(store_root)
 
 
 def cmd_inventory(args: argparse.Namespace) -> None:
     store_root = Path(args.h5adstore_root).resolve()
     rows = []
     for entry in _entries(store_root).values():
-        md_yaml, _ = aft.parse_md_file(entry.md_path)
-        api_config = aft.get_api_config(md_yaml)
-        annotation = aft.mus.resolve_annotation(entry.h5ad_path, root=store_root)
+        md_yaml, _ = parse_md_file(entry.md_path)
+        api_config = get_api_config(md_yaml)
+        annotation = mus.resolve_annotation(entry.h5ad_path, root=store_root)
         eligible, reason = module_eligibility(entry, md_yaml, annotation, api_config)
         rows.append({'db_id': entry.db_id, 'file': entry.stem, 'eligible_metadata': eligible, 'reason': reason,
-                     'has_counts': aft.counts_layer_for(entry, md_yaml) is not None if eligible else None})
+                     'has_counts': facet_data.counts_layer_for(entry, md_yaml) is not None if eligible else None})
     frame = pd.DataFrame(rows)
     if args.out:
         frame.to_csv(args.out, sep='\t', index=False)
@@ -1404,13 +1305,41 @@ def write_failed_manifest(entry: Any, manifest_path: Path, exc: BaseException) -
         'timestamp_utc': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}, indent=2))
 
 
+def existing_run_is_fresh(previous: Dict[str, Any], entry: Any, geneset_root: Optional[Path], now_has_counts: bool,
+                          trust_unrecorded: bool = False) -> Tuple[bool, str]:
+    """The ``run --all`` skip rule: ``(skip, why)`` for a dataset with a stored run manifest.
+
+    Rerun when the stored run did not finish, when the dataset gained a counts layer since a run without one,
+    or when any recorded input changed (``facet_inputs.compare``: tool version, ``.md``, scores or counts
+    sidecar, a tested gene set catalog; GitLab #26, #89). A manifest from before the input fingerprints reads
+    as ``unknown``: a rescore since that run cannot be ruled out, so it is rerun once (the plan of #89), unless
+    ``trust_unrecorded`` (``--trust-unrecorded-inputs``) keeps the old rule (``.md`` and tool version only).
+    """
+    if previous.get('status') != 'done':
+        return False, f'previous run {previous.get("status")}'
+    if previous.get('no_counts') and now_has_counts:
+        return False, 'a counts layer is served now (the previous run had none)'
+    if previous.get('md_sha256') is None:
+        return False, 'no .md hash recorded'
+    state = facet_inputs.compare(previous, 'modules', dataset_dir=entry.duckdb_path.parent, md_path=entry.md_path,
+                                 geneset_root=geneset_root)
+    if state['state'] == facet_inputs.STATE_CHANGED:
+        detail = ', '.join(state['changed'])
+        if state['catalogs_changed']:
+            detail += f' ({", ".join(state["catalogs_changed"][:5])})'
+        return False, f'inputs changed: {detail}'
+    if state['state'] == facet_inputs.STATE_UNKNOWN and not trust_unrecorded:
+        return False, f'inputs not recorded ({", ".join(state["unknown"])})'
+    return True, ' (inputs not recorded; .md and tool unchanged)' if state['state'] == facet_inputs.STATE_UNKNOWN else ''
+
+
 def cmd_run(args: argparse.Namespace) -> None:
     store_root = Path(args.h5adstore_root).resolve()
     out_root = Path(args.out_root) if args.out_root else store_root / '_facet_tests'
     facets = [f.strip() for f in args.facets.split(',') if f.strip()]
     for facet in facets:
-        if facet not in aft.FACETS:
-            sys.exit(f'unknown facet {facet}; choose from {aft.FACETS}')
+        if facet not in facet_data.FACETS:
+            sys.exit(f'unknown facet {facet}; choose from {facet_data.FACETS}')
     if args.null_control_seed is not None and not args.out_root:
         sys.exit('--null-control-seed needs an explicit --out-root (never the real _facet_tests)')
     if (args.exclude_donors_from or args.exclude_donors_where) and not args.out_root:
@@ -1422,22 +1351,22 @@ def cmd_run(args: argparse.Namespace) -> None:
     registry = GenesetRegistry(Path(args.geneset_store) if args.geneset_store else default_geneset_store())
     registry.scan()
     entries = _entries(store_root)
-    targets = sorted(entries) if args.all else [t.strip() for t in args.db_id.split(',')]
+    targets = facet_data.active_ids(entries) if args.all else [t.strip() for t in args.db_id.split(',')]
     summary_rows = []
     for db_id in targets:
         entry = entries.get(db_id)
         if entry is None:
             print(f'unknown db_id {db_id}', file=sys.stderr)
             continue
-        md_yaml, _ = aft.parse_md_file(entry.md_path)
-        rule_in_md = aft.donor_exclusions.rule_from_md(md_yaml) is not None
+        md_yaml, _ = parse_md_file(entry.md_path)
+        rule_in_md = donor_exclusions.rule_from_md(md_yaml) is not None
         if args.all_donors and not rule_in_md:
             print(f'[skip] {db_id}: --all-donors needs a facet_donor_exclusions rule in the .md')
             continue
-        out_manifest = (aft.donor_exclusions.result_dir(out_root, entry.study, rule_in_md, args.all_donors)
+        out_manifest = (donor_exclusions.result_dir(out_root, entry.study, rule_in_md, args.all_donors)
                         / f'{entry.stem}.facet_module_run_manifest.json')
-        annotation = aft.mus.resolve_annotation(entry.h5ad_path, root=store_root)
-        eligible, reason = module_eligibility(entry, md_yaml, annotation, aft.get_api_config(md_yaml))
+        annotation = mus.resolve_annotation(entry.h5ad_path, root=store_root)
+        eligible, reason = module_eligibility(entry, md_yaml, annotation, get_api_config(md_yaml))
         if not eligible:
             print(f'[skip] {db_id}: {reason}')
             summary_rows.append({'db_id': db_id, 'status': 'skipped', 'reason': reason})
@@ -1451,15 +1380,16 @@ def cmd_run(args: argparse.Namespace) -> None:
                 continue
         elif out_manifest.exists() and not args.force and args.all:
             previous = json.loads(out_manifest.read_text())
-            now_has_counts = aft.counts_layer_for(entry, md_yaml) is not None
-            mapping_current = previous.get('md_sha256') == aft.md_file_sha256(entry.md_path)
-            if previous.get('status') == 'done' and mapping_current \
-                    and not (previous.get('no_counts') and now_has_counts):
-                print(f'[skip existing] {db_id}')
+            now_has_counts = facet_data.counts_layer_for(entry, md_yaml) is not None
+            skip, why = existing_run_is_fresh(previous, entry, registry.root, now_has_counts,
+                                              trust_unrecorded=args.trust_unrecorded_inputs)
+            if skip:
+                print(f'[skip existing] {db_id}{why}')
                 continue
+            print(f'[rerun] {db_id}: {why}')
         if args.wait_for_convert:
             wait_for_conversions()
-        aft.wait_for_load(args.max_load)
+        facet_data.wait_for_load(args.max_load)
         begin = time.time()
         try:
             manifest = process_dataset(entry, store_root, out_root, facets, registry, sources,
@@ -1533,7 +1463,7 @@ def build_parser() -> argparse.ArgumentParser:
     group = run.add_mutually_exclusive_group(required=True)
     group.add_argument('--db-id', help='comma-separated db_ids (e.g. G24/MMG)')
     group.add_argument('--all', action='store_true')
-    run.add_argument('--facets', default=','.join(f for f in aft.FACETS if f not in aft.SENSITIVITY_FACETS))
+    run.add_argument('--facets', default=','.join(f for f in facet_data.FACETS if f not in facet_data.SENSITIVITY_FACETS))
     run.add_argument('--sources', default=','.join(DEFAULT_SOURCES),
                      help='sidecar sources to test (geneset = scanpy score_genes, ucell = UCell); one BH family per source')
     run.add_argument('--geneset-store', default=None)
@@ -1542,12 +1472,16 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument('--memory-gb', type=int, default=24)
     run.add_argument('--max-load', type=float, default=12.0)
     run.add_argument('--force', action='store_true')
+    run.add_argument('--trust-unrecorded-inputs', action='store_true',
+                     help='with --all: skip a dataset whose run manifest predates the input fingerprints (GitLab #89) '
+                          'while its .md and tool version are unchanged; by default it is rerun once, because a '
+                          'rescore or catalog change since that run cannot be ruled out')
     run.add_argument('--no-pseudobulk', action='store_true', help='variant A only')
     run.add_argument('--samples-only', action='store_true',
                      help='write only the replicate score sidecars next to the stored results (no tests, no manifest); '
                           'refuses when the stored results do not match. Backfills the donor value plots of modules')
     run.add_argument('--keep-work', action='store_true')
-    aft.donor_exclusions.add_cli_arguments(run)
+    donor_exclusions.add_cli_arguments(run)
     run.add_argument('--wait-for-convert', action='store_true',
                      help='before each dataset, wait until no bin/ingest/ant-convert process is running')
     run.add_argument('--null-control-seed', type=int, default=None,
@@ -1566,7 +1500,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = build_parser().parse_args()
     if args.h5adstore_root is None:
-        args.h5adstore_root = str(aft.default_store_root())
+        args.h5adstore_root = str(facet_data.default_store_root())
     {'inventory': cmd_inventory, 'run': cmd_run, 'summarize': cmd_summarize}[args.command](args)
 
 

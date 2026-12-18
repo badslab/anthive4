@@ -585,7 +585,12 @@ leave out donors under 60 years, brain bank (`Source`) is the batch term.
 
 Nothing is written elsewhere in `data/`; `.h5ad`, `.duckdb` and `.md` files are
 only read. R lives in `envs/facet-test-r` (limma 3.62.1, edgeR 4.4.0, R 4.4.3);
-the `anthive-data` environment has neither package and was not modified.
+the `anthive-data` environment has neither package and was not modified. The
+environment is tracked as `envs/facet-test-r.yml` (readable spec, pinned) and
+`envs/facet-test-r.linux-64.explicit.txt` (exact builds with md5, exported from
+the environment of the published runs); `make facet-test-r-env` builds it from
+the lock and refuses to touch an existing prefix (GitLab #108). It is not yet in
+the ingest image.
 
 ## Reproducibility and determinism
 
@@ -608,11 +613,64 @@ tool commit, seed), independent of the DuckDB thread count and of machine load
 * `run --all` without `--force` skips a dataset only when its manifest records
   the sha256 of the current `.md` file (`md_sha256`). `dataset_sha256` is the h5ad
   content hash and does not change when the mapping changes, so before this
-  check a mapping fix left the old output in place. Changes outside the `.md`
-  (`.h5ad.mus`, scores sidecar, genesetstore) are not tracked: use `--force`.
+  check a mapping fix left the old output in place. Until 2026-12 changes outside
+  the `.md` (scores sidecar, genesetstore, tool version) were not tracked; see
+  "Input freshness" below (GitLab #26, #89). `.h5ad.mus` is still not tracked.
   2026-10-05c to 2026-10-05d: the hit count changes were all D26/ALL, whose 05c
   output predates the ant_age top-coding fix (it reproduces exactly from the
   pre-fix mapping).
+
+### Input freshness (2026-12, GitLab #26, #89)
+
+A run manifest now records what the results were computed from, in an `inputs`
+block (`lib/facet_inputs.py`, `run_inputs`): the tool version (the tools take
+`GENE_TOOL_VERSION` / `MODULE_TOOL_VERSION` from there, so readers and tools
+agree), the `.md` sha256, a fingerprint of the counts sidecar (both tools) and
+the scores sidecar (modules), and for the modules the digest of every gene set
+catalog the run tested. A Parquet fingerprint is the file size plus the sha256 of
+its footer (schema, row groups, chunk offsets, sizes and statistics), read from
+the end of the file, so it agrees across hosts and S3 copies and costs one small
+read. A catalog digest is the sha256 over the relative paths and contents of the
+files in `<genesetstore>/<Study>/<Experiment>` (gene lists, `index.md` with
+`celltypes`, per-set overrides). The fingerprints are cached by stat (size,
+mtime, inode, ctime); a file changed in the last 2 seconds is hashed again on
+every call, so an in-place rewrite within one timestamp tick is still seen.
+
+`facet_inputs.compare` answers `current`, `changed` (with the inputs that
+changed and the catalogs) or `unknown` (something could not be checked: a
+manifest from before the block, files that are not on this host, no gene set
+store). Uses:
+
+* `run --all` (both tools) reruns a dataset when an input changed. A manifest
+  without the block is rerun once, because a rescore since that run cannot be
+  ruled out; `--trust-unrecorded-inputs` keeps the old rule (`.md` and tool
+  version only) for those. Donor-pooled gene units keep the member `.md` rule and
+  also rerun on a new tool version or a changed counts sidecar of their first
+  member. A `skipped` gene manifest (the dataset was not eligible) keeps the `.md`
+  only rule.
+* The served results carry `inputs_changed` (the dataset summary, the rows of
+  `/facets/{f}/tests`, the units of a module card, the `scored_in` list) and the
+  summary carries `runs.<kind>.inputs`. True means stale; null (unknown) is never
+  treated as stale and hides nothing. Computed per request after the caches
+  (the inputs change without the result files), at the cost of a few `stat` calls
+  per dataset. ant-serve tells the reader where a dataset's files are
+  (`FacetResults.inputs_probe`): an S3-only dataset reads its sidecars as unknown.
+* Not tracked on purpose: a code digest of the shared method modules. It would
+  change with every refactor (the GitLab #101 move changed no output byte); the
+  tool version is the knob, bumped when a change alters results. The scores
+  themselves (`lib/module_scoring.py`) reach the tests only through the sidecar,
+  which is fingerprinted. `.h5ad.mus` is not tracked.
+
+Score coverage (GitLab #26): variant A records `min_score_coverage`, the smallest
+fraction of a sample's cells that carry the module score. Below
+`facet_rules.MIN_SCORE_COVERAGE` (0.9) the donor mean comes from part of the
+stratum, so the module is fitted and served but left out of the BH family of its
+unit (q NaN, `low_coverage` column, `n_modules_low_coverage_<source>` per unit)
+and, in the reader (`facet_module_results.low_coverage_of`) and `summarize`, out
+of every replication family, like directionless sets. Files written before the
+column existed are judged by `min_score_coverage`. On the store of 2026-12-18
+this concerns 84 of 182,797 cell_mean rows, all in one dataset, none with
+q_param < 0.05.
 
 ## Common disease definition
 
@@ -675,9 +733,10 @@ per donor exist in enough donors (MTG: PVM 66 donors, lymphocyte 22, monocyte 4)
 ## Module-level tests (v1.1): `bin/annot/ant-facet-test-modules`
 
 Exploratory, same donors, strata, facets, contrasts, covariate rules and
-`n_lt5` rule as the gene tests (the sibling tool imports `plan_job`,
+`n_lt5` rule as the gene tests (both tools import `plan_job`,
 `build_donor_table`, `choose_strata`, `open_dataset` and `composition_test`
-from `ant-facet-test`, so the two cannot drift apart on design rules). The
+from `lib/facet_data.py`, so the two cannot drift apart on design rules; until
+GitLab #101 the modules tool loaded the `ant-facet-test` script itself). The
 unit of replication is again the donor. Eligibility is the gene-test scope
 without the counts requirement (a scores sidecar is required instead); datasets
 without a served raw-counts layer run variant A only and carry `no_counts` true.

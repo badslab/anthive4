@@ -45,6 +45,7 @@ import pandas as pd
 from pandas.api.types import union_categoricals
 
 import dataset_access
+import facet_inputs
 import facet_rules
 import facet_scopes
 import gene_classes
@@ -575,6 +576,10 @@ class FacetResults:
         cache_dir: Folder of the persistent cache (``lib/warm_cache.py``) of the gene tables, the replication
             families and the dataset summaries, reused by the next process when nothing they depend on changed
             (ant-serve: ``<tmp_dir>/facet_cache``). None keeps everything in memory only.
+
+    Attribute ``inputs_probe`` (ant-serve sets it): ``db_id -> {dataset_dir, md_path, geneset_root}`` or None, where
+    the inputs of a dataset's runs are on this host, for the freshness flags (``inputs_state``, GitLab #26, #89).
+    Without it every input but the tool version reads ``unknown``.
     """
 
     def __init__(self, results_dir: Path, max_frames: int = 12, cache_dir: Optional[Path] = None):
@@ -599,6 +604,7 @@ class FacetResults:
         self._key_locks: Dict[Tuple, threading.Lock] = {}
         self._scopes_memo: Dict[int, Tuple[Tuple, Dict[str, List[str]]]] = {}   # visibility -> (signature, by facet)
         self._family_slots = threading.BoundedSemaphore(FAMILY_WORKERS)
+        self.inputs_probe: Optional[Any] = None
 
     # ── low-level reads ────────────────────────────────────────────────────
 
@@ -860,11 +866,12 @@ class FacetResults:
     def summary(self, db_id: str, group_folder: str, stem: str,
                 current_sha256: Optional[str] = None, disease_basis: Optional[str] = None,
                 facet_scope: Any = _UNSET, facet_exclude_reason: Optional[str] = None,
-                scope_reason: Optional[str] = None) -> Dict[str, Any]:
+                scope_reason: Optional[str] = None, with_inputs: bool = False) -> Dict[str, Any]:
         """Per (facet, cell type stratum) summary of one dataset's results,
         cached until a result file, the cohort table or the run logs change.
         See ``_compute_summary``; adds ``cohort`` and, on sex units,
-        ``sex_control``.
+        ``sex_control``. ``with_inputs`` adds the freshness of the runs' inputs on a copy
+        (``with_inputs``; never cached, the inputs change without the result files).
 
         ``disease_basis`` is the dataset's current ``.md`` value; it overrides
         the one recorded in the run manifest (runs before the key existed
@@ -882,7 +889,7 @@ class FacetResults:
         with self._lock:
             cached = self._summary_cache.get(key)
         if cached is not None:
-            return cached
+            return self.with_inputs(cached, db_id, group_folder, stem) if with_inputs else cached
 
         def disk_key() -> str:
             supplementary = (Path(self.results_dir) / group_folder / SUPPLEMENTARY_DIRNAME
@@ -906,7 +913,7 @@ class FacetResults:
             if len(self._summary_cache) > 512:
                 self._summary_cache.clear()
             self._summary_cache[key] = result
-        return result
+        return self.with_inputs(result, db_id, group_folder, stem) if with_inputs else result
 
     def _has_results(self, group_folder: str, stem: str) -> bool:
         paths = result_paths(self.results_dir, group_folder, stem)
@@ -1246,6 +1253,56 @@ class FacetResults:
         """The run manifest of a dataset (``kind`` ``genes`` or ``modules``); None when missing or unreadable."""
         paths = result_paths(self.results_dir, group_folder, stem)
         return self._read_json(paths['gene_manifest' if kind == 'genes' else 'module_manifest'])
+
+    # ── input freshness (GitLab #26, #89; lib/facet_inputs.py) ─────────────
+
+    def inputs_state(self, db_id: str, group_folder: str, stem: str, kind: str) -> Optional[Dict[str, Any]]:
+        """``facet_inputs.compare`` of one run manifest with the inputs as they are now: ``{state, changed,
+        unknown, catalogs_changed}``, state ``current`` / ``changed`` / ``unknown``; None when there is no run.
+
+        Never cached here: a rescore changes the inputs without touching a result file. The fingerprints are
+        stat-keyed in ``facet_inputs``, so a call costs a few ``stat`` calls.
+        """
+        manifest = self.run_manifest(group_folder, stem, kind)
+        if manifest is None:
+            return None
+        probe: Dict[str, Any] = {}
+        if self.inputs_probe is not None:
+            try:
+                probe = self.inputs_probe(db_id) or {}
+            except Exception as exc:  # a probe failure must not break a result view
+                log.warning('facet results: inputs probe %s: %s', db_id, exc)
+        return facet_inputs.compare(manifest, kind, dataset_dir=probe.get('dataset_dir'), md_path=probe.get('md_path'),
+                                    geneset_root=probe.get('geneset_root'))
+
+    def inputs_changed(self, db_id: str, group_folder: str, stem: str) -> Optional[bool]:
+        """One flag over the finished runs (``status: done``) of a dataset: True when an input of a run changed
+        since it ran (the results are stale), False when every input is unchanged, None (unknown) when something
+        could not be checked (a manifest from before the fingerprints, files not on this host) or there is no run.
+        Unknown is never treated as stale."""
+        states = []
+        for kind in ('genes', 'modules'):
+            manifest = self.run_manifest(group_folder, stem, kind)
+            if manifest and manifest.get('status') == 'done':
+                states.append(self.inputs_state(db_id, group_folder, stem, kind))
+        return facet_inputs.inputs_changed(states)
+
+    def inputs_changed_by_db(self, datasets: "Sequence[Dict[str, Any]] | PreparedDatasets") -> Dict[str, Optional[bool]]:
+        """``db_id -> inputs_changed`` for the datasets (donor-pooled units included) of a cross-dataset view."""
+        return {str(dataset['db_id']): self.inputs_changed(str(dataset['db_id']), dataset['group_folder'], dataset['stem'])
+                for dataset in self.prepare(datasets).datasets}
+
+    def with_inputs(self, summary: Dict[str, Any], db_id: str, group_folder: str, stem: str) -> Dict[str, Any]:
+        """A copy of a dataset summary with ``runs.<kind>.inputs`` (``inputs_state``) and ``inputs_changed``
+        (``inputs_changed``). The cached summary is shared and stays untouched."""
+        result = dict(summary)
+        runs = dict(result.get('runs') or {})
+        for kind in ('genes', 'modules'):
+            if runs.get(kind) is not None:
+                runs[kind] = {**runs[kind], 'inputs': self.inputs_state(db_id, group_folder, stem, kind)}
+        result['runs'] = runs
+        result['inputs_changed'] = self.inputs_changed(db_id, group_folder, stem)
+        return result
 
     def _supplementary_run(self, group_folder: str, stem: str) -> Optional[Dict[str, Any]]:
         """Facts of the full-donor (non-counted) run of a dataset with a donor
@@ -2752,6 +2809,16 @@ class FacetResults:
     def facet_overview(self, facet: str, datasets: Sequence[Dict[str, Any]],
                        top_genes: int = 5, exclude_secondary: bool = True,
                        scope: Optional[str] = None) -> Dict[str, Any]:
+        """``_facet_overview`` with ``inputs_changed`` on every row (``inputs_changed``, GitLab #26, #89),
+        added to a copy after the cache: the inputs change without the result files."""
+        overview = self._facet_overview(facet, datasets, top_genes, exclude_secondary, scope)
+        flags = self.inputs_changed_by_db(datasets) if overview.get('rows') else {}
+        return {**overview, 'rows': [{**row, 'inputs_changed': flags.get(str(row['db_id']))}
+                                     for row in overview.get('rows') or []]}
+
+    def _facet_overview(self, facet: str, datasets: Sequence[Dict[str, Any]],
+                        top_genes: int = 5, exclude_secondary: bool = True,
+                        scope: Optional[str] = None) -> Dict[str, Any]:
         """Per-dataset summaries of one facet: one row per tested (dataset,
         stratum), sorted by donors analysed (most first). No pooling.
 

@@ -53,7 +53,7 @@ sys.path.insert(0, str(lib_dir))
 
 import duckdb_lock  # noqa: E402
 from config import get_config
-from h5adstore import iter_h5adstore
+from h5adstore import iter_catalog_entries
 from metadata import parse_md_file, MetadataError
 
 
@@ -616,7 +616,8 @@ def main() -> None:
 
     total = succeeded = skipped = failed = 0
 
-    for entry in iter_h5adstore(data_folder):
+    # every catalogued duckdb, inactive ones included (they may be reactivated); no `_` folders (GitLab #90)
+    for entry in iter_catalog_entries(data_folder, include_inactive=True):
         duckdb_path = entry.duckdb_path
         if not duckdb_path.exists():
             continue

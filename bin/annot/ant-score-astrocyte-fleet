@@ -46,7 +46,7 @@ repo_root = script_dir.parent.parent
 lib_dir = repo_root / 'lib'
 sys.path.insert(0, str(lib_dir))
 
-from h5adstore import iter_h5adstore   # type: ignore
+from h5adstore import iter_catalog_entries   # type: ignore
 from mus import resolve_annotation     # type: ignore
 from scores_parquet import read_scores  # type: ignore
 
@@ -79,7 +79,7 @@ def enumerate_astrocytes(root: Path) -> List[tuple]:
     'astrocyte'.
     """
     out = []
-    for entry in iter_h5adstore(root):
+    for entry in iter_catalog_entries(root):   # served datasets only (GitLab #90)
         if not entry.duckdb_path.exists():
             continue
         ann = resolve_annotation(entry.h5ad_path, root=root)

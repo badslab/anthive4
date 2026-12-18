@@ -1,4 +1,4 @@
-.PHONY: help lint test test-ci test-jupyter test-live-site vendor-pyvark build-reports build-webapp build-jupyter clean-webapp serve serve-nginx serve-api serve-browse serve-mcp serve-all serve-debug serve-prod serve-stop dev-jupyter refresh-viewer symlink sync-push sync-pull sync-plan sync-pull-evict sync-evict sync-pull-duckdb sync-pull-de sync-pull-all sync-status build-stale sync-update serve-status serve-restart h5adstore-push push-all ingest ingest-dry ingest-watch ingest-watch-once ingest-watch-status manifest cache-warm docker-build docker-run docker-smoketest docker-clean lock images sif push-images ship stack-check
+.PHONY: help lint test test-ci test-jupyter test-live-site vendor-pyvark build-reports build-webapp build-jupyter clean-webapp serve serve-nginx serve-api serve-browse serve-mcp serve-all serve-debug serve-prod serve-stop dev-jupyter refresh-viewer symlink sync-push sync-pull sync-plan sync-pull-evict sync-evict sync-pull-duckdb sync-pull-de sync-pull-all sync-status build-stale sync-update serve-status serve-restart h5adstore-push push-all ingest ingest-dry ingest-watch ingest-watch-once ingest-watch-status manifest cache-warm docker-build docker-run docker-smoketest docker-clean lock images sif push-images ship stack-check facet-test-r-env
 
 help:
 	@echo "Anthive4 Development Commands"
@@ -54,6 +54,9 @@ help:
 	@echo "  make sync-push         - Push .h5ad and .duckdb to S3 (mtime metadata included)"
 	@echo "  make sync-status       - Show local vs S3 sync status (size + mtime drift)"
 	@echo "  make sync-pull-all     - Pull .h5ad AND .duckdb AND .de.parquet (rarely needed)"
+	@echo ""
+	@echo "Environments:"
+	@echo "  make facet-test-r-env - Build the R of the facet tests (limma, edgeR) from envs/facet-test-r.linux-64.explicit.txt"
 	@echo ""
 	@echo "Tools:"
 	@echo "  ./bin/ant check        - Validate h5ad files / refresh .md"
@@ -609,6 +612,20 @@ cache-warm:
 # .md or after toggling an .inactive sidecar.
 manifest:
 	@./bin/ops/ant-write-manifest --data-folder ./data/h5adstore
+
+## facet-test-r-env - Build the R environment of the facet tests (GitLab #108)
+# The R that bin/annot/ant-facet-test runs facet_test_limma.R with (R 4.4.3,
+# limma 3.62.1, edgeR 4.4.0, as the run manifests record). Built from the
+# explicit lock, so every package is the exact build of the published runs.
+# Refuses an existing prefix: it never changes an environment in place.
+# in:  envs/facet-test-r.linux-64.explicit.txt (readable spec: envs/facet-test-r.yml)
+# out: $(FACET_R_ENV) (default envs/facet-test-r, the tool's default Rscript)
+FACET_R_ENV ?= envs/facet-test-r
+facet-test-r-env:
+	@if [ -e "$(FACET_R_ENV)" ]; then \
+	    echo "$(FACET_R_ENV) exists: not touched (set FACET_R_ENV=<new prefix> to build another)"; exit 1; fi
+	micromamba create -y -p $(FACET_R_ENV) --file envs/facet-test-r.linux-64.explicit.txt
+	$(FACET_R_ENV)/bin/Rscript -e 'suppressMessages({library(limma); library(edgeR); library(data.table); library(jsonlite)}); cat(R.version.string, "limma", format(packageVersion("limma")), "edgeR", format(packageVersion("edgeR")), "\n")'
 
 # Full maintenance cycle: bring everything into a consistent state.
 sync-update:

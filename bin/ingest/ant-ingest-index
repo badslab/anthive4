@@ -43,7 +43,7 @@ sys.path.insert(0, str(script_dir.parent.parent / 'lib'))
 
 import config  # noqa: E402
 import mus  # noqa: E402
-from h5adstore import H5adEntry, iter_h5adstore  # noqa: E402
+from h5adstore import H5adEntry, iter_catalog_entries  # noqa: E402
 from ingest_check.dataset_view import DatasetView  # noqa: E402
 from ingest_check.overlap_index import OverlapIndex, digests_from_view  # noqa: E402
 from metadata import get_api_config, parse_md_file  # noqa: E402
@@ -52,11 +52,8 @@ from metadata import get_api_config, parse_md_file  # noqa: E402
 def active_entries(store_root: Path) -> List[H5adEntry]:
     """Datasets with a ``.duckdb``, not inactive, not below a ``_`` folder."""
     entries = []
-    for entry in iter_h5adstore(store_root):
-        parts = entry.md_path.relative_to(store_root).parts[:-1]
-        if any(part.startswith('_') for part in parts):
-            continue
-        if entry.md_path.with_suffix('.inactive').exists() or not entry.duckdb_path.is_file():
+    for entry in iter_catalog_entries(store_root):   # no `_` folders, no inactive datasets (GitLab #90)
+        if not entry.duckdb_path.is_file():
             continue
         if entry.duckdb_path.with_suffix('.duckdb.rebuilding').exists():
             continue

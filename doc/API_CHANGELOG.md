@@ -29,9 +29,10 @@ the spec drifting away from the running code.
 
 ---
 
-## 2.50.1 (unreleased)
+## Next release (unreleased)
 
-No REST route changes. MCP only.
+Additive REST fields (facet freshness) and one MCP change. Additive fields make this a minor
+release (2.51.0) by the usual rule.
 
 **Structured output of three facet tools (GitLab #121).** `get_facet_tests`, `facet_effects` and
 `facet_top_genes` now declare an `outputSchema` and answer with `structuredContent` next to the same text as
@@ -43,6 +44,17 @@ unchanged. An unknown `level` of `get_facet_tests` is now a failed call (`isErro
 an API refusal was already one. The descriptions of `get_facet_tests` and `facet_effects` are about 40
 percent shorter: the contrasts and flags moved to `explain('facet-contrasts')`, the replication rules are in
 every `facet_effects` answer as before.
+
+**Facet result freshness (GitLab #26, #89; additive).** New run manifests of both facet tools record their inputs
+(`inputs`: tool version, `.md` hash, a fingerprint of the scores and counts sidecars, the digest of every tested gene
+set catalog; `lib/facet_inputs.py`). The served results compare them with the files as they are now:
+`GET /databases/{id}/facet-tests` adds `inputs_changed` (true: an input changed since a finished run, the results
+are stale; false: nothing changed; null: not checkable, a run from before 2026-12 or files not on this host) and
+`runs.<genes|modules>.inputs` (`state` current / changed / unknown, `changed`, `unknown`, `catalogs_changed`). The
+rows of `GET /facets/{f}/tests`, the `units` of the gene set facet card and the `scored_in` entries of
+`GET /genesets/{study}/{experiment}/{name}/facet-effects` carry `inputs_changed`. Null never hides a result. Module
+forest points carry `low_coverage`: a cell_mean result whose scores cover less than 90 percent of a sample's cells,
+now left out of every module replication family (it was already recorded as `min_score_coverage` but not used).
 
 ## 2.50.0 (2026-12-17)
 

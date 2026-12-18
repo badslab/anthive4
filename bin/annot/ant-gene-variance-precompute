@@ -110,7 +110,7 @@ script_dir = Path(__file__).resolve().parent
 lib_dir = script_dir.parent.parent / 'lib'
 sys.path.insert(0, str(lib_dir))
 
-from h5adstore import iter_h5adstore                              # type: ignore
+from h5adstore import iter_catalog_entries                        # type: ignore
 from index_freshness import (                                      # type: ignore
     FINGERPRINT_COLUMN, STALE_FINGERPRINT, build_fingerprint,
 )
@@ -818,9 +818,8 @@ class RunSummary:
 def _collect_dataset_snapshot(root: Path) -> list[DatasetInputs]:
     """Walk the h5adstore, return one DatasetInputs per active dataset."""
     out: list[DatasetInputs] = []
-    for entry in sorted(iter_h5adstore(root), key=lambda entry: entry.db_id):
-        if entry.h5ad_path.with_suffix('.inactive').exists():
-            continue
+    # the served datasets: no inactive ones, no `_` folders (GitLab #90)
+    for entry in sorted(iter_catalog_entries(root), key=lambda entry: entry.db_id):
         if not entry.duckdb_path.exists():
             continue
         try:

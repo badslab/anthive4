@@ -53,7 +53,7 @@ import md_edit  # type: ignore  # noqa: E402
 import metadata  # type: ignore  # noqa: E402
 import mus  # type: ignore  # noqa: E402
 import replicates  # type: ignore  # noqa: E402
-from h5adstore import iter_h5adstore  # type: ignore  # noqa: E402
+from h5adstore import iter_catalog_entries  # type: ignore  # noqa: E402
 
 #: db_id -> (replicate_unit, replicate_column, why). Checked by hand against the stored columns.
 DECISIONS: Dict[str, Tuple[str, Optional[str], str]] = {
@@ -163,8 +163,9 @@ def main() -> int:
     changed, unchanged, skipped_dirty = 0, 0, []
     undetermined: List[Tuple[str, str]] = []
     counts: Dict[str, int] = {}
-    for entry in iter_h5adstore(root):
-        if entry.study.startswith('_') or (only and entry.db_id not in only):
+    # inactive datasets keep their .md current too, so a reactivated one is complete (GitLab #90)
+    for entry in iter_catalog_entries(root, include_inactive=True):
+        if only and entry.db_id not in only:
             continue
         md_yaml, _ = metadata.parse_md_file(entry.md_path)
         unit, column, why = decide(entry, md_yaml, root)

@@ -51,8 +51,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import importlib.machinery
-import importlib.util
 import json
 import os
 import platform
@@ -73,19 +71,13 @@ script_dir = Path(__file__).parent.resolve()
 lib_dir = script_dir.parent.parent / 'lib'
 sys.path.insert(0, str(lib_dir))
 
-
-def _load_script(module_name: str, file_name: str):
-    """Import a sibling hyphenated script (not a package)."""
-    loader = importlib.machinery.SourceFileLoader(module_name, str(script_dir / file_name))
-    spec = importlib.util.spec_from_loader(module_name, loader)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    loader.exec_module(module)
-    return module
-
-
-aftm = _load_script('ant_facet_test_modules', 'ant-facet-test-modules')
-aft = aftm.aft
+import facet_data  # type: ignore  # noqa: E402
+import facet_module_data  # type: ignore  # noqa: E402
+import donor_exclusions  # type: ignore  # noqa: E402
+import facet_scopes  # type: ignore  # noqa: E402
+import mus  # type: ignore  # noqa: E402
+import replicates  # type: ignore  # noqa: E402
+from metadata import get_api_config, parse_md_file  # type: ignore  # noqa: E402
 import donor_variance as dv  # type: ignore  # noqa: E402
 import gene_classes  # type: ignore  # noqa: E402
 from celltype_groups import group_of  # type: ignore  # noqa: E402
@@ -96,10 +88,10 @@ TOOL_VERSION = 'ant-donor-variability/1.0'
 SEED = 20261009
 RESULT_SUFFIXES = ('.donor_variability.parquet', '.donor_variability_modules.parquet',
                    '.donor_variability_manifest.json')
-MODULE_SOURCES = aftm.DEFAULT_SOURCES
-N_BINS = aftm.N_BINS
-CTRL_SIZE = aftm.CTRL_SIZE
-MIN_MODULE_GENES = aftm.MIN_MODULE_GENES
+MODULE_SOURCES = facet_module_data.DEFAULT_SOURCES
+N_BINS = facet_module_data.N_BINS
+CTRL_SIZE = facet_module_data.CTRL_SIZE
+MIN_MODULE_GENES = facet_module_data.MIN_MODULE_GENES
 LONG_GENE_N = 500
 MAX_CLUSTERS = 200
 FLOAT_COLUMNS_DTYPE = np.float32
@@ -337,7 +329,7 @@ def analyse_stratum(conn: duckdb.DuckDBPyConnection, *, entry: Any, stratum: str
         composition = dv.composition_pcs(proportions) if proportions is not None else None
     terms = dv.technical_terms(n_cells, full_lib, quarter_nnz.sum(axis=1), mito, ambient, long_index, composition)
     donor_rows = donor_table.set_index('donor').reindex(donors).reset_index()
-    covariates, omitted = dv.covariate_terms(donor_rows, facet_scope == aft.facet_scopes.SCOPE_XENOGRAFT)
+    covariates, omitted = dv.covariate_terms(donor_rows, facet_scope == facet_scopes.SCOPE_XENOGRAFT)
     terms = terms + covariates
     technical_used = next((term.names for term in terms if term.name == 'technical'), [])
     record.update(terms=[term.name for term in terms], terms_omitted=omitted,
@@ -394,21 +386,21 @@ def analyse_modules(conn: duckdb.DuckDBPyConnection, *, registry: GenesetRegistr
     """Module variability of one stratum: variant B (pseudobulk, primary) and variant A (cell mean, secondary)."""
     record: Dict[str, Any] = {}
     frames: List[pd.DataFrame] = []
-    modules = aftm.sidecar_modules(sidecar, MODULE_SOURCES)
+    modules = facet_module_data.sidecar_modules(sidecar, MODULE_SOURCES)
     if modules.empty:
         record['reason'] = 'no scored modules'
         return None, record
     expressed_symbols = symbols.set_index('gene_id').reindex(gene_ids).reset_index()
-    module_genes, gene_counts = aftm.load_module_genes(registry, modules, expressed_symbols)
+    module_genes, gene_counts = facet_module_data.load_module_genes(registry, modules, expressed_symbols)
     in_scope = {key: genes for key, genes in module_genes.items()
-                if aftm.module_in_stratum(registry, key[1], key[2], label)}
+                if facet_module_data.module_in_stratum(registry, key[1], key[2], label)}
     gene_average = halves.full.mean(axis=0)
     n_genes = len(gene_ids)
     if in_scope:
         selected, controls = [], []
         for key, genes in in_scope.items():
-            rng = np.random.default_rng(aftm.unit_seed(stratum, *key))
-            control = aftm.control_gene_indices(gene_average, genes, N_BINS, CTRL_SIZE, rng)
+            rng = np.random.default_rng(facet_module_data.unit_seed(stratum, *key))
+            control = facet_module_data.control_gene_indices(gene_average, genes, N_BINS, CTRL_SIZE, rng)
             if len(control):
                 selected.append(key)
                 controls.append(control)
@@ -418,8 +410,8 @@ def analyse_modules(conn: duckdb.DuckDBPyConnection, *, registry: GenesetRegistr
         table = outcome.table
         table.insert(0, 'module', [key[2] for key in selected])
         table.insert(0, 'catalog', [key[1] for key in selected])
-        table.insert(0, 'source', aftm.GENE_LIST_SOURCE)
-        table.insert(0, 'method', aftm.METHOD_B)
+        table.insert(0, 'source', facet_module_data.GENE_LIST_SOURCE)
+        table.insert(0, 'method', facet_module_data.METHOD_B)
         table['n_genes_found'] = [len(in_scope[key]) for key in selected]
         table['n_control_genes'] = [len(control) for control in controls]
         frames.append(table)
@@ -427,10 +419,10 @@ def analyse_modules(conn: duckdb.DuckDBPyConnection, *, registry: GenesetRegistr
     # variant A
     keys_a, sums, counts = cell_mean_quarters(conn, sidecar, MODULE_SOURCES, n_replicates)
     wanted = [i for i, (source, catalog, module) in enumerate(keys_a)
-              if aftm.module_in_stratum(registry, catalog, module, label)]
+              if facet_module_data.module_in_stratum(registry, catalog, module, label)]
     # Scores of fewer than MIN_MODULE_GENES genes are not modules (GitLab #25); variant B drops them in
     # load_module_genes, the module facet tests in enough_module_genes.
-    enough_genes = aftm.enough_module_genes([keys_a[i] for i in wanted], gene_counts)
+    enough_genes = facet_module_data.enough_module_genes([keys_a[i] for i in wanted], gene_counts)
     too_few_genes = int((~enough_genes).sum())
     wanted = [i for i, ok in zip(wanted, enough_genes) if ok]
     dropped = 0
@@ -448,7 +440,7 @@ def analyse_modules(conn: duckdb.DuckDBPyConnection, *, registry: GenesetRegistr
             table.insert(0, 'module', [keys_a[i][2] for i in wanted])
             table.insert(0, 'catalog', [keys_a[i][1] for i in wanted])
             table.insert(0, 'source', [keys_a[i][0] for i in wanted])
-            table.insert(0, 'method', aftm.METHOD_A)
+            table.insert(0, 'method', facet_module_data.METHOD_A)
             table['n_genes_found'] = [gene_counts.get((keys_a[i][1], keys_a[i][2]), {}).get('found') for i in wanted]
             table['n_control_genes'] = np.nan
             frames.append(table)
@@ -472,14 +464,14 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, registry: Opti
     Returns the manifest dict; ``status`` is ``done`` or ``skipped`` (with a ``reason``).
     """
     started = time.time()
-    md_yaml, _ = aft.parse_md_file(entry.md_path)
-    api_config = aft.get_api_config(md_yaml)
-    annotation = aft.mus.resolve_annotation(entry.h5ad_path, root=store_root)
-    md_rule = aft.donor_exclusions.rule_from_md(md_yaml)
+    md_yaml, _ = parse_md_file(entry.md_path)
+    api_config = get_api_config(md_yaml)
+    annotation = mus.resolve_annotation(entry.h5ad_path, root=store_root)
+    md_rule = donor_exclusions.rule_from_md(md_yaml)
     manifest: Dict[str, Any] = {
         'tool': TOOL_VERSION, 'db_id': entry.db_id, 'group': entry.study, 'file': entry.stem,
-        'md_sha256': aft.md_file_sha256(entry.md_path), 'dataset_sha256': md_yaml.get('sha256'),
-        'anthive4_git': aft.git_head(script_dir.parent.parent), 'h5adstore_git': aft.git_head(store_root),
+        'md_sha256': facet_data.md_file_sha256(entry.md_path), 'dataset_sha256': md_yaml.get('sha256'),
+        'anthive4_git': facet_data.git_head(script_dir.parent.parent), 'h5adstore_git': facet_data.git_head(store_root),
         'timestamp_utc': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
         'seed': seed, 'versions': package_versions(), 'method': dv.TOOL_METHOD,
         'parameters': {
@@ -500,32 +492,32 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, registry: Opti
                         'secondary': 'cell_mean of the per-cell scores', 'sources': list(MODULE_SOURCES)},
         },
     }
-    eligible, reason = aft.dataset_eligibility(entry, md_yaml, annotation, api_config)
+    eligible, reason = facet_data.dataset_eligibility(entry, md_yaml, annotation, api_config)
     if not eligible:
         manifest.update(status='skipped', reason=reason)
         return manifest
-    facet_scope = aft.dataset_scope(entry, annotation, api_config)
+    facet_scope = facet_data.dataset_scope(entry, annotation, api_config)
     manifest['facet_scope'] = facet_scope
-    counts_layer, counts_parquet = aft.counts_layer_for(entry, md_yaml)
+    counts_layer, counts_parquet = facet_data.counts_layer_for(entry, md_yaml)
     manifest['counts_layer'] = counts_layer
     sidecar = scores_path(entry.duckdb_path)
     do_modules = run_modules and registry is not None and sidecar.exists()
     manifest['modules_run'] = do_modules
     work_dir = Path(tempfile.mkdtemp(prefix='ant_donvar_', dir=os.environ.get('ANT_FACET_TMP')))
-    conn = aft.open_dataset(entry, api_config, threads=threads, memory_limit_gb=memory_limit_gb, temp_dir=work_dir,
+    conn = facet_data.open_dataset(entry, api_config, threads=threads, memory_limit_gb=memory_limit_gb, temp_dir=work_dir,
                             store_root=store_root)
     try:
-        cat_columns = aft.view_columns(conn, 'obscat') if aft._has_view(conn, 'obscat') else {}
+        cat_columns = facet_data.view_columns(conn, 'obscat') if facet_data._has_view(conn, 'obscat') else {}
         wanted = ['ant_donor', 'ant_donor_uid', 'ant_sex', 'ant_host_sex', 'ant_disease', 'ant_apoe',
                   'ant_apoe4_carrier', 'ant_apoe_carrier', 'ant_app_nlgf', 'ant_braak', 'ant_age', 'ant_pmi',
                   'ant_cell_type', 'ant_author_cell_type', 'ant_tissue', 'tissue_uberon', 'ant_region',
-                  *aft.AUTHOR_CLUSTER_COLUMNS]
-        extra = [c for c in cat_columns if (aft.CELLTYPE_CANDIDATE_RE.match(c) or aft.BATCH_NAME_RE.search(c))
+                  *facet_data.AUTHOR_CLUSTER_COLUMNS]
+        extra = [c for c in cat_columns if (facet_data.CELLTYPE_CANDIDATE_RE.match(c) or facet_data.BATCH_NAME_RE.search(c))
                  and not c.startswith('ant_')]
         exclusion_columns = [c for c in (md_rule.obs_columns if md_rule else [])
-                             + aft.donor_exclusions.declared_columns(md_yaml) if c not in wanted and c not in extra]
-        member_columns = set(cat_columns) | set(aft.view_columns(conn, 'obsnum') if aft._has_view(conn, 'obsnum') else {})
-        replicate = aft.replicates.resolve_replicate(md_yaml, annotation, member_columns)
+                             + donor_exclusions.declared_columns(md_yaml) if c not in wanted and c not in extra]
+        member_columns = set(cat_columns) | set(facet_data.view_columns(conn, 'obsnum') if facet_data._has_view(conn, 'obsnum') else {})
+        replicate = replicates.resolve_replicate(md_yaml, annotation, member_columns)
         manifest.update(replicate_unit=replicate['replicate_unit'], replicate_column=replicate['replicate_column'],
                         replicate_basis=replicate['basis'])
         if replicate['replicate_unit'] == 'none' or not replicate['replicate_column']:
@@ -533,7 +525,7 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, registry: Opti
             return manifest
         if replicate['replicate_column'] not in wanted:
             wanted.append(replicate['replicate_column'])
-        cells = aft.cell_table(conn, wanted + extra + exclusion_columns)
+        cells = facet_data.cell_table(conn, wanted + extra + exclusion_columns)
         if replicate['replicate_column'] not in cells:
             manifest.update(status='skipped', reason=f'replicate_column {replicate["replicate_column"]} is not an obs column')
             return manifest
@@ -541,10 +533,10 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, registry: Opti
             cells['ant_donor'] = cells[replicate['replicate_column']]
         if replicate['replicate_unit'] != 'donor' and 'ant_donor_uid' in cells:
             cells['ant_donor_uid'] = None
-        cells, exclusion_report = aft.donor_exclusions.apply_rule(cells, md_rule, aft.donor_exclusions.VARIANT_COUNTED)
+        cells, exclusion_report = donor_exclusions.apply_rule(cells, md_rule, donor_exclusions.VARIANT_COUNTED)
         if exclusion_report is not None:
             manifest['donor_exclusion'] = exclusion_report
-        batch_column = aft.donor_exclusions.declared_batch_column(md_yaml, cells) or aft.find_batch_column(conn, cells)
+        batch_column = donor_exclusions.declared_batch_column(md_yaml, cells) or facet_data.find_batch_column(conn, cells)
         if batch_column is not None:
             cells['batch'] = cells[batch_column]
         manifest['batch_column'] = batch_column
@@ -553,16 +545,16 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, registry: Opti
         if manifest['n_replicates_all'] < dv.MIN_REPLICATES:
             manifest.update(status='skipped', reason=f'{manifest["n_replicates_all"]} replicates (< {dv.MIN_REPLICATES})')
             return manifest
-        donor_table, conflicts = aft.build_donor_table(cells)
+        donor_table, conflicts = facet_data.build_donor_table(cells)
         manifest['donor_conflicts'] = conflicts
-        membership, strata_note = aft.choose_strata(cells, cat_columns)
+        membership, strata_note = facet_data.choose_strata(cells, cat_columns)
         manifest['celltype_note'] = strata_note
         cell_frame = cells.assign(pos=np.arange(len(cells)))[['pos', 'cell_id', 'ant_donor']]
         usable = membership.merge(cell_frame, on='pos', how='inner')
         usable = usable[usable['ant_donor'].notna()].copy()
         usable['donor'] = usable['ant_donor'].astype(str)
         usable['stratum'] = usable['source'] + '::' + usable['label']
-        cluster_column = aft.author_cluster_column(cells)
+        cluster_column = facet_data.author_cluster_column(cells)
         if cluster_column:
             usable = usable.merge(cells.assign(pos=np.arange(len(cells)))[['pos', cluster_column]], on='pos', how='left')
         sizes = usable.groupby(['stratum', 'source', 'label', 'donor']).size().rename('n_cells').reset_index()
@@ -573,7 +565,7 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, registry: Opti
             eligible_strata = [s for s in eligible_strata if s in only_strata]
         manifest['n_strata_total'] = int(replicate_counts.shape[0])
         manifest['n_strata_analysed'] = len(eligible_strata)
-        symbols = aft.gene_symbols(conn)
+        symbols = facet_data.gene_symbols(conn)
         span_of_gene = pd.Series(gene_spans(symbols['symbol']), index=symbols['gene_id'].to_numpy())
         gene_frames: List[pd.DataFrame] = []
         module_frames: List[pd.DataFrame] = []
@@ -623,7 +615,7 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, registry: Opti
         manifest.update(status='done', n_gene_rows=int(sum(len(f) for f in gene_frames)),
                         n_module_rows=int(sum(len(f) for f in module_frames)),
                         runtime_seconds=round(time.time() - started, 1))
-        (out_dir / f'{stem}{RESULT_SUFFIXES[2]}').write_text(json.dumps(manifest, indent=2, default=aft._json_default))
+        (out_dir / f'{stem}{RESULT_SUFFIXES[2]}').write_text(json.dumps(manifest, indent=2, default=facet_data._json_default))
         return manifest
     finally:
         conn.close()
@@ -641,20 +633,20 @@ def manifest_is_current(manifest_path: Path, md_path: Path) -> bool:
         recorded = json.loads(manifest_path.read_text())
     except (OSError, ValueError):
         return False
-    return recorded.get('md_sha256') == aft.md_file_sha256(md_path) and recorded.get('tool') == TOOL_VERSION
+    return recorded.get('md_sha256') == facet_data.md_file_sha256(md_path) and recorded.get('tool') == TOOL_VERSION
 
 
 def cmd_run(args: argparse.Namespace) -> None:
     """``run``: analyse the selected datasets."""
     store_root = Path(args.h5adstore_root).resolve()
     out_root = Path(args.out_root) if args.out_root else store_root / '_facet_tests'
-    entries = {e.db_id: e for e in aft.iter_h5adstore(store_root) if not e.study.startswith('_')}
-    targets = sorted(entries) if args.all else [t.strip() for t in (args.db_id or '').split(',') if t.strip()]
+    entries = facet_data.catalog_entries(store_root)
+    targets = facet_data.active_ids(entries) if args.all else [t.strip() for t in (args.db_id or '').split(',') if t.strip()]
     if not targets:
         sys.exit('give --db-id or --all')
     registry = None
     if not args.no_modules:
-        geneset_store = Path(args.genesetstore) if args.genesetstore else aftm.default_geneset_store()
+        geneset_store = Path(args.genesetstore) if args.genesetstore else facet_module_data.default_geneset_store()
         registry = GenesetRegistry(geneset_store)
         registry.scan()
         if registry.errors:
@@ -669,7 +661,7 @@ def cmd_run(args: argparse.Namespace) -> None:
         if args.all and not args.force and manifest_is_current(manifest_path, entry.md_path):
             print(f'[skip existing] {db_id}')
             continue
-        aft.wait_for_load(args.max_load)
+        facet_data.wait_for_load(args.max_load)
         begin = time.time()
         try:
             manifest = process_dataset(entry, store_root, out_root, registry, seed=args.seed, n_boot=args.n_boot,
@@ -717,7 +709,7 @@ def main() -> None:
     """Entry point."""
     args = build_parser().parse_args()
     if args.h5adstore_root is None:
-        args.h5adstore_root = str(aft.default_store_root())
+        args.h5adstore_root = str(facet_data.default_store_root())
     {'run': cmd_run}[args.command](args)
 
 
