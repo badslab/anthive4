@@ -6442,11 +6442,11 @@ def test_mff_widget_populates_unchecked(client):
     html = resp.text
     # The populate() function must NOT ship every checkbox with `checked>`.
     # Look for the specific template literal that used to render the box.
-    assert "'<input type=\"checkbox\" value=\"' + opt.value.replace(/\"/g, '&quot;') + '\" checked>" not in html, (
+    assert "'<input type=\"checkbox\" value=\"' + window.antEsc(opt.value) + '\" checked>" not in html, (
         "mff-widget populate still renders boxes as checked — should be unchecked so first click narrows"
     )
-    # Sanity: the unchecked form must be present.
-    assert "'<input type=\"checkbox\" value=\"' + opt.value.replace(/\"/g, '&quot;') + '\"> '" in html
+    # Sanity: the unchecked form must be present (value escaped by window.antEsc, GitLab #95).
+    assert "'<input type=\"checkbox\" value=\"' + window.antEsc(opt.value) + '\"> '" in html
 
 
 def test_module_view_tissue_tree_has_descendants_cascade(client):
@@ -8725,7 +8725,8 @@ def _run_cat_many_cell(client, monkeypatch, cases, info_extra=None):
     html = client.get("/browse/GroupA/ds1").text
     block = html.split("// ── antCatManyCell begin")[1].split("// ── antCatManyCell end")[0]
     policy = html.split("var CAT_POLICY = ")[1].split(";\n")[0]
-    script = (block.split("\n", 1)[1] + "\nvar policy = " + policy + ";\nvar cases = " + _json.dumps(cases) + ";\n"
+    ant_esc = html.split('<script id="ant-esc">')[1].split("</script>")[0]   # window.antEsc (GitLab #95)
+    script = ("var window = {};\n" + ant_esc + "\n" + block.split("\n", 1)[1] + "\nvar policy = " + policy + ";\nvar cases = " + _json.dumps(cases) + ";\n"
               "console.log(JSON.stringify(cases.map(function (c) { return antCatManyCell(c[0], policy, c[1]); })));\n")
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr[:500]

@@ -10,13 +10,7 @@ import hashlib
 from pathlib import Path
 from typing import List
 
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, 'rb') as handle:
-        for chunk in iter(lambda: handle.read(2 ** 20), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
+from checksum import sha256_file  # noqa: F401 - re-exported: ant-sync and ingest_pipeline import it from here
 
 
 def md5_file(path: Path) -> str:

@@ -659,6 +659,9 @@
     <script>
     function initTable(id,o){o=o||{};var ps=o.pageSize||20,s=o.searchable!==false,t=document.getElementById(id);if(!t)return;var tb=t.querySelector('tbody');if(!tb)return;var c=document.createElement('div');c.className='tbl-controls';t.parentNode.insertBefore(c,t);var si=null;if(s){si=document.createElement('input');si.type='text';si.placeholder='Filter\u2026';si.addEventListener('input',function(){p=0;r()});c.appendChild(si)}var inf=document.createElement('span');inf.className='tbl-info';c.appendChild(inf);var pv=document.createElement('a');pv.className='tbl-pg';pv.href='#';pv.textContent='\u2039 prev';pv.style.display='none';pv.addEventListener('click',function(e){e.preventDefault();p--;r()});c.appendChild(pv);var nx=document.createElement('a');nx.className='tbl-pg';nx.href='#';nx.textContent='next \u203a';nx.style.display='none';nx.addEventListener('click',function(e){e.preventDefault();p++;r()});c.appendChild(nx);var p=0;function r(){var q=si?si.value.toLowerCase().trim():'',a=Array.from(tb.querySelectorAll('tr')),f=q?a.filter(function(r){return r.textContent.toLowerCase().includes(q)}):a,tp=Math.max(1,Math.ceil(f.length/ps));if(p>=tp)p=tp-1;if(p<0)p=0;var st=p*ps;a.forEach(function(r){r.style.display='none'});f.slice(st,st+ps).forEach(function(r){r.style.display=''});var sh=Math.min(ps,f.length-st);inf.textContent=f.length<=ps?f.length+' item'+(f.length!==1?'s':''):(st+1)+'\u2013'+(st+sh)+' of '+f.length;pv.style.display=p>0?'':'none';nx.style.display=p<tp-1?'':'none'}r()}
     </script>
+    {# The one HTML escape for text and attribute values that page scripts put into innerHTML or
+       attributes (GitLab #95); templates call window.antEsc instead of defining their own. #}
+    <script id="ant-esc">window.antEsc = function (value) { return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };</script>
     {{ effect_bar_assets() }}
     {{ plot_icons_js() }}
     {# parts of the UI this site shows (site.yaml ui:); page scripts read window.antUi #}
@@ -935,7 +938,7 @@
             var pos = clamp(invert ? 1 - frac : frac);
             return pos < 1 / 3 ? 'red' : (pos < 2 / 3 ? 'amber' : 'green');
         }
-        function esc(text) { return String(text).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+        function esc(text) { return window.antEsc(text); }
         function html(frac, opts) {
             opts = opts || {};
             var known = frac != null && !isNaN(frac);
@@ -959,7 +962,7 @@
     // antBar.set(el, frac, {title}) -> update a .vw-bar. frac is the value on a 0..1 scale.
     window.antBar = (function () {
         function clamp(frac) { return Math.max(0, Math.min(1, frac)); }
-        function esc(text) { return String(text).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+        function esc(text) { return window.antEsc(text); }
         function html(frac, opts) {
             opts = opts || {};
             var known = frac != null && !isNaN(frac);

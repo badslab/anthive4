@@ -18,7 +18,6 @@ for the query vector, plus numpy/scipy/pyarrow.
 from __future__ import annotations
 
 import datetime as _dt
-import hashlib
 import json
 import logging
 import math
@@ -29,6 +28,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
+
+from checksum import sha256_file
 
 log = logging.getLogger(__name__)
 
@@ -363,14 +364,6 @@ class Embedder:
 
 
 # ── artifact: build + incremental update ─────────────────────────────────────
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
 
 def _read_front_matter(path: Path) -> Dict[str, Any]:
     import yaml  # noqa: PLC0415

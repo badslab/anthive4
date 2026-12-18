@@ -21,13 +21,15 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import pytest
 
+import de_labels
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MCP_PATH = REPO_ROOT / 'bin' / 'api' / 'ant-mcp'
 SERVE_PATH = REPO_ROOT / 'bin' / 'api' / 'ant-serve'
 MCP_SOURCE = MCP_PATH.read_text()
 MCP_TREE = ast.parse(MCP_SOURCE)
 
-MODULE_NAMES = ('PLOT_COMMON_PARAMS', 'PLOT_GEOM_PARAMS', 'de_method_level', 'de_level_note', 'DE_TECHNICAL_TERM',
+MODULE_NAMES = ('PLOT_COMMON_PARAMS', 'PLOT_GEOM_PARAMS', 'de_level_note',
                 'DE_RULES', 'ANTHIVE_GUIDE', 'WARMING_UP_MESSAGE', 'ServerWarmingUp', '_dataset_path',
                 '_path_segment', '_slash_path')
 NESTED_NAMES = ('_fmt_number', 'plot', 'facet_overview', 'get_facet_tests', 'facet_donor_values', 'donor_variability',
@@ -98,6 +100,8 @@ def _load(responses: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Tuple[str, Di
         '_get': fake_get, '_get_plot': fake_get_plot, '_make_plot_response': lambda data, fmt, caption: f'url:{fmt}:{caption}',
         '_current_identity': contextvars.ContextVar('identity', default=None),
         'public_api_url': 'https://anthive.example.org/api',
+        # ant-mcp imports these from lib/de_labels.py (GitLab #95)
+        'de_method_level': de_labels.de_method_level, 'DE_TECHNICAL_TERM': de_labels.DE_TECHNICAL_TERM,
     }
     nested = _nested()
     body = _module_level() + [nested[name] for name in ('_FACET_TOOL_RULES', '_DE_SCAN_TTL', '_de_scan_state')]
@@ -357,9 +361,12 @@ def test_de_method_level_matches_the_web_ui_rule():
     assert level('glmm') == 'cell' and level('wilcoxon') == 'cell' and level('lmem') == 'cell'
     assert level('something') == '' and level(None) == ''
     assert 'DESCRIPTIVE' in namespace['de_level_note']('glmm') and 'pseudoreplicated' in namespace['de_level_note']('glmm')
+    # One definition (GitLab #95): both ant-mcp and the web UI import the rule from lib/de_labels.py.
     browser = (REPO_ROOT / 'web' / 'browser.py').read_text()
-    assert "text in ('glmm', 'lmem', 'wilcoxon', 'mast', 't-test', 'ttest', 'logreg', 'seurat', 'scanpy')" in browser
-    assert "text in ('glmm', 'lmem', 'wilcoxon', 'mast', 't-test', 'ttest', 'logreg', 'seurat', 'scanpy')" in MCP_SOURCE
+    for source in (browser, MCP_SOURCE):
+        assert 'from de_labels import DE_TECHNICAL_TERM, de_method_level' in source
+        assert 'def de_method_level(' not in source and 'def _de_method_level(' not in source
+        assert 're.compile(r\'(batch|interaction' not in source
 
 
 STUDIES = {'studies': [

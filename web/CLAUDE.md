@@ -447,9 +447,10 @@ and `index.md` files, so no body is trusted. Plot thumbnails survive as `<img sr
 
 ## Admin editors (Authelia `admins` group, `_is_admin(request)`)
 
-`_is_admin` uses ant-serve's `_require_admin` rule (GitLab #71): never in `auth.mode: none`, `admins` in
-`Remote-Groups` with case ignored, and in basic mode (no groups sent) a `Remote-User` listed in `auth.admins`.
-The auth block is read once (`_auth_settings`; tests set `_auth_settings_cfg`).
+`_is_admin` uses ant-serve's `_require_admin` rule (GitLab #71), `lib/auth_rules.headers_are_admin`: never in
+`auth.mode: none`, `admins` in `Remote-Groups` with case ignored, and in basic mode (no groups sent) a `Remote-User`
+listed in `auth.admins`. `_may_upload_papers` is `auth_rules.headers_may_upload`. The auth block is read once
+(`_auth_settings`; tests set `_auth_settings_cfg`).
 
 **Identity needs the proxy on a shared host (GitLab #97).** With `local_tools_trusted: false` (env
 `ANTHIVE_LOCAL_TOOLS_TRUSTED`) `browser.IdentityGuardMiddleware`, added outermost in `create_app`
@@ -469,6 +470,11 @@ user can claim any identity, which is only acceptable on a single-user host.
   annotation editor** (REST 2.25 `/source.mus`): controlled fields as
   `<select>`/datalist from `GET /mus/vocab`, minimal-diff PUT, 400 vocab-gate
   surfaced inline. AI-curation chips (`/curation`) fill both `.md` and `.mus`.
+- **Preview** (both editors, GitLab #95): the `markdown_preview_js()` macro (`_macros.html`) gives
+  `window.antMarkdownPreview(text, dbId)`, which POSTs to `/admin/markdown-preview` (admins only, 403 else,
+  400 for a non-string, 413 above `MARKDOWN_PREVIEW_MAX_CHARS`, `no-store`). The route renders with
+  `_store_markdown` plus `_expand_plot_thumbnails`, the published page's code, so the preview equals the page.
+  Never add a client-side markdown renderer again. Tests: `tests/test_shared_helpers.py`.
 - Non-admin → 403 (`index.html` with an error); the server-side write gate in
   ant-serve is authoritative. Never add HTTP Basic Auth (see Auth note).
 
@@ -541,6 +547,11 @@ user can claim any identity, which is only acceptable on a single-user host.
   with a `title=` (the `.info` class is defined sitewide in `base.html`; `title`
   text must contain no `"`). Used in every view; plot.html also has a local
   `info(text)` Jinja macro. Prefer this over inline `<small>` help blocks.
+- **One HTML escape for page scripts** (GitLab #95): `window.antEsc(value)` (`<script id="ant-esc">` in
+  base.html's head, before every other script) escapes `& < > " '` and turns null into ''. Templates call it
+  (`function esc(s) { return window.antEsc(s); }` keeps a local name); never write another escape table.
+  Node tests that run an extracted script prepend it (`_ant_esc_script` in `tests/test_web_views.py`);
+  `tests/test_shared_helpers.py` fails on a second escape table.
 - **Utility classes** (base.html, DRY — don't inline colors): `.muted`
   (`--text-muted`), `.muted-2` (#94a3b8), `.mono` (monospace).
 - **Remember selection state across reloads — `window.antRemember`** (base.html,

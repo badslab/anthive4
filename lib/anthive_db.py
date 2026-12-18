@@ -29,6 +29,10 @@ except ImportError:  # imported as lib.anthive_db
     from lib.obs_derive_forms import (FORM_JOIN, FORM_TEMPLATE, derive_form,  # type: ignore[no-redef]
                                       derive_sql as derive_form_sql)
 try:
+    from sql_quote import sql_str
+except ImportError:  # imported as lib.anthive_db
+    from lib.sql_quote import sql_str  # type: ignore[no-redef]
+try:
     import value_match
 except ImportError:  # imported as lib.anthive_db
     from lib import value_match  # type: ignore[no-redef]
@@ -239,10 +243,6 @@ def build_obs_view_sql(
     # module-level docstring for the permissive-quote rationale. Public
     # rename targets still go through safe_ident (strict) so a malicious
     # .md can't inject SQL via a crafted alias.
-    def _sql_str(v: Any) -> str:
-        """Escape a Python value for a SQL string literal."""
-        return "'" + str(v).replace("'", "''") + "'"
-
     def _value_expr(col: str, table_alias: str) -> str:
         """The published value of stored column ``col``: value-level
         rename+hide via a CASE expression when the col is configured in
@@ -274,7 +274,7 @@ def build_obs_view_sql(
             elif numeric:
                 new_sql = value_match.sql_number(value_match.numeric_key(new_val))
             else:
-                new_sql = _sql_str(new_val)
+                new_sql = sql_str(new_val)
             branches.append(f'WHEN {col_sql} = {key_sql} THEN {new_sql}')
         if not branches:
             return col_sql
@@ -340,7 +340,7 @@ def build_obs_view_sql(
             return (expression, alias == 's') if expression is not None else None
         spec = constant_all.get(target)
         if isinstance(spec, dict) and spec.get('value') is not None:
-            return _sql_str(spec['value']), False
+            return sql_str(spec['value']), False
         if target not in hidden:  # a stored column already named ant_x
             if target in own_cols:
                 return f'o.{_q(target)}', False
@@ -369,7 +369,7 @@ def build_obs_view_sql(
         if view_dtype == 'numerical':
             value_sql = 'NULL' if raw_value is None else f'{float(raw_value)}'
         else:
-            value_sql = 'NULL' if raw_value is None else _sql_str(str(raw_value))
+            value_sql = 'NULL' if raw_value is None else sql_str(str(raw_value))
         projections.append(f"{value_sql} AS {safe_ident(new_col)}")
         projected_names.append(new_col)
 

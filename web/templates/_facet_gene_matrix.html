@@ -160,7 +160,7 @@
   var SVG_DONOR = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="11" r="1.6"/><circle cx="4.5" cy="7.5" r="1.6"/><circle cx="3" cy="4.5" r="1.6"/><circle cx="11.5" cy="5" r="1.6"/><circle cx="12.5" cy="9" r="1.6"/><circle cx="11" cy="12" r="1.6"/><rect x="1" y="7" width="5" height="1.2"/><rect x="9.5" y="8" width="5" height="1.2"/></svg>';
   var SVG_VIOLIN = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 1.5c1.6 2.5 1.6 4 .4 6.5 1.4 2.5 1.4 4-.4 6.5-1.8-2.5-1.8-4-.4-6.5C2.4 5.5 2.4 4 4 1.5zM12 1.5c1.2 3 1.2 5 .3 7 1 2 1 4-.3 5.5-1.3-1.5-1.3-3.5-.3-5.5-.9-2-.9-4 .3-7z"/></svg>';
   var current = null, rows = [], shown = 25, query = '';
-  function esc(text) { return String(text == null ? '' : text).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function esc(text) { return window.antEsc(text); }
   function enc(text) { return encodeURIComponent(text); }
   // q of 0 means below the smallest number the test can report: say so instead of printing '< 1e-300'
   function qText(q) { return q == null ? 'n/a' : q === 0 ? '<span title="Smaller than the smallest q the test reports (below 1e-300); read the effect.">at floor</span>' : (q < 0.001 ? Number(q).toExponential(1) : Number(q).toFixed(3)); }

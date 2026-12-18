@@ -73,7 +73,11 @@ After the 2026-06 reorgs, the consumers live under:
 | `module_scoring.py` | scanpy `score_genes`-style module scores of a cell subset in DuckDB (`score_module_on_cells`, `subset_gene_bins_sql`): bins from the gene mean over all scored cells (zeros included), `NTILE(25)` ordered by (mean, gene_id); control selection and score as `AnthiveDB.score_module`. Used by `ant-score-ext` for cell-type-scoped modules (GitLab #11) |
 | `module_rank.py` | rank of a module's mean score among all modules of the same source scored in the same dataset, per cell type group (`stratum_means` from the sidecar joined with `ant_cell_type`, `module_rank`, disk-cached `ModuleRankStore`); peers need >= 20 cells and >= 10 of them; within one dataset only |
 | `warm_cache.py` | persistent cache of ant-serve's facet warm-up (`DiskCache`: tagged JSON + parquet entries (no pickle) stored with their full key, atomic temp + rename under `flock`, pruning; `digest` stable across processes; `code_version` hashes the closure of `lib/` modules the facet build imports, see `cache_closure`: a change in a module the facet build imports invalidates everything, and a module or data file it reads by computed name must be added to `CACHE_ROOTS` or named literally). Used by `facet_results.FacetResults(cache_dir=...)` and `facet_module_results` |
-| `layer_stats.py`, `plotting.py`, `checksum.py`, `md_check.py` | layer stats, server-side plots, file hashing, `.md` sanity checks |
+| `checksum.py` | `sha256_file` (chunked, the one file hash; `s3_etag` re-exports it) and its older name `calculate_sha256` |
+| `sql_quote.py` | `sql_str`, the one SQL string literal (quotes doubled); identifiers go through `anthive_db.safe_ident` |
+| `auth_rules.py` | the admin rule (`is_admin`, `headers_are_admin` for proxy headers, `identity_is_admin` for an MCP link owner, `verified_identity_is_admin` for ant-mcp's verified identity), the paper upload rule (`may_upload` and friends) and `internal_secret(cfg)`. ant-serve, ant-mcp and ant-browse keep thin wrappers that supply their inputs; the rule lives only here (GitLab #95, rules from #49 and #71) |
+| `de_labels.py` | `de_method_level` (analysis level of a stored DE study from its method name) and `DE_TECHNICAL_TERM`, shared by ant-mcp and the web UI |
+| `layer_stats.py`, `plotting.py`, `md_check.py` | layer stats, server-side plots, `.md` sanity checks |
 
 ## DuckDB schema model (know this before touching anthive_db)
 
@@ -147,6 +151,12 @@ file) otherwise. Current checks: `_download_resumable` in
 `ingest_pipeline.py` (unlinks a linked cache file before a new pull);
 `h5ad_merge.py` writes a copy and renames it (`bin/ingest/ant-merge-h5ad` is only a wrapper and writes nothing). `.md` files are written with `metadata.atomic_write_text` (or `durable_io` for staged copies);
 `tests/test_hard_link_writers.py` fails on a `*md*.write_text(` and on `'r+'` / `pwrite` outside its allowlist.
+
+## One definition per helper (GitLab #95)
+
+`sql_str`, `sha256_file`, the admin and upload rules, the internal secret lookup and `de_method_level` exist once,
+in the modules above. Import them; never copy one into a tool. `tests/test_shared_helpers.py` fails when a copy
+comes back and runs the rule tables through every process that applies them.
 
 ## Tests
 `tests/test_annotation_writer.py`, `test_ant_annotate_cli.py`,

@@ -1017,9 +1017,7 @@
   };
 
   // ── highlighting (accent-insensitive, on the visible title/author text) ──
-  function escapeHtml(text) {
-    return text.replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; });
-  }
+  function escapeHtml(text) { return window.antEsc(text); }
   function highlight(el, terms) {
     var orig = el.getAttribute('data-orig') || '';
     if (!terms.length) { el.textContent = orig; return; }

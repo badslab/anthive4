@@ -179,11 +179,10 @@ def _slash_path(value: Any, what: str = 'id') -> str:
 
 
 def _is_admin(identity: Optional[dict]) -> bool:
-    """ant-serve's admin rule, as its /internal/mcp/verify reports it (``is_admin``: the admins group, or a
-    basic-auth user named in auth.admins); the group test stays for an older ant-serve (GitLab #49)."""
-    if not identity:
-        return False
-    return bool(identity.get('is_admin')) or 'admins' in {g.lower() for g in identity.get('groups', [])}
+    """ant-serve's admin rule, as its /internal/mcp/verify reports it (GitLab #49); the rule is
+    ``auth_rules.verified_identity_is_admin``."""
+    from auth_rules import verified_identity_is_admin  # noqa: PLC0415 - lib/ joins sys.path further down
+    return verified_identity_is_admin(identity)
 
 
 # Tools about adding papers: only visible to users in library_upload_groups
@@ -202,12 +201,9 @@ def _upload_groups() -> set:
 
 
 def _may_upload(identity: Optional[dict]) -> bool:
-    if not identity:
-        return False
-    allowed = _upload_groups()
-    if {g.lower() for g in identity.get('groups', [])} & allowed:
-        return True
-    return 'admins' in allowed and _is_admin(identity)   # basic auth: auth.admins have no groups (as ant-serve)
+    """``auth_rules.verified_identity_may_upload`` with this site's library_upload_groups."""
+    from auth_rules import verified_identity_may_upload  # noqa: PLC0415
+    return verified_identity_may_upload(identity, _upload_groups())
 
 
 # Read-only views of the caller's own dataset deposits (REST 2.46): only
@@ -585,6 +581,8 @@ import config as _anthive_config_module  # noqa: E402
 # release never crash-loops on a config rendered for a newer one (lib/config.py).
 _anthive_config_module.set_unknown_keys_lenient()
 from config import get_config as _get_anthive_config  # noqa: E402
+import auth_rules  # noqa: E402
+from de_labels import DE_TECHNICAL_TERM, de_method_level  # noqa: E402,F401 - DE_TECHNICAL_TERM is used inside main()
 
 _anthive_cfg = _get_anthive_config().get('mcp', {})
 
@@ -625,10 +623,7 @@ async def api_request(client, method: str, url: str, **kwargs):
 
 
 def _internal_secret() -> str:
-    from config import get_or_create_secret  # noqa: PLC0415
-    cfg = _get_anthive_config()
-    return get_or_create_secret('internal_secret', cfg.get('internal_secret'),
-                                'ANTHIVE_INTERNAL_SECRET', cfg)
+    return auth_rules.internal_secret(_get_anthive_config())
 
 
 # ── plot routes ────────────────────────────────────────────────────────────────
@@ -660,19 +655,6 @@ PLOT_GEOM_PARAMS = {
 
 # ── differential expression stored with a dataset ──────────────────────────────
 
-def de_method_level(method: Any) -> str:
-    """Analysis level of a stored DE study from its method name (same rule as the web UI's ``_de_method_level``).
-
-    Returns 'donor or sample (pseudobulk)', 'cell' for a cell-level model, or '' when the name does not tell.
-    """
-    text = str(method or '').lower()
-    if 'pseudobulk' in text or text.startswith(('deseq2', 'edger', 'limma', 'dream')):
-        return 'donor or sample (pseudobulk)'
-    if text in ('glmm', 'lmem', 'wilcoxon', 'mast', 't-test', 'ttest', 'logreg', 'seurat', 'scanpy'):
-        return 'cell'
-    return ''
-
-
 def de_level_note(method: Any) -> str:
     """Plain words on how far the p values of a stored DE study can be trusted."""
     level = de_method_level(method)
@@ -683,11 +665,6 @@ def de_level_note(method: Any) -> str:
     if level:
         return 'pseudobulk per donor or sample: p values are at the replicate level of the study design'
     return 'analysis level not recorded: check the method before quoting a p value'
-
-
-# Model terms a biologist cannot use directly (batches, interactions, per line or per sample terms); the same
-# pattern as the web UI's _DE_TECHNICAL_TERM.
-DE_TECHNICAL_TERM = re.compile(r'(batch|interaction|intplus|patient|relevel|sample|mouse_id|donor_id|(^|_)line(_|$)|:)', re.I)
 
 
 DE_RULES = (

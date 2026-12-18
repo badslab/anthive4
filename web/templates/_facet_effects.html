@@ -263,7 +263,7 @@
 <script>
 (function () {
     function apiBase(dbId) { return '/api/databases/' + dbId.split('/').map(encodeURIComponent).join('/') + '/facet-tests'; }
-    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    function esc(s) { return window.antEsc(s); }
     function num(v, digits) {
         if (v === null || v === undefined || isNaN(v)) return 'NA';
         return Number(v).toFixed(digits == null ? 2 : digits);
@@ -554,7 +554,7 @@
 </style>
 <script>
 window.antFx = window.antFx || (function () {
-    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    function esc(s) { return window.antEsc(s); }
     function num(v, d) { return (v === null || v === undefined || isNaN(v)) ? 'NA' : Number(v).toFixed(d == null ? 2 : d); }
     function qfmt(v) {
         if (v === null || v === undefined || isNaN(v)) return 'NA';

@@ -183,7 +183,7 @@
       loEl = document.getElementById('mv-lo'), hiEl = document.getElementById('mv-hi'),
       barEl = document.getElementById('mv-bar');
 
-  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function esc(s) { return window.antEsc(s); }
 
   // ── colour ramps ──────────────────────────────────────────────────────
   function lerp(a, b, t) { return Math.round(a + (b - a) * t); }

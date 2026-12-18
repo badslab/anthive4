@@ -77,7 +77,7 @@
   var DB = {{ db_id|tojson }}, BASE = {{ browse_base|tojson }}, EMBEDDING = {{ (default_embedding or '')|tojson }};
   var API = '/api/databases/' + DB.split('/').map(encodeURIComponent).join('/') + '/de/';
   var current = null, rows = [], shown = 25, query = '';
-  function esc(text) { return String(text == null ? '' : text).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function esc(text) { return window.antEsc(text); }
   function enc(text) { return encodeURIComponent(text); }
   function pText(p) { return p == null ? 'n/a' : p === 0 ? '<span title="Smaller than the smallest adjusted p the study reports (below 1e-300); read the effect.">at floor</span>' : (p < 0.001 ? Number(p).toExponential(1) : Number(p).toFixed(3)); }
   function link(href, title, svg) { return '<a class="obs-plot-icon" href="' + esc(href) + '" title="' + esc(title) + '" target="_blank" rel="noopener">' + svg + '</a>'; }

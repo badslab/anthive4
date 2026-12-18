@@ -142,7 +142,7 @@
     function fold(text) {
       return String(text || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[_\-\/.,;:()]+/g, ' ').replace(/\s+/g, ' ').trim();
     }
-    function esc(text) { return String(text == null ? '' : text).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    function esc(text) { return window.antEsc(text); }
     rows.forEach(function (row) {
       row.hay = fold(row.display_name + ' ' + row.name + ' ' + row.study + '/' + row.experiment);
       row.lead = fold(row.display_name);
@@ -567,7 +567,7 @@
   var form = document.getElementById('bg-form'); if (!form) return;
   var input = document.getElementById('bg-gene'), stateEl = document.getElementById('bg-state'),
       results = document.getElementById('bg-results'), API = '/api';
-  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function esc(s) { return window.antEsc(s); }
   function setState(html, cls) { stateEl.style.display = ''; stateEl.className = 'gs-desc' + (cls ? ' ' + cls : ''); stateEl.innerHTML = html; }
 
   function linkFor(m) {

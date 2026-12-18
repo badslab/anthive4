@@ -395,9 +395,15 @@ def test_view_celltype_column(name, expected):
 
 # ── effect bar, ranked shifts, genes tab ───────────────────────────────────────
 
+def _ant_esc_script():
+    """base.html's window.antEsc, the one HTML escape the page scripts call (GitLab #95)."""
+    text = (_WEB_DIR / "templates" / "base.html").read_text(encoding="utf-8")
+    return re.search(r'<script id="ant-esc">(.*?)</script>', text, re.S).group(1)
+
+
 def _effect_bar_script():
     text = (_WEB_DIR / "templates" / "_effect_bar.html").read_text(encoding="utf-8")
-    return re.search(r"<script>(.*?)</script>", text, re.S).group(1)
+    return _ant_esc_script() + "\n" + re.search(r"<script>(.*?)</script>", text, re.S).group(1)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")

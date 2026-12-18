@@ -78,6 +78,7 @@ from index_freshness import (                                      # type: ignor
     FINGERPRINT_COLUMN, STALE_FINGERPRINT, build_fingerprint,
 )
 from metadata import parse_md_file                                 # type: ignore
+from sql_quote import sql_str                                       # type: ignore
 
 
 CACHE_DIRNAME = '_gene_stats_cache'
@@ -230,10 +231,6 @@ def build_dataset_inputs(entry, root: Path) -> Optional[DatasetInputs]:
 # ---------------------------------------------------------------------------
 
 
-def _sql_str(literal: str) -> str:
-    return "'" + str(literal).replace("'", "''") + "'"
-
-
 def _by_gene_source(inputs: DatasetInputs) -> str:
     """Return a SQL ``FROM`` expression for the per-gene layer.
 
@@ -242,7 +239,7 @@ def _by_gene_source(inputs: DatasetInputs) -> str:
     expression exposes ``(cell_id, gene_id, value)``.
     """
     if inputs.by_gene_parquet.exists():
-        return f"read_parquet({_sql_str(str(inputs.by_gene_parquet))})"
+        return f"read_parquet({sql_str(str(inputs.by_gene_parquet))})"
     safe = ''.join(c if c.isalnum() else '_' for c in inputs.layer)
     return f'"__layer__{safe}"'
 

@@ -98,6 +98,8 @@ and `lib/config.py` (anthive.yaml loader).
   `POST /internal/mcp/verify` (internal secret only; Caddy 403s
   `/api/internal/*`). The web UI's `/account/mcp` page consumes `/me/mcp`.
 - `_InternalSecretGuard`: a wrong `X-Anthive-Internal` is a 401 everywhere.
+- The admin rule (`_require_admin`, `_identity_is_admin`), the paper upload rule (`_require_uploader`) and the
+  internal secret lookup are thin wrappers over `lib/auth_rules.py`, which ant-mcp and ant-browse use too.
 - `/admin/rescan|release|restore|refresh-views`, every `/admin/*-cache/*` and
   `/admin/*-index/*` route, `/admin/api-config/*` and `POST /genesets/rescan`,
   `/module-variability/rescan`, `/catalogs/rescan` use
@@ -407,8 +409,8 @@ and `lib/config.py` (anthive.yaml loader).
 - Links a tool prints for the user's browser are absolute: `public_api_url`
   (`mcp.public_url` + `/api`, the Caddy prefix). Never print an API-relative URL.
 - Stored DE (`list_de_studies`, `de_study`, `gene_de`) is author or custom DE:
-  label it so, mark cell-level methods descriptive (`de_method_level`, the same
-  rule as the web UI's `_de_method_level`; keep the two in step) and never
+  label it so, mark cell-level methods descriptive (`de_method_level` from
+  `lib/de_labels.py`, the rule the web UI imports too) and never
   present it as replication. The all-datasets scan is cached an hour per caller.
 
 ## Hosts / ports

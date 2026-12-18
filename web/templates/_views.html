@@ -300,7 +300,7 @@ window.antViews = window.antViews || (function () {
   };
   var LOW_DETECTION_PCT = 5;
 
-  function esc(value) { return String(value == null ? '' : value).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function esc(value) { return window.antEsc(value); }
   function num(value, digits) { return value == null || isNaN(value) ? 'n/a' : Number(value).toFixed(digits == null ? 2 : digits); }
   function signed(value, digits) { return value == null || isNaN(value) ? 'n/a' : (value > 0 ? '+' : '') + Number(value).toFixed(digits == null ? 2 : digits); }
   function pfmt(value) {

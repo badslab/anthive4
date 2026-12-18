@@ -60,7 +60,7 @@ window.antEffectBar = window.antEffectBar || (function () {
     decade: { lfc: { max: 0.3, unit: 'log2 fold change per decade' }, sd: { max: 0.3, unit: 'SD of the donor score per decade' } },
     e4: { lfc: { max: 0.5, unit: 'log2 fold change per e4 allele' }, sd: { max: 0.5, unit: 'SD of the donor score per e4 allele' } }
   };
-  function esc(value) { return String(value == null ? '' : value).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function esc(value) { return window.antEsc(value); }
   function finite(value) { return value != null && !isNaN(value); }
   function shapeOf(facet) {
     var name = String(facet || '').replace(/^ant_/, '');

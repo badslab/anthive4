@@ -494,7 +494,7 @@ Optional mv_ctx keys:
     return null;
   }
 
-  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function esc(s) { return window.antEsc(s); }
 
   /**
    * Format a column name for display. Adds a bold label plus a facet pill for

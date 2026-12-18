@@ -42,6 +42,7 @@ import pandas as pd
 
 from anthive_db import portable_layer_views
 from scores_parquet import install_score_views
+from sql_quote import sql_str
 
 log = logging.getLogger('anthive.analytics')
 
@@ -585,11 +586,6 @@ def get_schema(conn: duckdb.DuckDBPyConnection) -> List[Dict[str, Any]]:
 
 # ── Query execution ────────────────────────────────────────────────────────────
 
-def _sql_str(value: str) -> str:
-    """Single-quoted SQL string literal with embedded quotes doubled."""
-    return "'" + str(value).replace("'", "''") + "'"
-
-
 _VIEW_PARQUET_RE = re.compile(r"read_parquet\(\s*'((?:[^']|'')+)'")
 
 
@@ -638,10 +634,10 @@ def _lockdown_connection(
     connection would lock every other connection on that file too.
     """
     unique_paths = sorted({str(p) for p in allowed_paths if p})
-    conn.execute(f"SET allowed_paths = [{', '.join(_sql_str(p) for p in unique_paths)}]")
+    conn.execute(f"SET allowed_paths = [{', '.join(sql_str(p) for p in unique_paths)}]")
     if allowed_directories:
         dirs = sorted({str(d) for d in allowed_directories if d})
-        conn.execute(f"SET allowed_directories = [{', '.join(_sql_str(d) for d in dirs)}]")
+        conn.execute(f"SET allowed_directories = [{', '.join(sql_str(d) for d in dirs)}]")
     conn.execute("SET enable_external_access = false")
     # The Python client resolves unknown table names against Python variables
     # in the calling frames (replacement scans); a query must see only the
@@ -677,8 +673,8 @@ def _open_analytics_connection(
         if temp_directory:
             # Spill under the configured tmp dir with a size cap (the default
             # is .tmp in the process cwd, up to 90% of the disk).
-            conn.execute(f"SET temp_directory = {_sql_str(temp_directory)}")
-            conn.execute(f"SET max_temp_directory_size = {_sql_str(max_temp_directory_size)}")
+            conn.execute(f"SET temp_directory = {sql_str(temp_directory)}")
+            conn.execute(f"SET max_temp_directory_size = {sql_str(max_temp_directory_size)}")
         allowed_directories: List[str] = []
         if db_url.startswith('s3://'):
             # httpfs is installed once by the connection pool; LOAD is idempotent.
@@ -693,20 +689,20 @@ def _open_analytics_connection(
             use_path_style = s3.get('use_path_style') or bool(ep_host)
             fields = [
                 "TYPE S3",
-                f"KEY_ID {_sql_str(s3.get('access_key_id') or '')}",
-                f"SECRET {_sql_str(s3.get('secret_access_key') or '')}",
+                f"KEY_ID {sql_str(s3.get('access_key_id') or '')}",
+                f"SECRET {sql_str(s3.get('secret_access_key') or '')}",
             ]
             if ep_host:
-                fields.append(f"ENDPOINT {_sql_str(ep_host)}")
+                fields.append(f"ENDPOINT {sql_str(ep_host)}")
             if s3.get('region'):
-                fields.append(f"REGION {_sql_str(s3['region'])}")
+                fields.append(f"REGION {sql_str(s3['region'])}")
             fields.append(f"USE_SSL {'true' if use_ssl else 'false'}")
             if use_path_style:
                 fields.append("URL_STYLE 'path'")
             conn.execute(f"CREATE OR REPLACE SECRET _s3 ({', '.join(fields)})")
             # The dataset's own folder in the bucket (its parquet sidecars).
             allowed_directories.append(db_url.rsplit('/', 1)[0] + '/')
-        conn.execute(f"ATTACH {_sql_str(db_url)} AS db (READ_ONLY)")
+        conn.execute(f"ATTACH {sql_str(db_url)} AS db (READ_ONLY)")
         conn.execute("USE db")
 
         session_views: List[Tuple[str, str]] = []
@@ -742,10 +738,10 @@ def _open_analytics_connection(
             where = ''
             if values:
                 where = (f' WHERE "{column}" IS NULL OR "{column}" NOT IN '
-                         f"({', '.join(_sql_str(value) for value in sorted(values))})")
+                         f"({', '.join(sql_str(value) for value in sorted(values))})")
             conn.execute(
                 f"CREATE OR REPLACE TEMP TABLE {view_name} AS "
-                f"SELECT * FROM read_parquet({_sql_str(pq_path)}){where}")
+                f"SELECT * FROM read_parquet({sql_str(pq_path)}){where}")
         lazy_views = session_views + [(name, path) for name, path in extra_views if name not in filtered]
 
         allowed = _dataset_sidecar_paths(conn, db_url)
@@ -767,7 +763,7 @@ def _open_analytics_connection(
         for view_name, pq_path in lazy_views:
             conn.execute(
                 f"CREATE OR REPLACE TEMP VIEW {view_name} AS "
-                f"SELECT * FROM read_parquet({_sql_str(pq_path)})"
+                f"SELECT * FROM read_parquet({sql_str(pq_path)})"
             )
         _install_schema_columns(conn)
         return conn
@@ -787,7 +783,7 @@ def _install_schema_columns(conn: duckdb.DuckDBPyConnection) -> None:
     names = sorted(name for name in published_relations(conn) if name != SCHEMA_COLUMNS_VIEW)
     if not names:
         names = ['']
-    in_list = ', '.join(_sql_str(name) for name in names)
+    in_list = ', '.join(sql_str(name) for name in names)
     conn.execute(
         f"CREATE OR REPLACE TEMP VIEW {SCHEMA_COLUMNS_VIEW} AS "
         f"SELECT table_name, column_name, data_type, column_index FROM ("

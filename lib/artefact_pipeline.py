@@ -42,6 +42,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import artefact_deposit as rules
+from checksum import sha256_file
 import artefacts
 import dataset_deposit
 from ingest_pipeline import ObjInfo, TransientError, delete_consumed, deposit_login, ensure_inside, writer_lock
@@ -129,14 +130,6 @@ DONOR_TEXT_CAP = 64 * 1024
 DONOR_SCAN_ENDINGS = ('.tsv', '.csv', '.tsv.gz', '.csv.gz', '.txt', '.json', '.parquet', '.xlsx', '.yaml', '.yml',
                       '.md')
 TOKEN_RE = __import__('re').compile(r'[A-Za-z0-9][A-Za-z0-9:_.\-]{2,}')
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, 'rb') as handle:
-        for chunk in iter(lambda: handle.read(SCAN_CHUNK), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 class ScanLimit(Exception):

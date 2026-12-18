@@ -6,34 +6,32 @@ import hashlib
 from pathlib import Path
 
 
-def calculate_sha256(file_path: Path, chunk_size: int = 8192) -> str:
-    """
-    Calculate SHA256 checksum of a file
+def sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
+    """Hex SHA256 of a file, read in chunks; the one definition (GitLab #95).
 
-    Processes file in chunks to handle large files efficiently.
+    Used by the ingest pipeline, the watcher's artefact publisher and h5ad merge, ant-sync, ant-ingest
+    and the library index.
 
     Args:
-        file_path: Path to file to checksum
-        chunk_size: Size of chunks to read (default 8KB)
+        path: File to hash.
+        chunk_size: Bytes read at a time (1 MiB); the digest does not depend on it.
 
     Returns:
-        Hexadecimal SHA256 checksum string
+        Lower-case hexadecimal SHA256 digest.
 
     Raises:
-        FileNotFoundError: If file doesn't exist
-        IOError: If file cannot be read
+        OSError: The file cannot be opened or read.
     """
-    sha256_hash = hashlib.sha256()
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(chunk_size), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
-    with open(file_path, "rb") as file:
-        # Read file in chunks to handle large files
-        while True:
-            chunk = file.read(chunk_size)
-            if not chunk:
-                break
-            sha256_hash.update(chunk)
 
-    return sha256_hash.hexdigest()
+def calculate_sha256(file_path: Path, chunk_size: int = 8192) -> str:
+    """Older name of ``sha256_file`` (same digest), kept for its callers."""
+    return sha256_file(file_path, chunk_size)
 
 
 def verify_checksum(file_path: Path, expected_checksum: str) -> bool:
