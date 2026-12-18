@@ -197,7 +197,27 @@ def write_manifest(
     *,
     prefix: str,
 ) -> Dict[str, Any]:
-    """Convenience: build + upload in one call (below the site's ``prefix``). Returns the manifest dict."""
+    """Convenience: build + upload in one call (below the site's ``prefix``). Returns the manifest dict.
+
+    Also registers the site in ``_shared/_sites/`` and writes ``<prefix>_catalog/shared_refs.json`` when the
+    site takes part in a shared bucket (:func:`write_shared_records`)."""
     manifest = build_manifest(data_folder)
     write_manifest_to_s3(manifest, s3_client, bucket, prefix=prefix)
+    write_shared_records(data_folder, s3_client, bucket)
     return manifest
+
+
+def write_shared_records(data_folder: Path, s3_client, bucket: str, cfg: Dict[str, Any] = None) -> str:
+    """The site registry record and the shared reference list (doc/DESIGN_shared_bucket.md), written with the
+    manifest: only by a site with ``shared_bucket.enabled`` or with ``.md`` files that name a shared folder.
+    A failure is reported, never raised (the manifest is written already); returns a one-line status."""
+    import shared_data  # noqa: PLC0415
+    try:
+        body = shared_data.write_site_records(Path(data_folder), s3_client, bucket, cfg)
+    except Exception as exc:  # noqa: BLE001 - the gc fails closed on a missing or old list
+        message = f'shared refs not written ({exc}); `ant shared gc` stays blocked until they are'
+        print(f'WARNING: {message}')
+        return message
+    if body is None:
+        return 'shared refs: this site does not share datasets (nothing written)'
+    return f'shared refs: {len(body["folders"])} folder(s) referenced'

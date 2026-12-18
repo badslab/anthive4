@@ -438,7 +438,8 @@ class S3Gate:
         self._verify(key, sha256, len(body))
         return True
 
-    def upload_shared(self, path: Any, key: str, sha256: str, size: int, **transfer: Any) -> bool:
+    def upload_shared(self, path: Any, key: str, sha256: str, size: int,
+                      extra_metadata: Optional[Dict[str, str]] = None, **transfer: Any) -> bool:
         """Upload a local file to a free ``_shared/`` key (HEAD first, then a HEAD after that checks size and
         sha256; the ETag check against the local file is the caller's). False when the same content is
         already there."""
@@ -446,12 +447,14 @@ class S3Gate:
             raise GateRefused(key, 'not a data key')
         if not self._require_absent(key, sha256):
             return False
-        self.s3.upload_file(str(path), self.bucket, key, ExtraArgs={'Metadata': {'sha256': sha256}}, **transfer)
+        metadata = {**(extra_metadata or {}), 'sha256': sha256}
+        self.s3.upload_file(str(path), self.bucket, key, ExtraArgs={'Metadata': metadata}, **transfer)
         self._verify(key, sha256, size)
         return True
 
     def copy_into_shared(self, source_key: str, key: str, sha256: str, size: int, source_etag: str,
-                         single_copy_max: int = 5 * 1024 ** 3) -> bool:
+                         single_copy_max: int = 5 * 1024 ** 3,
+                         extra_metadata: Optional[Dict[str, str]] = None) -> bool:
         """Server-side copy of ``source_key`` (pinned to ``source_etag``) to a free ``_shared/`` key, with the
         sha256 the caller computed from the local file that matches the source. False when already there."""
         if self.check_shared_write(key) != 'data':
@@ -460,11 +463,12 @@ class S3Gate:
             return False
         source = {'Bucket': self.bucket, 'Key': source_key}
         condition = f'"{source_etag.strip(chr(34))}"'
+        metadata = {**(extra_metadata or {}), 'sha256': sha256}
         if size <= single_copy_max:
-            self.s3.copy_object(Bucket=self.bucket, Key=key, CopySource=source, Metadata={'sha256': sha256},
+            self.s3.copy_object(Bucket=self.bucket, Key=key, CopySource=source, Metadata=metadata,
                                 MetadataDirective='REPLACE', CopySourceIfMatch=condition)
         else:
-            self.s3.copy(source, self.bucket, key, ExtraArgs={'Metadata': {'sha256': sha256},
+            self.s3.copy(source, self.bucket, key, ExtraArgs={'Metadata': metadata,
                                                              'MetadataDirective': 'REPLACE',
                                                              'CopySourceIfMatch': condition})
         self._verify(key, sha256, size)

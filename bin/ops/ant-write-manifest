@@ -42,7 +42,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 _LIB_DIR = _SCRIPT_DIR.parent.parent / 'lib'
 sys.path.insert(0, str(_LIB_DIR))
 
-from catalog_manifest import build_manifest, manifest_key, write_manifest_to_s3  # noqa: E402
+from catalog_manifest import build_manifest, manifest_key, write_manifest_to_s3, write_shared_records  # noqa: E402
 from config import get_catalog_prefix, get_config, get_data_folder  # noqa: E402
 
 
@@ -112,8 +112,11 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 0
 
-    key = write_manifest_to_s3(manifest, _s3_client(s3_cfg), bucket, prefix=prefix)
+    client = _s3_client(s3_cfg)
+    key = write_manifest_to_s3(manifest, client, bucket, prefix=prefix)
     print(f'uploaded s3://{bucket}/{key}: {summary}', file=sys.stderr)
+    # the site registry record and the shared reference list travel with the manifest (lib/shared_data.py)
+    print(write_shared_records(data_folder, client, bucket, cfg), file=sys.stderr)
     return 0
 
 

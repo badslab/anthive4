@@ -241,6 +241,8 @@ def cmd_rollback(args) -> int:
               file=sys.stderr)
         return 1
     try:
+        from durable_io import break_hard_link  # noqa: PLC0415
+        break_hard_link(duckdb_path)          # a hard-linked duckdb gets its own inode before the write
         con = duckdb.connect(str(duckdb_path), read_only=False)
         try:
             for _, row in to_drop.iterrows():

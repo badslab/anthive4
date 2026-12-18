@@ -295,6 +295,11 @@ class DEWriter:
     # ── connection open ───────────────────────────────────────────────────────
 
     def _open_with_release_retry(self) -> duckdb.DuckDBPyConnection:
+        from durable_io import break_hard_link  # noqa: PLC0415
+        # a hard-linked duckdb (adopted from another site's store) gets its own inode before the write
+        if break_hard_link(self.duckdb_path) and self.ant_serve_url and self.db_id and not self._released_db:
+            _get_post_ant_serve()(self.ant_serve_url, f'/admin/release/{self.db_id}', on_failure='warn')
+            self._released_db = True
         try:
             return duckdb.connect(str(self.duckdb_path), read_only=False)
         except duckdb.IOException as exc:

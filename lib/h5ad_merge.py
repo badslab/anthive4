@@ -465,6 +465,7 @@ class H5adMerger:
         if kept:
             result.warnings.append(f'{", ".join(kept)} changed in the duckdb while the merge ran; they stay pending '
                                    f'for the next merge')
+        self._detach_shared(md, result.warnings)
         h5ad_ok = self._push(md.with_suffix('.h5ad'), meta['sha_after'], result.warnings)
         self._push(md.with_suffix('.duckdb'), None, result.warnings)
         if not h5ad_ok:
@@ -523,6 +524,10 @@ class H5adMerger:
         kept: List[str] = []
         released = False
         with writer_lock(duckdb_path, timeout=600):
+            from durable_io import break_hard_link  # noqa: PLC0415
+            if break_hard_link(duckdb_path) and self.api is not None:
+                self.api.post_with_retry(f'/admin/release/{db_id}')
+                released = True
             try:
                 connection = duckdb.connect(str(duckdb_path), read_only=False)
             except duckdb.IOException as exc:
@@ -568,6 +573,18 @@ class H5adMerger:
             return False
         self._push(sidecar, None, warnings)
         return True
+
+    def _detach_shared(self, md: Path, warnings: List[str]) -> None:
+        """A dataset served from a shared folder gets its own copy before the push (lib/shared_data.py): the
+        merged h5ad and duckdb go below this site's prefix, never into ``_shared/``. The new h5ad makes the
+        pointer stale, so normally only the ``shared_folder`` key leaves the ``.md``."""
+        import shared_data  # noqa: PLC0415
+        try:
+            shared_data.detach_for_push(md, self.store_root, self.s3, self.bucket, self.catalog_prefix,
+                                        [md.with_suffix('.h5ad'), md.with_suffix('.duckdb')],
+                                        endpoint=self.s3_endpoint or '', log=self.log)
+        except Exception as exc:  # noqa: BLE001 - the push below still goes to the own prefix
+            warnings.append(f'the own copy of the shared dataset could not be made ({exc})')
 
     def _push(self, path: Path, sha: Optional[str], warnings: List[str]) -> bool:
         """Upload one store file to the catalog with its sha256; verified by HEAD (size and sha256)."""

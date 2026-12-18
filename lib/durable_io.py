@@ -124,3 +124,35 @@ def durable_replace(source: PathLike, target: PathLike) -> None:
     fsync_dir(target.parent)
     if source.parent != target.parent:
         fsync_dir(source.parent)
+
+
+def break_hard_link(path: PathLike) -> bool:
+    """Give ``path`` its own inode when another name shares it (``st_nlink > 1``), before an in-place writer
+    (DuckDB opened read-write) touches it: copy the file next to it under a unique name, fsync, rename the
+    copy over ``path``. The other names keep the old inode untouched (the hard-link invariant of lib/CLAUDE.md;
+    a dataset adopted from another site's store on the same host, doc/DESIGN_shared_bucket.md, or an archived
+    version). Returns True when a copy was made, False when ``path`` was already the only name (or is absent).
+
+    The caller holds the file's writer lock; a reader that has the old inode open keeps reading the old
+    content until it reopens the name (ant-serve: release and restore around the write).
+    """
+    import shutil  # noqa: PLC0415
+
+    target = Path(path)
+    try:
+        info = target.stat()
+    except FileNotFoundError:
+        return False
+    if info.st_nlink <= 1:
+        return False
+    handle, temp_name = tempfile.mkstemp(prefix=f'.{target.name}.', suffix='.unlink', dir=str(target.parent))
+    os.close(handle)
+    temp = Path(temp_name)
+    try:
+        shutil.copy2(target, temp)
+        os.chmod(temp, info.st_mode & 0o7777)
+        durable_replace(temp, target)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+    return True

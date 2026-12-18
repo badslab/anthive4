@@ -136,6 +136,7 @@ import mus
 import plotting
 import analytics
 import scores_parquet as scores_parquet_lib
+import shared_data
 
 
 # ── Canonical-column back-compat alias ────────────────────────────────────────
@@ -424,6 +425,9 @@ class ConnectionPool:
             allowed = list(self.allowed_directories)
             if db_key.startswith('s3://'):
                 self._configure_s3(conn)
+                # the dataset's own folder (its parquet sidecars): below the site's prefix, or a shared
+                # folder below _shared/ (lib/shared_data.py) outside it
+                allowed.append(db_key.rsplit('/', 1)[0] + '/')
             else:
                 # Parquet sidecars sit next to the .duckdb and are read via
                 # their resolved path, which may be outside the data folder
@@ -920,11 +924,33 @@ class DatabaseRegistry:
                     keys.add(key[len(list_prefix):])
         return keys
 
-    def _s3_head_size(self, s3_client, rel: Path) -> Optional[int]:
-        """ContentLength of an S3 object (relative key), or None if absent."""
+    def _s3_shared_duckdb_keys(self, s3_client) -> set:
+        """Every ``.duckdb`` key below ``_shared/`` (the shared dataset folders, lib/shared_data.py), from one
+        paginated listing; full keys."""
         bucket = self._s3_config['bucket']
+        keys = set()
+        paginator = s3_client.get_paginator('list_objects_v2')
+        for page in paginator.paginate(Bucket=bucket, Prefix=shared_data.s3_gate.SHARED_ROOT):
+            for obj in page.get('Contents', []):
+                if obj['Key'].endswith('.duckdb'):
+                    keys.add(obj['Key'])
+        return keys
+
+    def _dataset_s3_key(self, db_id: str, rel: Path) -> str:
+        """The S3 key of a dataset file: in the dataset's shared folder when the scan served it from one,
+        else ``<s3.prefix>/<rel>``."""
+        folder = (self._db_extra.get(db_id) or {}).get('shared_folder')
+        if folder:
+            return shared_data.object_key(folder, Path(rel).name)
         prefix = (self._s3_config.get('prefix') or '').strip('/')
-        key = f"{prefix}/{rel}" if prefix else str(rel)
+        return f"{prefix}/{rel}" if prefix else str(rel)
+
+    def _s3_head_size(self, s3_client, rel: Path, key: Optional[str] = None) -> Optional[int]:
+        """ContentLength of an S3 object (relative key, or the full ``key``), or None if absent."""
+        bucket = self._s3_config['bucket']
+        if key is None:
+            prefix = (self._s3_config.get('prefix') or '').strip('/')
+            key = f"{prefix}/{rel}" if prefix else str(rel)
         try:
             resp = s3_client.head_object(Bucket=bucket, Key=key)
             return int(resp['ContentLength'])
@@ -989,7 +1015,7 @@ class DatabaseRegistry:
             if s3_enabled:
                 if s3_client is None:
                     s3_client = self._make_s3_client()
-                size = self._s3_head_size(s3_client, rel)
+                size = self._s3_head_size(s3_client, rel, self._dataset_s3_key(db_id, rel))
                 if size is not None:
                     out.append({'kind': kind, 'filename': rel.name,
                                 'size_bytes': size, 'source': 's3'})
@@ -1075,11 +1101,10 @@ class DatabaseRegistry:
         if not self._s3_config.get('bucket'):
             return None
         client = self._make_s3_client()
-        if self._s3_head_size(client, rel) is None:
+        key = self._dataset_s3_key(db_id, rel)
+        if self._s3_head_size(client, rel, key) is None:
             return None
         bucket = self._s3_config['bucket']
-        prefix = (self._s3_config.get('prefix') or '').strip('/')
-        key = f"{prefix}/{rel}" if prefix else str(rel)
         url = client.generate_presigned_url(
             'get_object',
             Params={'Bucket': bucket, 'Key': key,
@@ -1236,15 +1261,37 @@ class DatabaseRegistry:
         # documents, index.md / README.md and inactive datasets). ant-stack
         # check counts datasets with the same helper.
         from h5adstore import catalog_dataset_mds  # noqa: PLC0415
+        shared_keys: Optional[set] = None
+
+        def shared_has(key: str) -> bool:
+            nonlocal shared_keys
+            if shared_keys is None:
+                try:
+                    shared_keys = self._s3_shared_duckdb_keys(self._make_s3_client())
+                except Exception as exc:  # boto3 raises many types; S3 is optional
+                    log.warning("S3 listing of the shared folders failed; shared datasets skipped: %s", exc)
+                    shared_keys = set()
+            return key in shared_keys
+
         for _item, resolved_item, rel_path in catalog_dataset_mds(self.data_folder):
             local_duckdb = resolved_item.with_suffix('.duckdb')
+            shared_folder = None
             if local_duckdb.exists():
                 db_url = str(local_duckdb)
             elif s3_enabled:
-                duckdb_rel = rel_path.with_suffix('.duckdb')
-                if not s3_has(duckdb_rel):
-                    continue  # not on S3 either
-                db_url = self._build_s3_url(duckdb_rel)
+                # a live shared_folder pointer (lib/shared_data.py) serves the dataset from its shared folder
+                pointer = shared_data.read_pointer(resolved_item, self.data_folder)
+                if pointer.live:
+                    shared_key = shared_data.object_key(pointer.folder.key, resolved_item.stem + '.duckdb')
+                    if not shared_has(shared_key):
+                        continue
+                    shared_folder = pointer.folder.key
+                    db_url = f"s3://{self._s3_config['bucket']}/{shared_key}"
+                else:
+                    duckdb_rel = rel_path.with_suffix('.duckdb')
+                    if not s3_has(duckdb_rel):
+                        continue  # not on S3 either
+                    db_url = self._build_s3_url(duckdb_rel)
             else:
                 continue  # no .duckdb available locally or on S3
 
@@ -1263,6 +1310,8 @@ class DatabaseRegistry:
                 'file_id': file_id,
                 'rel_path': str(rel_path.with_suffix('.duckdb')),
             }
+            if shared_folder:
+                db_extra[db_id]['shared_folder'] = shared_folder
 
         self._db_md_bases = md_bases
         self._db_extra = db_extra
@@ -13238,6 +13287,8 @@ def refresh_views(db_id: str):
         raise HTTPException(503, detail=f"could not release {db_id} from pool: {release_result}")
 
     try:
+        from durable_io import break_hard_link  # noqa: PLC0415
+        break_hard_link(duckdb_path)          # a hard-linked duckdb gets its own inode before the write
         conn = _duckdb.connect(str(duckdb_path), read_only=False)
         try:
             rebuilt = []

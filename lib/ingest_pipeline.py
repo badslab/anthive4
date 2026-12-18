@@ -1942,6 +1942,19 @@ class Pipeline:
         store_h5ad = store_dir / f'{item.basename}{H5AD_SUFFIX}'
         store_mus = store_dir / f'{item.basename}{MUS_SUFFIX}'
         try:
+            # a dataset served from a shared folder gets its own copy first (copy-on-write,
+            # lib/shared_data.py): nothing is written below _shared/, the .md loses shared_folder
+            import shared_data  # noqa: PLC0415
+            store_md = store_dir / f'{item.basename}.md'
+            pushing = [path for path in [store_h5ad if include_h5ad else None, store_dir / f'{item.basename}.duckdb',
+                                         *store_dir.glob(f'{item.basename}.layer.*.parquet'),
+                                         store_dir / f'{item.basename}.de.parquet'] if path is not None]
+            if shared_data.detach_for_push(store_md, cfg.store_root, self.s3, cfg.bucket, cfg.catalog_prefix,
+                                           pushing, endpoint=cfg.s3_endpoint or '', log=self.log):
+                for path in (store_md, store_mus):
+                    if str(path) in outcome.written:
+                        outcome.written[str(path)] = sha256_file(path)
+                self._update_resume(item, written=dict(outcome.written))
             if include_h5ad:
                 key = self._catalog_key(item, store_h5ad.name)
                 self._upload(store_h5ad, key, outcome.sha256)

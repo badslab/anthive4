@@ -519,6 +519,9 @@ def main() -> int:
             time.sleep(0.3)
 
         try:
+            if not args.dry_run:
+                from durable_io import break_hard_link  # noqa: PLC0415
+                break_hard_link(path)        # a hard-linked duckdb gets its own inode before the write
             con = duckdb.connect(str(path), read_only=args.dry_run)
         except duckdb.IOException as exc:
             _eprint(f"  cannot open {'r/o' if args.dry_run else 'r/w'} "

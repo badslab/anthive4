@@ -1718,9 +1718,13 @@ class ArtefactPublisher:
         """Upload the dataset's duckdb to the catalog with its sha256, under the dataset's writer lock (no annotator
         writes during the hash and upload), and verify size and sha256 by HEAD."""
         from ingest_pipeline import _transfer_config  # noqa: PLC0415
+        import shared_data  # noqa: PLC0415
         path = md.with_suffix('.duckdb')
         key = f'{self.dataset_catalog_prefix}{md.parent.relative_to(self.store_root).as_posix()}/{path.name}'
         try:
+            # a dataset served from a shared folder gets its own copy first (lib/shared_data.py)
+            shared_data.detach_for_push(md, self.store_root, self.s3, self.bucket, self.dataset_catalog_prefix,
+                                        [path], log=self.log)
             with writer_lock(path, timeout=600):
                 sha = sha256_file(path)
                 size = path.stat().st_size

@@ -308,6 +308,8 @@ def build_gene_bins(duckdb_path: Path, default_layer_key: str) -> int:
     """
     safe_key = _sanitize_identifier(default_layer_key)
 
+    from durable_io import break_hard_link  # noqa: PLC0415
+    break_hard_link(duckdb_path)              # a hard-linked duckdb gets its own inode before the write
     conn = duckdb.connect(str(duckdb_path), read_only=False)
     try:
         # Determine whether the layer is Parquet-backed or in-DuckDB table.
@@ -749,6 +751,8 @@ def cleanup_wal(duckdb_path: Path, report: DuckDBCheckReport):
     report.info.append(f"Found WAL file: {wal_path.name} ({format_size(wal_size)})")
 
     try:
+        from durable_io import break_hard_link  # noqa: PLC0415
+        break_hard_link(duckdb_path)          # a hard-linked duckdb gets its own inode before the write
         conn = duckdb.connect(str(duckdb_path), read_only=False)
         conn.execute("CHECKPOINT")
         conn.close()
