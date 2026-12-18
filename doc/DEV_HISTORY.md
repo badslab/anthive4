@@ -305,7 +305,7 @@ pages resolve).
 - Tests: `tests/test_web_journal.py`. Local write checks against a scratch API need the rerouted request to drop
   `Origin` and `Sec-Fetch-*` (the API's cross-site guard refuses a POST whose Origin is the :8081 page).
 
-### Unreleased
+### 2.52.2
 
 - 2026-12-18: the front door (`/home`, and `/` when it shows the front door) has an animated logo, an ant marching
   over scrolling hex cells (`web/anthive_logo_animated.svg`, CSS animations only, no script). Shown as an `<img>` data
@@ -394,6 +394,7 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
 Measured timings and release notes that explained a rule in bin/api/CLAUDE.md; the rules stay there.
 
 - 2.52.1, scratch check of 2.52.0 (2026-12-18): two scratch sites on a local MinIO ran publish, adopt (hard links), drop-own-copy, an annotation on the adopted duckdb (hard link broken first) and the push that detaches (own copy below site-b/, shared folder unchanged), and the gate from a prefixed and a root site; it found two missing script dependencies (ant-stack: boto3; ant-shared drop-own-copy: numpy through dataset_deposit). tests/test_script_header_boto3.py now fails on a bin/ script that imports boto3 without declaring it.
+- 2.52.2 (2026-12-18): `auth.smtp.subject` in ant-stack (requested by the management session: intern and anthive.bdslab.org share one Migadu mailbox, so their Authelia mails need different subjects).
 - Facet result caches (2.44): with an LRU smaller than facets x scopes, each `/genes/{g}/facet-effects`
   recomputed everything, 25 s warm and 170 s cold. Hence `FAMILY_CACHE_ENTRIES`.
 - Warm-up gate (2.46.1): the 503 `warming_up` answer of the cross-dataset facet routes was added because the
