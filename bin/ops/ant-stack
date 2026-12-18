@@ -2842,6 +2842,7 @@ def check(site: dict, running: bool = False) -> list[str]:
         _warn("auth.mode none: NO LOGIN. Admin features are off and only access: public datasets are "
               "served (unless auth.internal_requires_auth is false).")
     _check_internal_access(site)
+    problems += _check_dataset_status(site)
     _check_ui(site)
     _check_home_collection(site)
     if site['auth']['mode'] == 'trusted-proxy' and site['ports']['bind'] not in ('127.0.0.1', '::1'):
@@ -3042,6 +3043,96 @@ def _check_internal_access(site: dict) -> None:
         _say(line)
     if warning:
         _warn(warning)
+
+
+def _restricted_datasets(store: Path, site: dict) -> tuple[list[str], list[str]]:
+    """(dataset paths with a restricted agreement, those of them with access: public) of an h5adstore, with the
+    site's dataset_agreements (site.yaml ``anthive:`` passthrough, else the defaults; doc/DESIGN_dataset_status.md).
+    A dataset without an agreement is in neither list."""
+    if str(REPO / 'lib') not in sys.path:
+        sys.path.insert(0, str(REPO / 'lib'))
+    import mus  # noqa: PLC0415  (pure python, yaml only)
+    import dataset_status  # noqa: PLC0415  (pure python, yaml only)
+    agreements = dataset_status.known_agreements(site.get('anthive') or {})
+    restricted: list[str] = []
+    public: list[str] = []
+    for _item, md, rel in _catalog_dataset_mds(store):
+        if any(part.startswith('.') for part in rel.parts):
+            continue
+        try:
+            annotation = mus.resolve_annotation(md.with_suffix('.h5ad'), root=store)
+        except Exception:  # noqa: BLE001 - an unreadable sidecar has no stated agreement
+            continue
+        status = dataset_status.status_summary(annotation, agreements=agreements)
+        if status['agreement_class'] == dataset_status.CLASS_RESTRICTED:
+            name = str(rel.with_suffix(''))
+            restricted.append(name)
+            if status['visibility'] == dataset_status.VISIBILITY_PUBLIC:
+                public.append(name)
+    return sorted(restricted), sorted(public)
+
+
+def _site_open_to_anonymous(site: dict) -> bool:
+    return site['auth']['mode'] == 'none' or not bool(site['auth'].get('internal_requires_auth', True))
+
+
+def restricted_data_problems(site: dict, restricted: list[str] | None, public: list[str] | None) -> list[str]:
+    """Problems and advice for data under a restricted agreement (synapse, vib, mta, ...) on a site that people
+    without a login can reach (doc/DESIGN_dataset_status.md). ``restricted`` None means the store could not be
+    read: then a site without login, with ``internal_requires_auth: false`` or with shared logins gets a static
+    advice. Problems: restricted datasets with ``access: public`` (served to anyone on every site), and restricted
+    datasets on a site with ``auth.mode: none`` or ``auth.internal_requires_auth: false``. Advice: restricted
+    datasets on ``auth.mode: basic`` (shared logins)."""
+    mode = site['auth']['mode']
+    out: list[str] = []
+    if restricted is None:
+        if _site_open_to_anonymous(site) or mode == 'basic':
+            out.append(Problem(
+                "the store cannot be read here, so `check` cannot see which datasets are under a restricted "
+                "agreement (synapse, vib, mta, ...). This site is reachable without a personal login (auth.mode "
+                f"{mode}{', auth.internal_requires_auth false' if not site['auth'].get('internal_requires_auth', True) else ''}"
+                "): make sure its agreements allow that, or keep restricted datasets off this store",
+                id='restricted_data_unchecked', scope=ADVICE_SCOPE))
+        return out
+
+    def names(items: list[str]) -> str:
+        return ', '.join(items[:5]) + (f" and {len(items) - 5} more" if len(items) > 5 else '')
+
+    if public:
+        out.append(Problem(
+            f"{len(public)} dataset(s) are access: public under a restricted agreement and are served to anyone who "
+            f"can reach this site: {names(public)}. Set access=internal in their .h5ad.mus, or correct the agreement",
+            id='restricted_data_public'))
+    if restricted and _site_open_to_anonymous(site):
+        if not site['auth'].get('internal_requires_auth', True):
+            how = ("auth.internal_requires_auth is false, so they are served to visitors without a login"
+                   + (" (and auth.mode none: nobody logs in)" if mode == 'none' else ''))
+        else:
+            how = ("auth.mode none: a site without login. They are hidden from visitors while access is internal, "
+                   "but the data sit on a public website")
+        out.append(Problem(
+            f"{len(restricted)} dataset(s) under a restricted agreement on this site: {how}. Check that the "
+            f"agreements allow it, or remove them from data.h5adstore ({names(restricted)})",
+            id='restricted_data_anonymous'))
+    elif restricted and mode == 'basic':
+        out.append(Problem(
+            f"auth.mode basic: {len(restricted)} dataset(s) under a restricted agreement are seen by everyone who has "
+            f"a shared login, so the agreement must cover all of them ({names(restricted)})",
+            id='restricted_data_shared_logins', scope=ADVICE_SCOPE))
+    return out
+
+
+def _check_dataset_status(site: dict) -> list[str]:
+    """restricted_data_problems for the site's store (doc/DESIGN_dataset_status.md)."""
+    store = site['_h5adstore']
+    if not store or not store.is_dir():
+        return restricted_data_problems(site, None, None)
+    try:
+        restricted, public = _restricted_datasets(store, site)
+    except Exception as exc:  # noqa: BLE001 - a store that cannot be walked gets the static advice
+        _warn(f"could not read the dataset status of {store}: {exc}")
+        return restricted_data_problems(site, None, None)
+    return restricted_data_problems(site, restricted, public)
 
 
 def published_summary(site: dict) -> str:

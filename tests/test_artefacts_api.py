@@ -80,6 +80,8 @@ _SERVE_WANTED = {
     # GET /search (API 2.48): artefacts and collections under the same rules
     'search_catalog', '_catalog_gene_index', '_CATALOG_GENE_INDEX', '_CATALOG_GENE_INDEX_LOCK',
     '_search_facets', '_ui_settings', '_UI_SETTINGS', 'list_databases',
+    # dataset status (doc/DESIGN_dataset_status.md)
+    '_STATUS_FILTER_DESC', '_status_filters', '_collection_status_mix',
 }
 
 USER = {'Remote-User': 'alice', 'Remote-Groups': 'users'}
@@ -175,7 +177,8 @@ def _serve(store: Path, auth_mode: str = 'authelia', requires_auth: bool = True,
         'contextmanager': contextmanager, 'log': logging.getLogger('test-artefacts-api'),
         'get_auth_settings': lambda cfg_arg=None: {'mode': auth_mode, 'admins': set()},
         'get_internal_requires_auth': lambda cfg_arg=None: requires_auth,
-        'dataset_access': dataset_access, 'parse_md_file': parse_md_file, 'time': time,
+        'dataset_access': dataset_access, 'dataset_status_lib': __import__('dataset_status'),
+        'parse_md_file': parse_md_file, 'time': time,
         'ConnectionPool': object, 'EvictedDatabaseError': RuntimeError,
         'help_content': help_content, 'get_ui_settings': lambda cfg_arg=None: {},
         'facet_hidden_by_config': lambda facet, visible: bool(visible) and facet not in visible,

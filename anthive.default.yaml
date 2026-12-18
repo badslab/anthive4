@@ -99,6 +99,23 @@ datasets_upload_max_gb: 200
 datasets_auto_publish_public: false
 # Access level a new dataset gets when its annotation does not say.
 datasets_default_access: internal
+# Dataset status (doc/DESIGN_dataset_status.md): the known values of the
+# annotation keys `agreement` (the terms we hold the data under) and `owner`
+# (the lab that answers for the data). Each agreement has a class, open or
+# restricted; an agreement outside this list counts as restricted. Values are
+# compared in lower case with spaces and hyphens as `_`. Another value is a
+# curation warning, never an error. A site that sets one of these keys lists
+# the full set: the mapping and the list replace the defaults.
+# Env: ANTHIVE_DATASET_AGREEMENTS (open=open,synapse=restricted),
+# ANTHIVE_DATASET_OWNERS (comma separated).
+dataset_agreements:
+  open: open             # published under an open licence; license: holds the SPDX id
+  cellxgene: open        # downloaded from CellxGene Discover
+  synapse: restricted    # Synapse / AD Knowledge Portal data use agreement (ROSMAP and anything joined from it)
+  vib: restricted        # VIB owned in-house data
+  kuleuven: restricted   # KU Leuven owned data (e.g. a KU Leuven lab outside VIB)
+  mta: restricted        # another MTA or data sharing agreement; agreement_ref names it
+dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit]
 # Dataset deposits through the API (doc/DESIGN_dataset_ingestion.md, section
 # 22): a signed-in depositor gets presigned upload URLs for exact keys under
 # ingest_watch.prefix (no S3 keys of their own), and the S3 watcher checks and

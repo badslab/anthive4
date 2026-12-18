@@ -298,7 +298,8 @@ def make_h5ad(path: Path, n_cells: int = 6, seed: int = 0, extra_obs: Optional[s
 def sidecar_text(sha: str, **extra: str) -> str:
     fields = {'organism': 'human', 'tissue': 'brain', 'cell_type': 'microglial cell', 'technology': '10x_chromium',
               'suspension_type': 'nucleus', 'access': 'internal', 'source': 'external', 'sha256': sha,
-              'title': 'Watch test microglia', 'data_use': 'open', 'license': 'CC-BY-4.0'}
+              'title': 'Watch test microglia', 'data_use': 'open', 'license': 'CC-BY-4.0',
+              'agreement': 'open', 'owner': 'de_strooper'}
     fields.update(extra)
     return ''.join(f'{key}={value}\n' for key, value in fields.items() if value is not None)
 

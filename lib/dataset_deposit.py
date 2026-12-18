@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+import dataset_status
 import s3_gate
 from ingest_pipeline import (DE_DATA_EXTS, H5AD_SUFFIX, MUS_SUFFIX, delete_consumed, parse_sidecar_text,
                              valid_segment)
@@ -789,6 +790,38 @@ def facet_registry_for_vocab() -> List[Dict[str, Any]]:
     return facets
 
 
+def dataset_status_for_vocab() -> Dict[str, Any]:
+    """The known agreements (with their class) and owners of this site, for ``vark datasets init``
+    (doc/DESIGN_dataset_status.md)."""
+    import mus  # noqa: PLC0415
+
+    return {
+        'agreements': dataset_status.known_agreements(),
+        'owners': dataset_status.known_owners(),
+        'classes': {'open': 'may be public (access=public)', 'restricted': 'stays access=internal'},
+        'forms': {key: mus.FIELD_FORMS[key]['form'] for key in dataset_status.STATUS_KEYS},
+        'matching': 'case-insensitive; spaces and - become _',
+        'unlisted': 'an agreement or owner outside these lists is a warning; such an agreement counts as restricted',
+        'visibility': 'private (access=internal) or public (access=public), shown on the dataset page',
+    }
+
+
+def _sidecar_status_findings(sidecar: Mapping[str, Any], update: bool) -> Tuple[List[str], List[str]]:
+    """(errors, warnings) of a deposited sidecar's status keys. ``access=public`` with a restricted or unlisted
+    agreement is an error (refused at complete). The missing agreement and owner are reported as holds by the
+    caller; an update only checks the keys its sidecar states (the store's values stay)."""
+    errors: List[str] = []
+    warnings: List[str] = []
+    for finding in dataset_status.findings(sidecar):
+        code = finding['code']
+        if code in ('agreement_missing', 'owner_missing', 'open_without_license'):
+            continue        # said by the holds (agreement_unknown, owner_unknown, licence_unknown) or kept by an update
+        if update and code == 'public_restricted' and not sidecar.get('access'):
+            continue
+        (errors if finding['level'] == dataset_status.ERROR else warnings).append(finding['message'])
+    return errors, warnings
+
+
 def clean_note(note: Any, limit: int = 300) -> str:
     """One line of plain text: control characters and newlines become spaces, YAML document markers go."""
     text = ''.join(char if char.isprintable() else ' ' for char in str(note or ''))
@@ -1068,13 +1101,19 @@ class DepositService:
                 'data_use': ('open or controlled; missing or controlled: a warning, never held (data use agreements apply '
                              'to the whole server: everyone with access to it sees every dataset)'),
                 'license': 'an SPDX id (CC-BY-4.0, CC0-1.0, ...) or in-house; missing: held',
+                'agreement': ("the terms the data are held under, one of dataset_status.agreements; missing: held "
+                              '(agreement_unknown); another value: a warning, it counts as restricted; '
+                              'access=public with a restricted agreement is refused'),
+                'agreement_ref': 'optional free text naming the agreement (mta partner and contract, Synapse study id)',
+                'owner': ("the lab that answers for the data, one of dataset_status.owners; missing: held "
+                          '(owner_unknown); another value: a warning'),
                 'depositor': 'ignored for identity on this route: the Anthive login of the depositor is recorded',
                 'depositor_email': 'ignored for identity on this route (the login e-mail is used)',
                 'update_of': '<db_id> of the dataset this deposit replaces; required for an update (give it in the '
                              'deposit request too; the request value wins)',
                 'previous_sha256': 'optional: sha256 of the published h5ad this deposit replaces',
-                'override_<key>': 'true lets an update replace the curated value of <key> (access and license '
-                                  'are never replaced automatically; a data_use change is applied without it, '
+                'override_<key>': 'true lets an update replace the curated value of <key> (access, license, '
+                                  'agreement, agreement_ref and owner are never replaced automatically; a data_use change is applied without it, '
                                   'with a changelog line and a caveat)',
                 'doi, pmid, year, journal, paper_title, authors': 'used for index.md of a new group when no '
                                                                   'index.md is deposited',
@@ -1119,6 +1158,7 @@ class DepositService:
                                            'equals': {'group': 'data_project'},
                                            'group_id': {'length': 3, 'unique_in_store': True}},
                          'template': INDEX_MD_TEMPLATE},
+            'dataset_status': dataset_status_for_vocab(),
             'facets': facet_registry_for_vocab(),
             'de_only': ('a deposit with update_of=<db_id> and only kind de files adds DE tables to that published '
                         'dataset. Each table has its <file>.mus naming the dataset by de_dataset_id=<file id> (the '
@@ -1130,7 +1170,7 @@ class DepositService:
             'metadata_update': ('a deposit with update_of=<db_id> carrying only the sidecar and/or the seed .md (no '
                                 'h5ad) changes the metadata of a published dataset: the published h5ad (and '
                                 'sidecar, when none is deposited) is reused, the result is a patch version; '
-                                'access and license changes still wait for an admin'),
+                                'access, license, agreement and owner changes still wait for an admin'),
             'de_sidecar_keys': {'de_format': 'required: deseq2 | edger | scanpy | long | seurat | glmmseq | glmmtmb',
                                 'de_dataset_id': 'the dataset: file id (SMI) or db id (ST6/SMI)',
                                 'de_dataset_h5ad': '<basename>.h5ad, when de_dataset_id is not given',
@@ -1144,6 +1184,8 @@ class DepositService:
             'held_reasons': {
                 'public_access': 'access=public: an admin publishes it',
                 'licence_unknown': 'no license= in the sidecar',
+                'agreement_unknown': 'no agreement= in the sidecar',
+                'owner_unknown': 'no owner= in the sidecar',
                 'donor_overlap': 'many donors match an existing cohort: an admin decides',
             },
             'held_reasons_retired': {   # before 2.47.0; older held records may still carry them
@@ -2025,6 +2067,8 @@ class DepositService:
                                 "make sure the server's users are covered by the data use agreement")
             if (sidecar.get('access') or '').strip().lower() == 'public':
                 warnings.append('access=public: the deposit will be held for an admin (public_access)')
+            for reason, message in dataset_status.deposit_holds(sidecar):
+                warnings.append(f'{message}: the deposit will be held ({reason})')
             annotation = {key: value for key, value in sidecar.items()}
             try:
                 found = mus.validate_annotation(annotation)
@@ -2035,7 +2079,8 @@ class DepositService:
                                 + ', '.join(found['missing_required']))
             for message in found.get('invalid_controlled') or []:
                 warnings.append(f'outside the vocabulary: {message}')
-        return errors, warnings
+        status_errors, status_warnings = _sidecar_status_findings(sidecar, update=bool(record.get('update_of')))
+        return errors + status_errors, warnings + status_warnings
 
     def complete(self, identity: Identity, deposit_id: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Verify every upload in staging, then copy the files into the watched prefix and record their ETags.

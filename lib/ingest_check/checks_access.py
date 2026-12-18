@@ -1,4 +1,5 @@
-"""Access checks: level, data use and licence. Level and licence decide whether a pass can publish by itself.
+"""Access checks: level, data use, licence and status (agreement, owner). Level, licence and status decide
+whether a pass can publish by itself.
 
 Data use agreements and the internal/external split apply to a whole server
 (decision D7, revised 2026-10-20): everybody on a server may see all its data,
@@ -91,3 +92,30 @@ def access_licence(ctx) -> Outcome:
         return fail(f'licence {licence!r} is not an SPDX style id', 'Use an SPDX id such as CC-BY-4.0, CC0-1.0, '
                     'CC-BY-NC-4.0, or in-house.', licence=licence)
     return ok(f'licence {licence}', licence=licence)
+
+
+@check('access.agreement')
+def access_agreement(ctx) -> Outcome:
+    """Dataset status (doc/DESIGN_dataset_status.md): ``agreement`` and ``owner`` are set; a missing one waits for
+    an admin (``agreement_unknown``, ``owner_unknown``). ``access=public`` with a restricted or unlisted agreement
+    is held for an admin as ``public_access`` whatever the site's auto-publish setting; values outside the site's
+    lists, an open agreement without a licence and a data_use that contradicts the agreement only warn."""
+    import dataset_status  # noqa: PLC0415
+
+    annotation = ctx.annotation
+    status = dataset_status.status_summary(annotation)
+    found = [item for item in dataset_status.findings(annotation)
+             if item['code'] != 'open_without_license']       # access.licence holds a missing licence already
+    held = [reason for reason, _message in dataset_status.deposit_holds(annotation)]
+    if any(item['code'] == 'public_restricted' for item in found):
+        held.append(HELD_PUBLIC)
+    if not found and not held:
+        return ok(f"agreement {status['agreement']} ({status['agreement_class']}), owner {status['owner']}",
+                  agreement=status['agreement'], agreement_class=status['agreement_class'], owner=status['owner'])
+    outcome = warn('; '.join(item['message'] for item in found),
+                   'Set agreement= (the terms the data are held under) and owner= (the lab that answers for the '
+                   'data) in the .h5ad.mus; keep access=internal for data under a restricted agreement.',
+                   agreement=status['agreement'], agreement_class=status['agreement_class'], owner=status['owner'],
+                   findings=[item['code'] for item in found])
+    outcome.held.extend(held)
+    return outcome

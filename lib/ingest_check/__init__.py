@@ -30,7 +30,10 @@ STATUSES = (PASS, WARN, FAIL, SKIP)
 HELD_LICENCE = 'licence_unknown'
 HELD_PUBLIC = 'public_access'
 HELD_DONOR_OVERLAP = 'donor_overlap'
-HELD_REASONS = (HELD_LICENCE, HELD_PUBLIC, HELD_DONOR_OVERLAP)
+#: Dataset status (doc/DESIGN_dataset_status.md): no agreement / no owner in the annotation.
+HELD_AGREEMENT = 'agreement_unknown'
+HELD_OWNER = 'owner_unknown'
+HELD_REASONS = (HELD_LICENCE, HELD_PUBLIC, HELD_DONOR_OVERLAP, HELD_AGREEMENT, HELD_OWNER)
 #: Former held reasons (before 2.47.0: data use applies to a whole server, decision D7 revised 2026-10-20).
 #: No check adds them any more; items held for them earlier keep them and are approved as before.
 HELD_CONTROLLED = 'controlled_access'

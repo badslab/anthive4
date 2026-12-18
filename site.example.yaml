@@ -340,4 +340,10 @@ resources:
 #     warmup:
 #       module_ranks: priority          # all | priority | off
 #       module_rank_datasets: [L26/PSY]
+# Dataset status (doc/DESIGN_dataset_status.md): the agreements and owner labs
+# this site knows. Each key replaces the default, so list the full set:
+#   anthive:
+#     dataset_agreements: {open: open, cellxgene: open, synapse: restricted, vib: restricted,
+#                          kuleuven: restricted, mta: restricted}
+#     dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit]
 anthive: {}

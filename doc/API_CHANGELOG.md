@@ -29,6 +29,33 @@ the spec drifting away from the running code.
 
 ---
 
+## Unreleased: dataset status (visibility, agreement, owner)
+
+Additive (`doc/DESIGN_dataset_status.md`). Metadata cache version 10.
+
+* `GET /databases` and `GET /databases/{id}/info` carry `visibility` (`private` or `public`, derived from
+  `access`, which stays the only enforced switch), `agreement` (normalised: lower case, spaces and hyphens as
+  `_`), `agreement_class` (`open` or `restricted`; an agreement the site does not list is `restricted`, no
+  agreement is `null`), `agreement_ref` (free text) and `owner` (normalised lab id), plus `data_use`.
+* New list filters `owner=`, `agreement=`, `visibility=` (comma separated, OR within a filter, AND across;
+  `none` matches a missing value) on `GET /databases` and `GET /gene_stats_all` (which echoes them under
+  `filters`). A visibility other than `private` or `public` is a 422.
+* `GET /collections` rows and `GET /groups/{id}` add `owners`, `agreements`, `visibilities`: the sorted
+  distinct values of the collection's datasets the caller sees.
+* `GET /stats` adds `dataset_status` for admins: counts by visibility, agreement, agreement_class and owner,
+  datasets per finding code and the `public_restricted` db_ids.
+* Deposits: `GET /datasets/deposit/vocab` adds `dataset_status` (known agreements with their class, owners,
+  forms) and the sidecar keys `agreement`, `agreement_ref`, `owner`; new held reasons `agreement_unknown` and
+  `owner_unknown`; `access=public` with a restricted or unlisted agreement is refused at complete. The three
+  keys join `access` and `license` as keys an update never changes without an admin. New check
+  `access.agreement` in `ant ingest-check`.
+* MCP: `search_datasets` takes `owner`, `agreement`, `visibility` and prints a status line per dataset;
+  `get_dataset_info` prints it too.
+* ant-serve logs a warning at start and rescan when restricted datasets sit on a site without login or with
+  `internal_requires_auth: false`, and an error per `access: public` dataset with a restricted agreement.
+* Config: `dataset_agreements` (agreement to class) and `dataset_owners`; env `ANTHIVE_DATASET_AGREEMENTS`,
+  `ANTHIVE_DATASET_OWNERS`.
+
 ## 2.52.2 (2026-12-18)
 
 No REST or MCP change. `ant-stack`: `auth.smtp.subject`. Web: animated logo on the front door.

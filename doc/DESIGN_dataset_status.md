@@ -33,7 +33,7 @@ dataset_agreements:
   open: open          # published under an open licence; license: holds the SPDX id
   cellxgene: open     # downloaded from CellxGene Discover (CC-BY-4.0 unless the collection says otherwise)
   synapse: restricted # Synapse / AD Knowledge Portal data use agreement (ROSMAP and anything joined from it)
-  vib: restricted     # in-house VIB / KU Leuven data under VIB rules
+  vib: restricted     # VIB owned in-house data
   mta: restricted     # another MTA or data sharing agreement; agreement_ref names it
   kuleuven: restricted # KU Leuven owned data (a KU Leuven lab outside VIB)
 dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit]
@@ -113,7 +113,7 @@ Draft rules, never guessing an owner for in-house data:
 * `Synapse:` accession, or ROSMAP-joined (`feedback_rosmap_derived_internal`):
   `synapse`.
 * GEO / SRA accession and access public: `open` (no SPDX licence; GEO states none).
-* source internal: `vib`, owner from `data_project` / contributor, else asked.
+* source internal: `vib` (or `kuleuven` for a KU Leuven lab outside VIB), owner from `data_project` / contributor, else asked.
 * external: owner = senior author's last name from the group `index.md`
   (`last_author`).
 

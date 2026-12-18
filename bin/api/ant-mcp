@@ -781,6 +781,23 @@ def _reanalysis_mark(dataset: dict) -> str:
     return f" (reanalysis of {', '.join(sources)})" if sources else ' (reanalysis)'
 
 
+def _status_line(dataset: dict) -> str:
+    """One line on a dataset's status (doc/DESIGN_dataset_status.md): private or public, the agreement the
+    data are held under with its class, and the owning lab."""
+    visibility = dataset.get('visibility') or (
+        'public' if str(dataset.get('access') or '').strip().lower() == 'public' else 'private')
+    agreement = dataset.get('agreement')
+    if agreement:
+        detail = [dataset.get('agreement_class') or 'restricted']
+        if dataset.get('agreement_ref'):
+            detail.append(str(dataset['agreement_ref']))
+        agreement_text = f"agreement {agreement} ({', '.join(detail)})"
+    else:
+        agreement_text = 'agreement not stated'
+    owner = dataset.get('owner')
+    return f"{visibility}; {agreement_text}; " + (f"owner {owner}" if owner else 'owner not stated')
+
+
 def _lineage_line(dataset: dict) -> str:
     """One line on a dataset's lineage for the tool replies."""
     designation = dataset.get('designation') or ('reanalysis' if dataset.get('is_secondary') else 'primary')
@@ -1370,6 +1387,9 @@ def main() -> None:
         technology: Optional[str] = None,
         search: Optional[str] = None,
         exclude_secondary: bool = False,
+        owner: Optional[str] = None,
+        agreement: Optional[str] = None,
+        visibility: Optional[str] = None,
     ) -> str:
         """Search and filter available single-cell datasets.
 
@@ -1399,8 +1419,15 @@ def main() -> None:
             search:     Free-text search across the catalogue fields (title, collection,
                         authors, description, ...), not the obs column names or gene lists.
             exclude_secondary: Leave out reanalyses (default false: listed and marked).
+            owner:      Only datasets of these owner labs, comma separated, e.g. 'de_strooper'.
+            agreement:  Only datasets held under these agreements, comma separated, e.g. 'synapse,vib'.
+            visibility: 'private' (sign-in needed) or 'public'.
         """
-        all_databases = (await _get('/databases')).get('databases', [])
+        try:
+            all_databases = (await _get('/databases', owner=owner, agreement=agreement,
+                                        visibility=visibility)).get('databases', [])
+        except httpx.HTTPStatusError as exc:
+            return f"Error {exc.response.status_code}: {exc.response.text}"
         n_secondary_left_out = 0
         _NOT_FREE_TEXT_SEARCHED = {'obs', 'var', 'layer_stats', 'top_genes', 'top_num', 'top_cat',
                                    'qc', 'embeddings', 'layers', 'sha256'}
@@ -1461,6 +1488,7 @@ def main() -> None:
                 f"  layers:     {', '.join(db.get('layers', {}).keys()) or '—'}\n"
                 f"  embeddings: {', '.join(db.get('embeddings', {}).keys()) or '—'}\n"
                 f"  lineage:    {_lineage_line(db)}\n"
+                f"  status:     {_status_line(db)}\n"
             )
         return '\n'.join(result_lines)
 
@@ -1501,6 +1529,7 @@ def main() -> None:
         if numerical_fields:
             info_lines.append(f"Numerical ({len(numerical_fields)}):   {', '.join(numerical_fields)}")
         info_lines.append(f"Lineage:       {_lineage_line(data)}")
+        info_lines.append(f"Status:        {_status_line(data)}")
         if data.get('doi'):
             info_lines.append(f"DOI:           {', '.join(data['doi'])}")
         if data.get('markdown'):

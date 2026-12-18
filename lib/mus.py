@@ -349,6 +349,16 @@ FIELD_FORMS: Dict[str, Dict[str, Any]] = {
     'link': {'form': 'a URL to the paper or the data'},
     'license': {'form': 'an SPDX id (CC-BY-4.0, CC0-1.0, ...) or in-house; never guessed'},
     'source_description': {'form': 'one sentence: where the data come from and what was done to them'},
+    # Dataset status (doc/DESIGN_dataset_status.md). Not part of the bundled mus vocabulary (a snapshot of an
+    # external repository); the known values come from the site config (lib/dataset_status.py).
+    'agreement': {'form': "the terms the data are held under, one of the site's agreements (open, cellxgene, "
+                          'synapse, vib, kuleuven, mta by default; vib: VIB owned in-house data, kuleuven: KU Leuven owned data); '
+                          'lower case, spaces and hyphens as _'},
+    'agreement_ref': {'form': 'free text naming the agreement: partner and contract number for mta, the Synapse '
+                              'study id for synapse; optional'},
+    'owner': {'form': "the lab that answers for the data on this site, one of the site's owners (de_strooper, "
+                      'holstege, switch, verstreken, de_wit by default); for external data the lab that brought '
+                      "it in, in case of doubt the senior author's last name in lower case (e.g. de_jager)"},
 }
 
 

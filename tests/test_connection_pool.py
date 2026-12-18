@@ -56,7 +56,7 @@ def _load_serve_parts(**extra_globals) -> types.SimpleNamespace:
         'OrderedDict': OrderedDict, 'Path': Path, 'Dict': Dict, 'List': List,
         'Optional': Optional, 'Any': Any, 'log': logging.getLogger('test-ant-serve'),
         '_plot_os': os, '_plot_hashlib': __import__('hashlib'),
-        'dataset_access': __import__('dataset_access'), 'sql_str': __import__('sql_quote').sql_str,
+        'dataset_access': __import__('dataset_access'), 'dataset_status_lib': __import__('dataset_status'), 'sql_str': __import__('sql_quote').sql_str,
     }
     namespace.update(extra_globals)
     exec(compile(module, str(SERVE_PATH), 'exec'), namespace)

@@ -1479,6 +1479,57 @@ def get_internal_requires_auth(cfg: Optional[Dict[str, Any]] = None) -> bool:
     return str(value).strip().lower() not in ('false', '0', 'no', 'off')
 
 
+# Dataset status (doc/DESIGN_dataset_status.md). Kept equal to anthive.default.yaml (tested); used when a
+# config names neither key, e.g. the site.yaml passthrough block that ant-stack check reads.
+DEFAULT_DATASET_AGREEMENTS: Dict[str, str] = {
+    'open': 'open', 'cellxgene': 'open', 'synapse': 'restricted', 'vib': 'restricted', 'kuleuven': 'restricted',
+    'mta': 'restricted',
+}
+DEFAULT_DATASET_OWNERS: Tuple[str, ...] = ('de_strooper', 'holstege', 'switch', 'verstreken', 'de_wit')
+
+
+def get_dataset_agreements(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """The known ``agreement`` values of a dataset and their class (``open`` or ``restricted``).
+
+    env ANTHIVE_DATASET_AGREEMENTS (``open=open,synapse=restricted``; ``:`` works too) > ``dataset_agreements``
+    (a mapping; a site's mapping replaces the default one, it is not merged) > the default. Values are as
+    written; ``lib/dataset_status.py`` normalises them and treats any class but ``open`` as restricted.
+    """
+    env_value = os.environ.get('ANTHIVE_DATASET_AGREEMENTS', '').strip()
+    if env_value:
+        agreements: Dict[str, str] = {}
+        for item in env_value.split(','):
+            name, _sep, klass = item.replace(':', '=').partition('=')
+            if name.strip():
+                agreements[name.strip()] = klass.strip() or 'restricted'
+        return agreements
+    cfg = cfg if cfg is not None else load_config()
+    value = cfg.get('dataset_agreements')
+    if value is None:
+        return dict(DEFAULT_DATASET_AGREEMENTS)
+    if not isinstance(value, dict):
+        raise ConfigError(f"ERROR: [Config] dataset_agreements must be a mapping of agreement to class "
+                          f"(open or restricted), not {type(value).__name__}")
+    return {str(name): str(klass if klass is not None else 'restricted') for name, klass in value.items()}
+
+
+def get_dataset_owners(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The known ``owner`` lab ids. env ANTHIVE_DATASET_OWNERS (comma separated) > ``dataset_owners`` (a list,
+    replaces the default) > the default."""
+    env_value = os.environ.get('ANTHIVE_DATASET_OWNERS', '').strip()
+    if env_value:
+        return [item.strip() for item in env_value.split(',') if item.strip()]
+    cfg = cfg if cfg is not None else load_config()
+    value = cfg.get('dataset_owners')
+    if value is None:
+        return list(DEFAULT_DATASET_OWNERS)
+    if isinstance(value, str):
+        value = value.split(',')
+    if not isinstance(value, (list, tuple)):
+        raise ConfigError(f"ERROR: [Config] dataset_owners must be a list of lab ids, not {type(value).__name__}")
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
 _WARMUP_MODULE_RANK_MODES = ('all', 'priority', 'off')
 
 

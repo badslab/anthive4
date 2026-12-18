@@ -1728,6 +1728,39 @@ could reach people without a login (`internal_requires_auth: false`, or
 public; the files themselves stay readable to anyone with shell access to the
 host, so keep internal data off a public host.
 
+### Dataset status: agreements and owners (unreleased)
+
+Every dataset says under which agreement its data are held (`agreement`) and
+which lab answers for it (`owner`), next to `access` in its `.h5ad.mus` or the
+group `.env` (`doc/DESIGN_dataset_status.md`). The known values come from the
+config: agreements `open` and `cellxgene` (class open) and `synapse`, `vib`
+(VIB owned in-house data), `kuleuven` (KU Leuven owned data) and `mta` (class restricted), owners `de_strooper`, `holstege`, `switch`,
+`verstreken` and `de_wit`. A value outside these lists is a curation warning,
+and an agreement the site does not list counts as restricted. A site extends
+the lists under `anthive:` in `site.yaml`. Each key replaces the default, so
+list the full set:
+
+```yaml
+anthive:
+  dataset_agreements:
+    open: open
+    cellxgene: open
+    synapse: restricted
+    vib: restricted
+    kuleuven: restricted
+    mta: restricted
+    ukdri: restricted        # a site's own agreement
+  dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit, smith_lab]
+```
+
+`ant-stack check` reads the store and fails (`restricted_data_anonymous`) when
+it holds datasets under a restricted agreement on a site that is reachable
+without a login (`auth.mode: none`, or `auth.internal_requires_auth: false`),
+and fails (`restricted_data_public`) for any such dataset with `access: public`.
+On `auth.mode: basic` it warns (`restricted_data_shared_logins`): everyone with
+a shared password sees the data, so the agreement must cover all of them. The
+api logs the same at every start and rescan.
+
 ### Cache warm-up after a start
 
 After every start the api container fills its slowest caches in the
