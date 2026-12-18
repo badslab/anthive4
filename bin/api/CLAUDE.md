@@ -200,7 +200,9 @@ and `lib/config.py` (anthive.yaml loader).
   and sized for `VISIBILITY_KINDS` = 2, so signed-in and anonymous callers
   never evict each other. A donor-pooled unit is served only when every
   member is in the caller's list (`pool_is_visible`); `/facets/cohorts` lists
-  served rows only.
+  served rows only. Freshness flags (`inputs_changed`, `runs.<kind>.inputs`, GitLab #26, #89) are added per
+  request after the caches: `_facet_inputs_probe` (set as `FacetResults.inputs_probe`) names the local duckdb
+  folder (None for S3-only datasets), the `.md` and the gene set store of a dataset from the full registry maps.
 - **Warm-up** (`_warm_caches`, config block `warmup`, `config.get_warmup_settings`):
   a nice-10 daemon thread after start builds the facet caches once per visitor
   kind (`_warmup_visitor_kinds`: signed-in unless `auth.mode: none`, anonymous

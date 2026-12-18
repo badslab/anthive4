@@ -4713,7 +4713,23 @@ def _facet_results() -> FacetResults:
             except Exception as exc:
                 log.warning("facet_results_dir: %s; using %s", exc, results_dir)
             _facet_results_reader = FacetResults(results_dir, cache_dir=_facet_cache_dir())
+            _facet_results_reader.inputs_probe = _facet_inputs_probe
         return _facet_results_reader
+
+
+def _facet_inputs_probe(db_id: str) -> Optional[Dict[str, Any]]:
+    """Where the inputs of a dataset's facet runs are on this host (``FacetResults.inputs_probe``, GitLab #26, #89):
+    the folder of the local ``.duckdb`` and its sidecars (None for an S3-only dataset), the ``.md`` and the gene set
+    store. Reads the full registry maps (not the per-request visible ones): it may run outside a request."""
+    if registry is None:
+        return None
+    db_url = (getattr(registry, '_databases_all', None) or {}).get(db_id)
+    dataset_dir = None
+    if db_url and '://' not in str(db_url) and Path(str(db_url)).is_file():
+        dataset_dir = Path(str(db_url)).parent
+    md_path = (getattr(registry, '_db_md_bases', None) or {}).get(db_id)
+    return {'dataset_dir': dataset_dir, 'md_path': Path(md_path) if md_path else None,
+            'geneset_root': getattr(geneset_registry, 'root', None)}
 
 
 _module_results_instance: Optional[ModuleResults] = None
@@ -5100,11 +5116,15 @@ def get_facet_tests(db_id: str):
           "disease_basis": "braak_cerad",  # what ant_disease is based on (nia_reagan | braak_cerad | adnc | clinical_dx | author_dx)
           "pool": null,                  # donor-pooled units only: {pool_id, members, skipped_members, region_handling}
           "dataset_changed": false,      # dataset sha256 differs from the run's
+          "inputs_changed": false,       # true: an input changed since a finished run (stale results);
+                                         # null: not checkable (run from before 2026-12, files not on this host)
           "files": {"genes": true, "modules": true, "composition": true},
           "runs": {"genes": {tool, timestamp_utc, seed, versions, dataset_sha256,
                              anthive4_git, h5adstore_git, counts_layer, batch_column,
                              n_cells, n_donors, multi_tissue_donors, method, ...},
                    "modules": {..., n_permutations, sources, no_counts, genesetstore_git}},
+                   # each run also carries "inputs": {"state": "current" | "changed" | "unknown",
+                   #   "changed": [...], "unknown": [...], "catalogs_changed": [...]}  (GitLab #26, #89)
           "units": [{
             "facet": "sex", "cell_type": "microglial cell",
             "celltype_source": "constant_all_cells",
@@ -5177,7 +5197,7 @@ def get_facet_tests(db_id: str):
                                                disease_basis=meta.get('disease_basis'),
                                                facet_scope=meta.get('facet_scope'),
                                                facet_exclude_reason=meta.get('facet_exclude_reason'),
-                                               scope_reason=_no_scope_reason(db_id, meta)),
+                                               scope_reason=_no_scope_reason(db_id, meta), with_inputs=True),
                       *_FACET_HELP_TOPICS)
 
 

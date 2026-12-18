@@ -29,6 +29,19 @@ the spec drifting away from the running code.
 
 ---
 
+## Unreleased (next minor)
+
+**Facet result freshness (GitLab #26, #89; additive).** New run manifests of both facet tools record their inputs
+(`inputs`: tool version, `.md` hash, a fingerprint of the scores and counts sidecars, the digest of every tested gene
+set catalog; `lib/facet_inputs.py`). The served results compare them with the files as they are now:
+`GET /databases/{id}/facet-tests` adds `inputs_changed` (true: an input changed since a finished run, the results
+are stale; false: nothing changed; null: not checkable, a run from before 2026-12 or files not on this host) and
+`runs.<genes|modules>.inputs` (`state` current / changed / unknown, `changed`, `unknown`, `catalogs_changed`). The
+rows of `GET /facets/{f}/tests`, the `units` of the gene set facet card and the `scored_in` entries of
+`GET /genesets/{study}/{experiment}/{name}/facet-effects` carry `inputs_changed`. Null never hides a result. Module
+forest points carry `low_coverage`: a cell_mean result whose scores cover less than 90 percent of a sample's cells,
+now left out of every module replication family (it was already recorded as `min_score_coverage` but not used).
+
 ## 2.50.0 (2026-12-17)
 
 The in-app chat assistant is removed. AI use goes through the MCP server and the personal MCP links

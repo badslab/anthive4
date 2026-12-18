@@ -17,6 +17,9 @@ module scores, permutation p values). This module combines those results across 
   (``strict`` stays null);
 - directionless sets (GWAS or MAGMA lists, ``directionless_reason``) are left out of every family: no BH family
   membership, no replicated or top list entry; their cards stay descriptive;
+- a cell_mean row whose unit has a sample with fewer than ``facet_rules.MIN_SCORE_COVERAGE`` (90 percent) of its cells
+  scored (``min_score_coverage``, or the tool's own ``low_coverage`` column) is left out of every family the same way
+  and flagged ``low_coverage`` on its forest point (GitLab #26): its donor means come from part of the stratum;
 - a cohort is ``small`` when the smaller level of a two-group facet has fewer than 10 replicates (other facets: fewer
   than 20 replicates); flag only.
 
@@ -81,7 +84,7 @@ QUALITY_SHARE = 0.5
 MODULE_ROW_COLUMNS = (
     'facet', 'cell_type', 'celltype_source', 'method', 'source', 'catalog', 'module', 'estimate', 'se', 'ci_low',
     'ci_high', 'std_effect', 'score_sd', 'df', 'p_param', 'q_param', 'p_perm', 'q_perm', 'n_genes_requested',
-    'n_genes_found', 'directionless', 'no_counts', 'n_donors', 'n_donors_ref', 'n_donors_test', 'descriptive_only', 'small_sample', 'n_lt5',
+    'n_genes_found', 'directionless', 'low_coverage', 'min_score_coverage', 'no_counts', 'n_donors', 'n_donors_ref', 'n_donors_test', 'descriptive_only', 'small_sample', 'n_lt5',
     'facet_scope', 'contrast', 'level_ref', 'level_test')
 MODULE_UNIT_COLUMNS = (
     'unit', 'db_id', 'title', 'cell_type', 'celltype_source', 'n_donors', 'n_donors_ref', 'n_donors_test',
@@ -91,6 +94,18 @@ MODULE_UNIT_COLUMNS = (
     'p_check_fraction', 'p_check_flag')
 _FLOAT_COLUMNS = ('estimate', 'se', 'ci_low', 'ci_high', 'std_effect', 'score_sd', 'df', 'p_param', 'q_param', 'p_perm',
                   'q_perm')
+
+
+def low_coverage_of(frame: pd.DataFrame) -> np.ndarray:
+    """``low_coverage`` per result row: the tool's own column (``ant-facet-test-modules`` 2026-12) or, for files
+    written before it, ``min_score_coverage`` below ``facet_rules.MIN_SCORE_COVERAGE``. A missing coverage (pseudobulk
+    rows, old files without the column) is not low."""
+    flagged = frame['low_coverage'].fillna(False).astype(bool).to_numpy() if 'low_coverage' in frame.columns \
+        else np.zeros(len(frame), dtype=bool)
+    if 'min_score_coverage' in frame.columns:
+        coverage = pd.to_numeric(frame['min_score_coverage'], errors='coerce').to_numpy(dtype='float64')
+        flagged = flagged | (np.nan_to_num(coverage, nan=1.0) < facet_rules.MIN_SCORE_COVERAGE)
+    return flagged
 
 
 def default_directionless(module_key: str) -> bool:
@@ -315,6 +330,7 @@ class ModuleResults:
                 'p_use': p_used, 'q_use': q_used, 'p_parametric': parametric, 'p_disagree': disagree,
                 'std_ci_low': std_low, 'std_ci_high': std_high,
                 'directionless': group['directionless'].fillna(False).astype(bool).to_numpy(),
+                'low_coverage': low_coverage_of(group),
             })
             entry = out.setdefault(str(facet), ([], []))
             entry[0].append(unit)
@@ -393,7 +409,7 @@ class ModuleResults:
             counted = units[units['counted_effective']]
             with self.reader._family_slots:
                 for group, group_units in counted.groupby('celltype_group'):
-                    sub = rows[rows['unit'].isin(group_units['unit']) & ~rows['directionless']]
+                    sub = rows[rows['unit'].isin(group_units['unit']) & ~rows['directionless'] & ~rows['low_coverage']]
                     for (method, source), part in sub.groupby(['method', 'source'], observed=True):
                         families[(group, str(method), str(source))] = self._family(part, group_units, facet)
             return families
@@ -581,6 +597,7 @@ class ModuleResults:
             'modality': record.get('modality'), 'modality_note': record.get('modality_note'),
             'n_genes_found': _as_int(record.get('n_genes_found')),
             'n_genes_requested': _as_int(record.get('n_genes_requested')),
+            'low_coverage': bool(record.get('low_coverage') is True),
             'not_counted_reason': None if record.get('counted_effective') else _not_counted_reason(record),
         }
 
@@ -638,17 +655,30 @@ class ModuleResults:
                        cell_type: Optional[str] = None) -> Dict[str, Any]:
         """The result card of one module for one facet in one scope, cached per module until a file changes.
 
-        The returned dict is shared between callers: do not modify it.
+        The card is shared between callers: do not modify it. The returned dict is a shallow copy whose
+        ``units`` carry ``inputs_changed`` (``FacetResults.inputs_changed``, GitLab #26, #89), added after the cache.
         """
         facet = canonical_facet(facet)
         scope = scope or FacetResults.default_scope(facet)
         prepared = self.reader.prepare(datasets)
-        return self.reader._cached_build(
+        card = self.reader._cached_build(
             self._cards, (facet, module_key(catalog, module).lower(), cell_type, bool(exclude_secondary), scope,
                           prepared.visibility),
             prepared.signature,
             lambda: self._module_effects(catalog, module, prepared, facet, exclude_secondary, scope, cell_type),
             max_entries=256)
+        return self._with_inputs_changed(card, prepared, 'units')
+
+    def _with_inputs_changed(self, payload: Dict[str, Any], prepared: PreparedDatasets, key: str) -> Dict[str, Any]:
+        """A shallow copy of ``payload`` whose ``key`` list entries carry ``inputs_changed`` of their dataset."""
+        entries = payload.get(key) or []
+        locations = {str(d['db_id']): d for d in prepared.datasets}
+        flags: Dict[str, Optional[bool]] = {}
+        for db_id in {str(entry.get('db_id')) for entry in entries}:
+            dataset = locations.get(db_id)
+            flags[db_id] = self.reader.inputs_changed(db_id, dataset['group_folder'], dataset['stem']) \
+                if dataset is not None else None
+        return {**payload, key: [{**entry, 'inputs_changed': flags.get(str(entry.get('db_id')))} for entry in entries]}
 
     def _module_effects(self, catalog: str, module: str, prepared: PreparedDatasets, facet: str,
                         exclude_secondary: bool, scope: str, cell_type: Optional[str]) -> Dict[str, Any]:
@@ -683,6 +713,8 @@ class ModuleResults:
                                                 gate_sd=facet_rules.module_gate(facet), facet=facet)
                             if sub['directionless'].any():
                                 entry.update(directionless=True, nt_label='no expected direction')
+                            elif part['low_coverage'].all():
+                                entry.update(low_coverage=True, nt_label='scores cover too few cells')
                         else:
                             entry = self._entry(record, family['units'], family['tested_cohorts'].get(key, ()),
                                                 gate_sd=family['gate'], facet=facet)
@@ -725,12 +757,15 @@ class ModuleResults:
         """Datasets that carry facet test results for a module (the datasets it is tested in).
 
         One entry per dataset: ``db_id``, ``title``, ``facet_scope``, ``cohort_label``, ``cell_types`` (strata),
-        ``groups``, ``variants`` (``method/source``), ``has_counts`` (the pseudobulk variant exists), ``counted``
-        and ``modality``. Over every facet of the run; datasets without module results are absent.
+        ``groups``, ``variants`` (``method/source``), ``has_counts`` (the pseudobulk variant exists), ``counted``,
+        ``modality`` and ``inputs_changed`` (``FacetResults.inputs_changed``: True when the scores sidecar, the
+        counts, the ``.md``, a tested gene set catalog or the tool changed since the run, None when unknown).
+        Over every facet of the run; datasets without module results are absent.
         """
         key = module_key(catalog, module).lower()
+        prepared = self.reader.prepare(datasets)
         found: Dict[str, Dict[str, Any]] = {}
-        for (facet, scope), (rows, units) in self.tables(datasets).items():
+        for (facet, scope), (rows, units) in self.tables(prepared).items():
             hits = [name for name in rows['module_key'].cat.categories if name.lower() == key]
             if not hits:
                 continue
@@ -748,9 +783,10 @@ class ModuleResults:
                 entry['facets'].add(facet)
                 entry['has_counts'] = entry['has_counts'] or bool((sub['method'].astype(str) == 'pseudobulk').any())
                 entry['n_donors'][facet] = _as_int(sub['n_donors'].iloc[0])
-        return json_safe([{**entry, 'cell_types': sorted(entry['cell_types']), 'groups': sorted(entry['groups']),
-                           'variants': sorted(entry['variants']), 'facets': sorted(entry['facets'])}
-                          for entry in sorted(found.values(), key=lambda e: (e['facet_scope'], e['db_id']))])
+        listing = json_safe([{**entry, 'cell_types': sorted(entry['cell_types']), 'groups': sorted(entry['groups']),
+                              'variants': sorted(entry['variants']), 'facets': sorted(entry['facets'])}
+                             for entry in sorted(found.values(), key=lambda e: (e['facet_scope'], e['db_id']))])
+        return self._with_inputs_changed({'entries': listing}, prepared, 'entries')['entries']
 
     # ── facet view: top modules ────────────────────────────────────────────
 

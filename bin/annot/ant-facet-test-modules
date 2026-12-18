@@ -85,6 +85,8 @@ Usage::
   ant-facet-test-modules inventory [--out tsv]
   ant-facet-test-modules run --db-id G24/MMG [--facets braak,sex]
   ant-facet-test-modules run --all [--max-load 12]
+      # reruns a dataset whose .md, tool version or input files changed since its run, and once
+      # a run from before the input fingerprints (--trust-unrecorded-inputs skips those; GitLab #89)
   ant-facet-test-modules summarize --out-dir DIR
 """
 from __future__ import annotations
@@ -114,6 +116,7 @@ lib_dir = script_dir.parent.parent / 'lib'
 sys.path.insert(0, str(lib_dir))
 
 import facet_data  # type: ignore  # noqa: E402
+import facet_inputs  # type: ignore  # noqa: E402
 import donor_exclusions  # type: ignore  # noqa: E402
 import mus  # type: ignore  # noqa: E402
 import replicates  # type: ignore  # noqa: E402
@@ -134,11 +137,12 @@ from facet_module_data import (  # type: ignore  # noqa: E402,F401
     control_gene_indices, default_geneset_store, enough_module_genes, load_module_genes, module_in_stratum,
     sidecar_modules, unit_seed)
 
-TOOL_VERSION = 'ant-facet-test-modules/2.1'
+TOOL_VERSION = facet_inputs.MODULE_TOOL_VERSION   # 'ant-facet-test-modules/2.1'; one definition for tool and readers
 EFFECT_GATE_STD = facet_rules.MODULE_STD_EFFECT_GATE   # two-group gate; per facet: facet_rules.module_gate
 SEED = facet_data.SEED              # 20261004, base seed; unit seeds derive from it
 N_PERMUTATIONS = facet_rules.N_PERMUTATIONS   # default shuffles (floor of p_perm is 1 / 10,001)
-MIN_SCORE_COVERAGE = 0.9            # fraction of a sample's cells carrying a score
+#: fraction of a sample's cells carrying a score; below it a module leaves the BH family (GitLab #26)
+MIN_SCORE_COVERAGE = facet_rules.MIN_SCORE_COVERAGE
 MIN_RESIDUAL_DF = facet_rules.MIN_RESIDUAL_DF
 MIN_TEST_RESIDUAL_DF = facet_rules.MIN_TEST_RESIDUAL_DF
 Q_THRESHOLD = facet_rules.Q_THRESHOLD
@@ -265,7 +269,8 @@ def n_distinct_label_permutations(facet: np.ndarray) -> float:
 
 def fit_modules(scores: pd.DataFrame, design: pd.DataFrame, batch_used: bool, descriptive_only: bool,
                  unit_key: Sequence[Any], n_permutations: int = N_PERMUTATIONS,
-                 directionless: Optional[Callable[[Any], bool]] = None) -> pd.DataFrame:
+                 directionless: Optional[Callable[[Any], bool]] = None,
+                 low_coverage: Optional[Callable[[Any], bool]] = None) -> pd.DataFrame:
     """Facet effect, parametric and permutation tests for every module of one unit.
 
     Args:
@@ -277,10 +282,13 @@ def fit_modules(scores: pd.DataFrame, design: pd.DataFrame, batch_used: bool, de
         n_permutations: number of label shuffles.
         directionless: predicate on the frame index (a module key); True modules are fitted but left out of the
             BH families (q NaN) and flagged in the ``directionless`` column.
+        low_coverage: predicate on a module key; True modules (a sample of the unit below ``MIN_SCORE_COVERAGE``
+            scored cells, variant A) are fitted but left out of the BH families (q NaN) and flagged in the
+            ``low_coverage`` column (GitLab #26).
 
     Returns:
         frame indexed by module with estimate, se, t, df, p_param, ci_low, ci_high,
-        std_effect, residual_sd, p_perm, q_param, q_perm, n_perm_effective, directionless.
+        std_effect, residual_sd, p_perm, q_param, q_perm, n_perm_effective, directionless, low_coverage.
         Modules with any non-finite donor score are dropped.
     """
     facet, nuisance, _ = build_design(design, batch_used)
@@ -307,7 +315,9 @@ def fit_modules(scores: pd.DataFrame, design: pd.DataFrame, batch_used: bool, de
             frame[column] = np.nan
     frame['directionless'] = np.array([bool(directionless(key)) for key in frame.index], dtype=bool) \
         if directionless is not None else False
-    in_family = ~frame['directionless'].to_numpy(dtype=bool)
+    frame['low_coverage'] = np.array([bool(low_coverage(key)) for key in frame.index], dtype=bool) \
+        if low_coverage is not None else False
+    in_family = ~frame['directionless'].to_numpy(dtype=bool) & ~frame['low_coverage'].to_numpy(dtype=bool)
     for source, target in (('p_param', 'q_param'), ('p_perm', 'q_perm')):
         frame[target] = np.nan
         frame.loc[in_family, target] = benjamini_hochberg(frame.loc[in_family, source].to_numpy())
@@ -676,6 +686,11 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
     no_counts = counts_info is None or not run_pseudobulk
     manifest['no_counts'] = counts_info is None
     manifest['counts_layer'] = counts_info[0] if counts_info else None
+    # input fingerprints, taken before the files are read (GitLab #26, #89; lib/facet_inputs.py)
+    manifest['inputs'] = facet_inputs.run_inputs(
+        'modules', entry.md_path, files={'scores_sidecar': sidecar,
+                                         'counts_sidecar': counts_info[1] if counts_info else None},
+        geneset_root=registry.root, catalogs=())
 
     work_dir = Path(tempfile.mkdtemp(prefix='ant_facet_mod_', dir=spill_base_dir()))
     conn = facet_data.open_dataset(entry, api_config, threads=threads, memory_limit_gb=memory_limit_gb,
@@ -816,6 +831,9 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
             entry_report['n_modules_sidecar'] += 1
             entry_report['n_modules_with_gene_list_ge3'] += int((GENE_LIST_SOURCE, catalog, module) in module_genes)
         manifest['catalogs'] = catalog_report
+        # the gene set catalogs this run tested, by content digest (GitLab #89; the files were fingerprinted above)
+        manifest['inputs']['geneset_catalogs'] = facet_inputs.run_inputs(
+            'modules', None, geneset_root=registry.root, catalogs=modules['catalog'].astype(str))['geneset_catalogs']
 
         # ---- variant A: donor means of the per-cell scores
         pb_cells = usable.merge(keep[['stratum', 'donor', 'sample_idx']], on=['stratum', 'donor'], how='inner')
@@ -931,11 +949,14 @@ def process_dataset(entry: Any, store_root: Path, out_root: Path, facets: List[s
                         continue
                     try:
                         a_frame = fit_modules(sub, design, job['batch_used'], below_floor, unit_key, n_permutations,
-                                              directionless=lambda key: module_is_directionless(registry, key[1], key[2]))
+                                              directionless=lambda key: module_is_directionless(registry, key[1], key[2]),
+                                              low_coverage=lambda key, coverage=low_cov: bool(
+                                                  coverage.get(key, 1.0) < MIN_SCORE_COVERAGE))
                     except ValueError as exc:
                         record[f'method_A_{source}_error'] = str(exc)
                         continue
                     a_frame['min_score_coverage'] = low_cov.reindex(a_frame.index).to_numpy()
+                    record[f'n_modules_low_coverage_{source}'] = int(a_frame['low_coverage'].sum())
                     per_method[(METHOD_A, source)] = a_frame
             # variant B
             scores_b = background_scores.get(job['stratum'])
@@ -1046,8 +1067,8 @@ def replicated_modules(table: pd.DataFrame, out_root: Path, cohort_table: Path,
     group (``FacetResults.counting_units``), the cohort p value of a direction is the two-sided p halved
     when the estimate has that sign (1 minus the half otherwise), where p is the parametric p of a unit with at least
     30 residual df and the permutation p otherwise (``facet_module_results.select_p``), the m - 1 largest are combined
-    by Simes, BH over the modules of the family gives ``r_value``; ``replicated`` is r < 0.05. Directionless sets are
-    left out. The effect gate is a separate served condition: at least 2 cohorts whose lower 95 percent confidence
+    by Simes, BH over the modules of the family gives ``r_value``; ``replicated`` is r < 0.05. Directionless sets and
+    low-coverage rows (``facet_module_results.low_coverage_of``, GitLab #26) are left out. The effect gate is a separate served condition: at least 2 cohorts whose lower 95 percent confidence
     bound of the standardised effect, in the replicated direction, reaches ``min_std_effect`` (default the facet's
     ``facet_rules.module_gate``: 0.2 per contrast, 0.2/3 per Braak stage, 0.2 per decade, 0.1 per e4 allele)
     (``effect_gate_passed``, ``n_cohorts_ge_gate``; a module without a replicated direction carries no gate); the
@@ -1098,7 +1119,7 @@ def replicated_modules(table: pd.DataFrame, out_root: Path, cohort_table: Path,
                                       if 'directionless' in keyed.columns else False) \
                 | (keyed['catalog'].astype(str) + '/' + keyed['module'].astype(str)).map(
                     facet_module_results.default_directionless).to_numpy()
-            keyed = keyed[~keyed['directionless']].copy()
+            keyed = keyed[~keyed['directionless'] & ~facet_module_results.low_coverage_of(keyed)].copy()
             keyed['p_use'], keyed['q_use'], _parametric = facet_module_results.select_p(keyed)
             keyed['std_ci_low'], keyed['std_ci_high'] = facet_module_results.standardised_bounds(keyed)
             gate = facet_rules.module_gate(facet) if min_std_effect is None else min_std_effect
@@ -1285,6 +1306,34 @@ def write_failed_manifest(entry: Any, manifest_path: Path, exc: BaseException) -
         'timestamp_utc': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}, indent=2))
 
 
+def existing_run_is_fresh(previous: Dict[str, Any], entry: Any, geneset_root: Optional[Path], now_has_counts: bool,
+                          trust_unrecorded: bool = False) -> Tuple[bool, str]:
+    """The ``run --all`` skip rule: ``(skip, why)`` for a dataset with a stored run manifest.
+
+    Rerun when the stored run did not finish, when the dataset gained a counts layer since a run without one,
+    or when any recorded input changed (``facet_inputs.compare``: tool version, ``.md``, scores or counts
+    sidecar, a tested gene set catalog; GitLab #26, #89). A manifest from before the input fingerprints reads
+    as ``unknown``: a rescore since that run cannot be ruled out, so it is rerun once (the plan of #89), unless
+    ``trust_unrecorded`` (``--trust-unrecorded-inputs``) keeps the old rule (``.md`` and tool version only).
+    """
+    if previous.get('status') != 'done':
+        return False, f'previous run {previous.get("status")}'
+    if previous.get('no_counts') and now_has_counts:
+        return False, 'a counts layer is served now (the previous run had none)'
+    if previous.get('md_sha256') is None:
+        return False, 'no .md hash recorded'
+    state = facet_inputs.compare(previous, 'modules', dataset_dir=entry.duckdb_path.parent, md_path=entry.md_path,
+                                 geneset_root=geneset_root)
+    if state['state'] == facet_inputs.STATE_CHANGED:
+        detail = ', '.join(state['changed'])
+        if state['catalogs_changed']:
+            detail += f' ({", ".join(state["catalogs_changed"][:5])})'
+        return False, f'inputs changed: {detail}'
+    if state['state'] == facet_inputs.STATE_UNKNOWN and not trust_unrecorded:
+        return False, f'inputs not recorded ({", ".join(state["unknown"])})'
+    return True, ' (inputs not recorded; .md and tool unchanged)' if state['state'] == facet_inputs.STATE_UNKNOWN else ''
+
+
 def cmd_run(args: argparse.Namespace) -> None:
     store_root = Path(args.h5adstore_root).resolve()
     out_root = Path(args.out_root) if args.out_root else store_root / '_facet_tests'
@@ -1333,11 +1382,12 @@ def cmd_run(args: argparse.Namespace) -> None:
         elif out_manifest.exists() and not args.force and args.all:
             previous = json.loads(out_manifest.read_text())
             now_has_counts = facet_data.counts_layer_for(entry, md_yaml) is not None
-            mapping_current = previous.get('md_sha256') == facet_data.md_file_sha256(entry.md_path)
-            if previous.get('status') == 'done' and mapping_current \
-                    and not (previous.get('no_counts') and now_has_counts):
-                print(f'[skip existing] {db_id}')
+            skip, why = existing_run_is_fresh(previous, entry, registry.root, now_has_counts,
+                                              trust_unrecorded=args.trust_unrecorded_inputs)
+            if skip:
+                print(f'[skip existing] {db_id}{why}')
                 continue
+            print(f'[rerun] {db_id}: {why}')
         if args.wait_for_convert:
             wait_for_conversions()
         facet_data.wait_for_load(args.max_load)
@@ -1423,6 +1473,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument('--memory-gb', type=int, default=24)
     run.add_argument('--max-load', type=float, default=12.0)
     run.add_argument('--force', action='store_true')
+    run.add_argument('--trust-unrecorded-inputs', action='store_true',
+                     help='with --all: skip a dataset whose run manifest predates the input fingerprints (GitLab #89) '
+                          'while its .md and tool version are unchanged; by default it is rerun once, because a '
+                          'rescore or catalog change since that run cannot be ruled out')
     run.add_argument('--no-pseudobulk', action='store_true', help='variant A only')
     run.add_argument('--samples-only', action='store_true',
                      help='write only the replicate score sidecars next to the stored results (no tests, no manifest); '

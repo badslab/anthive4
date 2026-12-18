@@ -637,7 +637,8 @@ def test_facet_results_dir_config(monkeypatch, tmp_path):
 # ── ant-serve endpoints ──────────────────────────────────────────────────────
 
 _SERVE_WANTED = {
-    '_facet_results_reader', '_facet_results_lock', '_facet_results', '_facet_cache_dir', '_facet_results_location',
+    '_facet_results_reader', '_facet_results_lock', '_facet_results', '_facet_inputs_probe', '_facet_cache_dir',
+    '_facet_results_location',
     '_facet_rows_response', '_FACET_ROWS_LIMIT_JSON', '_FACET_ROWS_LIMIT_CSV', '_facet_rows_limit',
     'get_facet_tests', 'get_facet_test_genes', 'get_facet_test_modules', 'get_facet_test_volcano',
     'get_facet_tests_across_datasets', '_tested_facet', '_facet_test_datasets',

@@ -61,6 +61,8 @@ Usage::
   ant-facet-test inventory [--out tsv]
   ant-facet-test run --db-id K22/AST [--facets sex,disease,age,app_nlgf] [--out-root DIR]
   ant-facet-test run --all [--facets ...] [--max-load 12]
+      # reruns a dataset whose .md, tool version or input files changed since its run, and once
+      # a run from before the input fingerprints (--trust-unrecorded-inputs skips those; GitLab #89)
   ant-facet-test run --pool madrc_myeloid     # donor-pooled unit (cohort table, column pool_members)
   ant-facet-test summarize --out-dir DIR [--genes PTPRG,...]   # replication tables per facet scope
 
@@ -110,6 +112,7 @@ from donor_keys import COUNT_BASIS as DONOR_COUNT_BASIS, donor_key_map, key_dige
 from h5adstore import H5adEntry, iter_h5adstore  # type: ignore  # noqa: E402
 from metadata import get_api_config, parse_md_file  # type: ignore  # noqa: E402
 import mus  # type: ignore  # noqa: E402
+import facet_inputs  # type: ignore  # noqa: E402
 import facet_results  # type: ignore  # noqa: E402
 import replicates  # type: ignore  # noqa: E402
 from celltype_groups import UNMAPPED, group_of  # type: ignore  # noqa: E402
@@ -127,7 +130,7 @@ from facet_data import (  # type: ignore  # noqa: E402,F401
     pathology_covariate, plan_job, pseudobulk, published_columns, sex_facet_refusal, sidecar_holds_counts,
     split_by_design, view_columns, wait_for_load)
 
-TOOL_VERSION = 'ant-facet-test/3.1'
+TOOL_VERSION = facet_inputs.GENE_TOOL_VERSION   # 'ant-facet-test/3.1'; one definition for tool and readers
 
 # limma treat thresholds (log2 fold change; lib/facet_rules.py). Two-group contrasts: 10 percent.
 # Braak is a per-stage slope: 10 percent over three stages, tau = log2(1.1) / 3 per stage. Age is a
@@ -293,6 +296,31 @@ def manifest_is_current(manifest_path: Path, md_path: Path) -> bool:
     return recorded is not None and recorded == md_file_sha256(md_path)
 
 
+def existing_run_is_fresh(manifest_path: Path, entry: H5adEntry, trust_unrecorded: bool = False) -> Tuple[bool, str]:
+    """The ``run --all`` skip rule: ``(skip, why)``.
+
+    Rerun when there is no readable manifest, when it was produced from another ``.md``
+    (``manifest_is_current``) or when a recorded input changed (``facet_inputs.compare``: tool version,
+    counts sidecar; GitLab #26, #89). A manifest from before the input fingerprints reads as ``unknown`` and is
+    rerun once (the plan of #89), unless ``trust_unrecorded`` (``--trust-unrecorded-inputs``) keeps the old
+    ``.md`` only rule. A ``skipped`` manifest (the dataset was not eligible) keeps the ``.md`` only rule.
+    """
+    if not manifest_is_current(manifest_path, entry.md_path):
+        return False, 'no run from the current .md'
+    try:
+        previous = json.loads(manifest_path.read_text())
+    except (OSError, ValueError):
+        return False, 'manifest unreadable'
+    if previous.get('status') == 'skipped':
+        return True, ''
+    state = facet_inputs.compare(previous, 'genes', dataset_dir=entry.duckdb_path.parent, md_path=entry.md_path)
+    if state['state'] == facet_inputs.STATE_CHANGED:
+        return False, f'inputs changed: {", ".join(state["changed"])}'
+    if state['state'] == facet_inputs.STATE_UNKNOWN and not trust_unrecorded:
+        return False, f'inputs not recorded ({", ".join(state["unknown"])})'
+    return True, ' (inputs not recorded; .md and tool unchanged)' if state['state'] == facet_inputs.STATE_UNKNOWN else ''
+
+
 def r_versions(rscript: str) -> Dict[str, str]:
     code = ('cat(R.version.string, as.character(packageVersion("limma")), '
             'as.character(packageVersion("edgeR")), sep="|")')
@@ -335,14 +363,19 @@ class Target(NamedTuple):
 
 
 def pool_manifest_current(manifest_path: Path, members: List[H5adEntry]) -> bool:
-    """True when a pooled manifest records the md hashes of all current members."""
+    """True when a pooled manifest records the md hashes of all current members and no recorded input changed
+    (tool version, the first member's counts sidecar; ``facet_inputs.compare``, GitLab #26, #89)."""
     if not manifest_path.exists():
         return False
     try:
-        recorded = json.loads(manifest_path.read_text()).get('md_sha256')
+        previous = json.loads(manifest_path.read_text())
     except (OSError, ValueError):
         return False
-    return recorded is not None and recorded == pool_md_sha256(members)
+    recorded = previous.get('md_sha256')
+    if recorded is None or recorded != pool_md_sha256(members):
+        return False
+    state = facet_inputs.compare(previous, 'genes', dataset_dir=members[0].duckdb_path.parent if members else None)
+    return state['state'] != facet_inputs.STATE_CHANGED
 
 
 def pool_md_sha256(members: List[H5adEntry]) -> str:
@@ -589,6 +622,10 @@ def process_target(target: Target, store_root: Path, out_root: Path, facets: Lis
     for entry in members:
         layers[entry.db_id] = counts_layer_for(entry, md_by_db[entry.db_id])  # type: ignore[assignment]
     manifest['counts_layer'] = layers[members[0].db_id][0]
+    # input fingerprints, taken before the files are read (GitLab #26, #89; lib/facet_inputs.py). A pooled
+    # unit records its first member's counts sidecar; its .md hashes stay in md_sha256 / pool.member_md_sha256.
+    manifest['inputs'] = facet_inputs.run_inputs(
+        'genes', None if pooled else first.md_path, files={'counts_sidecar': layers[members[0].db_id][1]})
 
     work_dir = Path(tempfile.mkdtemp(prefix='ant_facet_', dir=os.environ.get('ANT_FACET_TMP')))
     conns: Dict[str, duckdb.DuckDBPyConnection] = {}
@@ -1185,9 +1222,12 @@ def cmd_run(args: argparse.Namespace) -> None:
             if not out_manifest.exists():
                 print(f'[skip] {db_id}: no stored results to backfill')
                 continue
-        elif not args.force and args.all and manifest_is_current(out_manifest, entry.md_path):
-            print(f'[skip existing] {db_id}')
-            continue
+        elif not args.force and args.all and out_manifest.exists():
+            skip, why = existing_run_is_fresh(out_manifest, entry, trust_unrecorded=args.trust_unrecorded_inputs)
+            if skip:
+                print(f'[skip existing] {db_id}{why}')
+                continue
+            print(f'[rerun] {db_id}: {why}')
         eligible, reason = dataset_eligibility(
             entry, md_yaml, mus.resolve_annotation(entry.h5ad_path, root=store_root),
             get_api_config(md_yaml))
@@ -1313,6 +1353,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument('--memory-gb', type=int, default=24)
     run.add_argument('--max-load', type=float, default=12.0)
     run.add_argument('--force', action='store_true')
+    run.add_argument('--trust-unrecorded-inputs', action='store_true',
+                     help='with --all: skip a dataset whose run manifest predates the input fingerprints (GitLab #89) '
+                          'while its .md and tool version are unchanged; by default it is rerun once, because a '
+                          'rescore or catalog change since that run cannot be ruled out')
     run.add_argument('--pool', default=None, help='comma-separated pool ids of the cohort table '
                      '(column pool_members); with --all every pool runs after the datasets')
     run.add_argument('--tau-two-group', type=float, default=TAU_TWO_GROUP,
