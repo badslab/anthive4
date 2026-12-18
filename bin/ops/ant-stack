@@ -635,19 +635,82 @@ def ensure_secrets(site: dict) -> list[str]:
             new_passwords.append(f"{name}\t{password}")
     if new_passwords:
         _save_user_hashes(site, hashes)
-        passwords_file = state / 'secrets' / 'initial-passwords.txt'
+        passwords_file = initial_passwords_path(site)
         existing = passwords_file.read_text() if passwords_file.exists() else ''
         _write_secret(passwords_file, existing + '\n'.join(new_passwords) + '\n', overwrite=True)
         if not existing:
             created.append('secrets/initial-passwords.txt')
         else:
             _say(f"added {len(new_passwords)} initial password(s) to secrets/initial-passwords.txt")
-        for line in new_passwords:
-            user, password = line.split('\t')
-            _say(f"initial password for {user}: {password}  (also in secrets/initial-passwords.txt)")
-        _say("hand the passwords over, then delete secrets/initial-passwords.txt (the ingest container sees "
-             "all of state_dir); `ant-stack check` reminds you while it exists")
+        # GitLab #78: the passwords are never printed (terminal scrollback, cron mail, CI and journal logs);
+        # they are only in the 0600 file.
+        names = ', '.join(line.split('\t')[0] for line in new_passwords)
+        _say(f"initial password(s) for {names}: in {passwords_file} (mode 600, not printed). Hand them over; "
+             f"`ant-stack check` removes each one once it has been changed and deletes the file when none is "
+             f"left. Or delete secrets/initial-passwords.txt yourself once they are handed over (the ingest "
+             f"container sees all of state_dir)")
     return created
+
+
+def initial_passwords_path(site: dict) -> Path:
+    return site['_state'] / 'secrets' / 'initial-passwords.txt'
+
+
+def _initial_password_still_works(name: str, password: str, seeds: dict, authelia_users) -> bool:
+    """False only when the initial password provably no longer logs ``name`` in: the live hash (Authelia's
+    users file, else secrets/users.yaml, which `passwd` changes and Caddy's basic list is rendered from)
+    is another one. An account not (yet) in the users file keeps its line: `init` writes the password
+    before `up` seeds the account."""
+    seed = seeds.get(name)
+    if not seed:
+        return True
+    if authelia_users is not None:
+        logins, users_file = authelia_users
+        if name in logins and not users_file.has_hash(name, seed):
+            return False        # changed in Authelia (settings page, reset mail) or on the Users page
+    try:
+        return bcrypt.checkpw(password.encode(), str(seed).encode())
+    except ValueError:
+        return True             # not a bcrypt hash: cannot tell, keep the line
+
+
+def prune_initial_passwords(site: dict) -> list[str]:
+    """Drop the lines of secrets/initial-passwords.txt whose password no longer works, and delete the file
+    when none is left (GitLab #78: it holds plain text passwords and the ingest container sees it). Run by
+    `check` (so also by `up` and `init`) and `passwd`. Returns the users whose line was removed."""
+    path = initial_passwords_path(site)
+    try:
+        text = path.read_text()
+    except OSError:
+        return []
+    seeds = _load_user_hashes(site)
+    authelia_users = None
+    if site['auth']['mode'] == 'authelia':
+        users_file = _authelia_users_file(site)
+        if users_file.exists():
+            try:
+                authelia_users = ({record['login'] for record in users_file.read()}, users_file)
+            except Exception as error:  # noqa: BLE001 - an unreadable users file: change nothing
+                _warn(f"secrets/initial-passwords.txt not checked: the Authelia users file cannot be read "
+                      f"({type(error).__name__})")
+                return []
+    kept, removed = [], []
+    for line in text.splitlines():
+        name, tab, password = line.partition('\t')
+        if tab and not _initial_password_still_works(name, password, seeds, authelia_users):
+            removed.append(name)
+        elif line.strip():
+            kept.append(line)
+    if not removed:
+        return []
+    if kept:
+        _write_secret(path, '\n'.join(kept) + '\n', overwrite=True)
+    else:
+        path.unlink()
+        fsync_dir(path.parent)
+    _say(f"removed the initial password of {', '.join(removed)} from secrets/initial-passwords.txt (changed since)"
+         + ('' if kept else '; no initial password is left, so the file is deleted'))
+    return removed
 
 
 # Days after which `check` warns that secrets/initial-passwords.txt is still there.
@@ -657,7 +720,7 @@ INITIAL_PASSWORDS_MAX_DAYS = 7
 def _check_initial_passwords(site: dict) -> str | None:
     """A warning when secrets/initial-passwords.txt is older than INITIAL_PASSWORDS_MAX_DAYS: it holds
     plaintext passwords, and the ingest container mounts all of state_dir."""
-    path = site['_state'] / 'secrets' / 'initial-passwords.txt'
+    path = initial_passwords_path(site)
     try:
         age_days = (time.time() - path.stat().st_mtime) / 86400
     except OSError:
@@ -2507,6 +2570,7 @@ def check(site: dict, running: bool = False) -> list[str]:
     problems += _check_artefacts(site)
     problems += _check_journal(site)
     _check_secret_permissions(site)
+    prune_initial_passwords(site)
     _check_initial_passwords(site)
     _check_proxy_trust(site)
     store = site['_h5adstore']
@@ -3368,6 +3432,7 @@ def cmd_passwd(args: argparse.Namespace) -> int:
         au = _authelia_users()
         users_file.change(lambda users: au.set_password_hash(users, args.user, hashes[args.user]),
                           au.operator_name(), 'ant-stack')
+    prune_initial_passwords(site)      # the old initial password of args.user no longer works
     # Only the auth files go live (the basic-auth list in auth.caddy; Authelia's user
     # database was written above): a staged release upgrade stays staged.
     render(site, quiet=True, apply=False)

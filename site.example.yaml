@@ -82,8 +82,9 @@ auth:
   # in the `admins` group, seeded from `users` below).
   admins: [admin]
   # Users seeded at `init` (authelia users_database / basic auth list).
-  # Passwords are generated and printed once, or set with
-  # `ant-stack passwd <name>`; only hashes are stored.
+  # Passwords are generated into <state_dir>/secrets/initial-passwords.txt
+  # (not printed; each line goes once that password is changed), or set
+  # with `ant-stack passwd <name>`; only hashes are stored otherwise.
   users:
     - name: admin
       displayname: Administrator
