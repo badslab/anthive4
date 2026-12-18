@@ -13,8 +13,7 @@ allowed-tools: Bash(curl *)
 
 This file is deliberately small. The API describes itself, and the detailed
 skills live in the public skills repository
-(`https://gitlab.kuleuven.be/bdslab/anthive/skills`, mirror
-`https://github.com/badslab/labskills`; install with
+(`https://gitlab.kuleuven.be/bdslab/anthive/skills`; install with
 `DISABLE_TELEMETRY=1 npx skills add https://gitlab.kuleuven.be/bdslab/anthive/skills.git -g --agent '*'`).
 Prefer `anthive-basics`, `anthive-dataset-analysis` and `anthive-literature`
 from there when they are installed; use this file when they are not.

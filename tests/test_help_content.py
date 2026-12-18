@@ -413,6 +413,7 @@ def test_served_skill_points_at_the_help_endpoints():
     text = SKILL_PATH.read_text()
     assert text.startswith('---\nname: anthive\n')
     for needle in ('$API/help', '/help/search', 'explain(', 'help_topics', 'scope=', 'openapi.json',
-                   'gitlab.kuleuven.be/bdslab/anthive/skills', 'github.com/badslab/labskills'):
+                   'gitlab.kuleuven.be/bdslab/anthive/skills'):
         assert needle in text, needle
+    assert 'labskills' not in text
     assert '—' not in text and len(text.splitlines()) < 120

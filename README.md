@@ -43,7 +43,7 @@ about 20 clients. Treat the link like a password; it carries your access.
 
 **Agent skills** teach the assistant anthive's workflows (setup, dataset
 analysis, literature, dataset and artefact deposits, running a server). They are public at
-[github.com/badslab/labskills](https://github.com/badslab/labskills), and
+[gitlab.kuleuven.be/bdslab/anthive/skills](https://gitlab.kuleuven.be/bdslab/anthive/skills), and
 the install guide there covers Claude, Codex, Cursor and others.
 
 Anything anthive returns to your AI client, including text from papers and
@@ -140,7 +140,7 @@ Images (public, linux/amd64):
 | **anthive-genesetdb**: `gitlab.kuleuven.be/bdslab/genesetdbs/anthive-genesetdb` (private) | the gene sets and modules used for scoring |
 | **pyvark**: [codeberg.org/mfiers/pyvark](https://codeberg.org/mfiers/pyvark) | the Python client |
 | **vark**: [codeberg.org/mfiers/vark](https://codeberg.org/mfiers/vark) | the Go command-line client |
-| **labskills**: [github.com/badslab/labskills](https://github.com/badslab/labskills), mirror `gitlab.kuleuven.be/bdslab/anthive/skills` | agent skills for AI apps, also the Claude Team plugin |
+| **skills**: [gitlab.kuleuven.be/bdslab/anthive/skills](https://gitlab.kuleuven.be/bdslab/anthive/skills) | the Anthive agent skills for AI apps, also the Claude plugin |
 | **mus**: [codeberg.org/mfiers/mus](https://codeberg.org/mfiers/mus) | the controlled vocabulary for dataset annotation (`.h5ad.mus`) |
 
 The data files themselves (`.h5ad`, `.duckdb`, parquet) are in an S3 bucket,
