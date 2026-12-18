@@ -57,21 +57,19 @@
                      border: 1px solid var(--border); border-radius: 5px; padding: 10px 12px;
                      margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .mcp-snippet .mcp-btn { position: absolute; top: 6px; right: 6px; font-size: 12px; padding: 3px 9px; }
+  .mcp-snippet pre { padding-right: 68px; }
   .mcp-snippet + .mcp-snippet { margin-top: 8px; }
-  .mcp-panel p.mcp-netnote { font-size: 12px; color: var(--text-muted); margin-top: 8px; }
+  .mcp-card p.mcp-netnote { font-size: 12px; color: var(--text-muted); margin-top: 8px; }
   .mcp-more { font-size: 13px; margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
-  /* one-paste setup prompt */
-  .mcp-paste { border-color: var(--link); }
-  .mcp-paste h2 { font-size: 16px; }
-  .mcp-paste ol { font-size: 13px; line-height: 1.55; margin: 0 0 10px; padding-left: 20px; }
-  .mcp-paste p { font-size: 13px; line-height: 1.55; margin: 0 0 8px; }
-  .mcp-paste-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 10px 0 8px; }
-  .mcp-btn.big { font-size: 15px; font-weight: 600; padding: 10px 22px; }
-  .mcp-paste-prompt { font-family: var(--font-mono); font-size: 12px; background: var(--hover);
-                      border: 1px solid var(--border); border-radius: 5px; padding: 10px 12px; margin: 0;
-                      white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
-  .mcp-paste .mcp-warn { margin: 0 0 10px; }
-  #mcp-paste-ready > .mcp-note { margin-top: 8px; }
+  /* skills and connection-details cards */
+  .mcp-card p { font-size: 13px; line-height: 1.55; margin: 0 0 8px; }
+  .mcp-card h2 .doc-toggle { font-size: 13px; }
+  .mcp-steps { font-size: 13px; line-height: 1.55; margin: 0 0 14px; }
+  .mcp-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px;
+               margin: 0 0 12px; font-size: 13px; }
+  .mcp-facts dt { color: var(--text-muted); }
+  .mcp-facts dd { margin: 0; font-family: var(--font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+  .mcp-rule { font-size: 13px; margin: 8px 0 0; }
   /* admin section */
   .ml-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 0 0 10px; }
   .ml-head h2 { margin: 0; }
@@ -85,12 +83,15 @@
   .ml-ip { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
   @media (max-width: 760px) {
     .mcp-meta { grid-template-columns: 1fr 1fr; }
+    .mcp-facts { grid-template-columns: 1fr; gap: 0 0; }
+    .mcp-facts dd { margin-bottom: 6px; }
     .mcp-url-row .mcp-btn { flex: 1 1 auto; }
     .mcp-snippet .mcp-btn { position: static; margin-top: 6px; }
+    .mcp-snippet pre { padding-right: 12px; }
   }
 </style>
 
-{% from "_macros.html" import breadcrumb %}
+{% from "_macros.html" import breadcrumb, doc_block, doc_toggle %}
 {{ breadcrumb([("account", None), ("MCP links", None)]) }}
 
 <div class="mcp-page">
@@ -117,11 +118,84 @@
   <div class="mcp-state err" id="mcp-state">You need to be signed in to get a personal MCP link.</div>
   {% else %}
   <div class="mcp-state" id="mcp-state">loading…</div>
+  <p class="mcp-steps" id="mcp-steps">Three steps, in this order. Install the Anthive skills in your AI app.
+    Then ask the anthive-setup skill to connect the app; it tells you where to put your link.
+    Make the link itself under <a href="#mcp-mine">Your links</a>. Your link never goes into a chat.</p>
+
+  <div class="mcp-card" id="mcp-skills">
+    <h2>Install the Anthive skills first {{ doc_toggle('mcp-skills-about', 'About skills') }}</h2>
+    {% call doc_block('About skills', id='mcp-skills-about') %}
+      <p>Skills are short instruction files that teach your AI app how to use Anthive well: which tool to use
+        first, how to cite papers, which statistics not to trust. One of them, anthive-setup, connects your app
+        to this site. The skills are the same for every Anthive site and contain nothing secret.</p>
+      <p>Apps change their menus often. The <a href="{{ skills_install_guide }}" target="_blank" rel="noopener">skills
+        install guide</a> has every step in detail, how to update, and what to do when something does not work.</p>
+    {% endcall %}
+    <p>Skills hold no password or link, so this step is safe to do anywhere. Pick your app.</p>
+    <div class="mcp-tabs" role="tablist" id="mcp-skills-tabs">
+      <button type="button" class="mcp-tab" role="tab" data-tab="claude-code" aria-selected="true">Claude Code</button>
+      <button type="button" class="mcp-tab" role="tab" data-tab="npx" aria-selected="false">Codex, Gemini CLI, OpenCode, Cursor and others</button>
+      <button type="button" class="mcp-tab" role="tab" data-tab="claude-apps" aria-selected="false">claude.ai / Claude Desktop</button>
+    </div>
+    <div class="mcp-panel" data-panel="claude-code">
+      <p>Run these two commands once in a terminal. They install the anthive plugin, which holds all the skills,
+        for your user in every project.</p>
+      <div class="mcp-snippet"><pre data-static-snippet id="mcp-skills-claude-code">claude plugin marketplace add {{ skills_repo }}.git
+claude plugin install anthive@anthive-skills --scope user</pre><button type="button" class="mcp-btn" data-copy-static="mcp-skills-claude-code">Copy</button></div>
+      <p class="mcp-netnote">To let it update itself, open <code>/plugin</code> in Claude Code, then Marketplaces,
+        anthive-skills and Enable auto-update.</p>
+    </div>
+    <div class="mcp-panel" data-panel="npx" hidden>
+      <p>Run this once in a terminal. It needs <a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js</a>.
+        Name the apps you use after <code>--agent</code>: <code>codex</code>, <code>gemini-cli</code>,
+        <code>opencode</code>, <code>cursor</code>, <code>github-copilot</code> or <code>pi</code>.</p>
+      <div class="mcp-snippet"><pre data-static-snippet id="mcp-skills-npx">DISABLE_TELEMETRY=1 npx skills add {{ skills_repo }}.git -g -y --agent codex gemini-cli</pre><button type="button" class="mcp-btn" data-copy-static="mcp-skills-npx">Copy</button></div>
+      <p class="mcp-netnote">In Windows PowerShell run <code>$env:DISABLE_TELEMETRY=1</code> first, then the command
+        without that prefix. Other app names and installing without Node.js are in the
+        <a href="{{ skills_install_guide }}#5-route-b-claude-code-codex-gemini-cli-and-other-terminal-agents" target="_blank" rel="noopener">install guide</a>.</p>
+    </div>
+    <div class="mcp-panel" data-panel="claude-apps" hidden>
+      <p>Download <a href="{{ skills_repo }}/-/raw/main/zips/anthive-plugin.zip?inline=false">anthive-plugin.zip</a>
+        (do not unpack it), open Customize, then Plugins, press Upload plugin and choose the zip. Code execution
+        must be switched on. In a Claude Team organization the admin adds the plugin once for everybody, so check
+        Customize, then Plugins, first.</p>
+      <p class="mcp-netnote">Step by step, and the route for apps without a Plugins page, in the
+        <a href="{{ skills_install_guide }}#a2-get-the-skills" target="_blank" rel="noopener">install guide</a>.</p>
+    </div>
+    <p class="mcp-netnote">Restart the app or open a new session afterwards: new skills are only loaded at the start.</p>
+  </div>
+
+  <div class="mcp-card" id="mcp-connect" style="display:none">
+    <h2>Let the skill connect Anthive {{ doc_toggle('mcp-connect-about', 'About connecting') }}</h2>
+    {% call doc_block('About connecting', id='mcp-connect-about') %}
+      <p>MCP is the way an AI app uses outside tools such as Anthive. The app reaches Anthive through your
+        personal MCP link, which works like a password, so the link must not go into a chat: chat messages are
+        stored by the app and its provider.</p>
+      <p>The anthive-setup skill knows how each app is set up. With the details below it adds everything that is
+        not secret and then tells you where to put the link yourself: a command you type in your own terminal,
+        outside the AI app, or the app's connector settings (claude.ai and Claude Desktop). It also offers the
+        optional vark command line tool.</p>
+    {% endcall %}
+    <p>Copy this prompt into your AI app once the skills are installed. It holds no secret.</p>
+    <h3 class="subsection-head" id="mcp-facts-head">Your connection details</h3>
+    <dl class="mcp-facts" id="mcp-facts">
+      <dt>Connection name</dt><dd>{{ mcp_connection_name }}</dd>
+      <dt>Your Anthive user name</dt><dd>{{ user }}</dd>
+      <dt>Site address</dt><dd>{{ mcp_site_url }}</dd>
+      <dt>API address</dt><dd>{{ mcp_api_url }}</dd>
+      <dt>MCP server address</dt><dd>{{ mcp_server_url }}</dd>
+    </dl>
+    <div class="mcp-snippet"><pre data-static-snippet id="mcp-skill-prompt" aria-label="Prompt for the anthive-setup skill">{{ mcp_skill_prompt }}</pre><button type="button" class="mcp-btn" data-copy-static="mcp-skill-prompt" id="mcp-skill-prompt-copy">Copy</button></div>
+    <p class="mcp-netnote">Your personal link is the MCP server address plus a secret part. You make it under
+      Your links below and paste it only where the skill tells you.</p>
+  </div>
 
   <div class="mcp-card" id="mcp-mine" style="display:none">
     <h2>Your links</h2>
     <div id="mcp-links-list"></div>
     <div id="mcp-empty" class="mcp-note" style="display:none">You do not have a link yet. Add one below.</div>
+    <p class="mcp-rule" id="mcp-paste-rule">Paste a link only into your app's MCP settings or into your own terminal,
+      never into a chat message. If you did paste one into a chat, rotate it.</p>
     <form class="mcp-add" id="mcp-add-form" autocomplete="off">
       <input type="text" id="mcp-add-label" maxlength="40"
              placeholder="Name this link, for example laptop or Claude Desktop">
@@ -131,42 +205,13 @@
     <div class="mcp-flash" id="mcp-flash" role="status"></div>
   </div>
 
-  <div class="mcp-card mcp-paste" id="mcp-paste" style="display:none">
-    <h2>Set up with one paste</h2>
-    <p>MCP is the way an AI assistant connects to outside tools such as anthive. The easiest way to set it
-      up is to let an AI agent that can run commands on your computer do it for you: Claude Code, Codex,
-      OpenCode, Cursor, Gemini CLI and similar tools. Copy the prompt below, paste it into the agent and
-      answer its questions. It explains what it will do and asks for your OK before it changes anything.
-      It connects anthive as <code>{{ mcp_connection_name }}</code>, installs the anthive skills and,
-      if you want, the vark command-line tool.</p>
-    <p id="mcp-paste-desktop-note">Claude Desktop and claude.ai cannot run commands on your computer, so the
-      prompt does not work there. Add anthive to them by hand as a custom connector (the
-      <em>Claude Desktop / claude.ai</em> tab below) and upload the skills as zip files; the
-      <a href="/help#ai">help page</a> explains both.</p>
-    <div id="mcp-paste-nolink" class="mcp-note">Add a link above first. The prompt then appears here with that
-      link filled in.</div>
-    <div id="mcp-paste-ready" hidden>
-      <div class="mcp-warn" id="mcp-paste-warn">This prompt contains your personal link, which works like a
-        password. Paste it only into your own agent on your own computer. Do not share it, post it or
-        send it to anyone.</div>
-      <div class="mcp-paste-bar">
-        <button type="button" class="mcp-btn primary big" id="mcp-paste-copy">Copy the setup prompt</button>
-        <label class="mcp-pick" id="mcp-paste-pick">Link to use
-          <select id="mcp-paste-link-select" data-keep-select></select></label>
-        <button type="button" class="mcp-btn small" id="mcp-paste-show">Show link</button>
-      </div>
-      <pre class="mcp-paste-prompt" id="mcp-paste-prompt" aria-label="Setup prompt"></pre>
-      <p class="mcp-note">The prompt only asks the agent to put the link in its own user settings on this
-        computer, never in a project folder, and to never ask for your password. If you later rotate or
-        revoke this link, run the prompt again with the new one.</p>
-    </div>
-  </div>
-
   <div class="mcp-card" id="mcp-clients" style="display:none">
-    <h2>Set up your client</h2>
+    <h2>Or set up your client by hand</h2>
+    <p>Prefer to do it yourself? These snippets have your link in them. Type or paste them in your own terminal
+      or in your app's settings file, never in a chat with the AI.</p>
     <div class="mcp-pick"><label>Link to use
       <select id="mcp-link-select" data-keep-select></select></label></div>
-    <div class="mcp-tabs" role="tablist">
+    <div class="mcp-tabs" role="tablist" id="mcp-client-tabs">
       <button type="button" class="mcp-tab" role="tab" data-tab="claude-code" aria-selected="true">Claude Code</button>
       <button type="button" class="mcp-tab" role="tab" data-tab="claude-desktop" aria-selected="false">Claude Desktop / claude.ai</button>
       <button type="button" class="mcp-tab" role="tab" data-tab="codex" aria-selected="false">Codex</button>
@@ -176,13 +221,13 @@
       <button type="button" class="mcp-tab" role="tab" data-tab="bridge" aria-selected="false">Other (mcp-remote)</button>
     </div>
     <div class="mcp-panel" data-panel="claude-code">
-      <p>Run this once in a terminal. It adds anthive to the current project; for every project use the second line.</p>
-      <div class="mcp-snippet"><pre data-snippet="claude_code"></pre><button type="button" class="mcp-btn" data-copy="claude_code">Copy</button></div>
+      <p>Run this once in your own terminal, not inside a Claude Code session. <code>--scope user</code> makes
+        anthive available in all your projects and keeps the link out of your project folders.</p>
       <div class="mcp-snippet"><pre data-snippet="claude_code_user"></pre><button type="button" class="mcp-btn" data-copy="claude_code_user">Copy</button></div>
     </div>
     <div class="mcp-panel" data-panel="claude-desktop" hidden>
       <p>In claude.ai open Customize, then Connectors, and choose <em>Add custom connector</em>. Name it
-        <em>anthive</em>, paste the link as the URL and choose <em>No sign in</em>. The connector then also
+        <em>{{ mcp_connection_name }}</em>, paste the link as the URL and choose <em>No sign in</em>. The connector then also
         appears in Claude Desktop and the mobile apps.</p>
       <div class="mcp-snippet"><pre data-snippet="url"></pre><button type="button" class="mcp-btn" data-copy="url">Copy</button></div>
       <p class="mcp-netnote">claude.ai connects from Anthropic's servers, so this only works if this site is reachable
@@ -190,27 +235,27 @@
         <em>Other (mcp-remote)</em> tab, which runs on your computer.</p>
     </div>
     <div class="mcp-panel" data-panel="codex" hidden>
-      <p>Run this once in a terminal. The Codex CLI, app and IDE extension share the setting
+      <p>Run this once in your own terminal. The Codex CLI, app and IDE extension share the setting
         (<code>~/.codex/config.toml</code>).</p>
       <div class="mcp-snippet"><pre data-snippet="codex"></pre><button type="button" class="mcp-btn" data-copy="codex">Copy</button></div>
     </div>
     <div class="mcp-panel" data-panel="gemini" hidden>
-      <p>Run this once in a terminal (writes <code>~/.gemini/settings.json</code>).</p>
+      <p>Run this once in your own terminal (writes <code>~/.gemini/settings.json</code>).</p>
       <div class="mcp-snippet"><pre data-snippet="gemini_cli"></pre><button type="button" class="mcp-btn" data-copy="gemini_cli">Copy</button></div>
     </div>
     <div class="mcp-panel" data-panel="vscode" hidden>
-      <p>Put this in <code>.vscode/mcp.json</code>, or in the file that <em>MCP: Open User Configuration</em>
-        opens to use it in every workspace. Note the key <code>servers</code>.</p>
+      <p>Put this in the file that <em>MCP: Open User Configuration</em> opens, so it works in every workspace
+        and stays out of your project folders. Note the key <code>servers</code>.</p>
       <div class="mcp-snippet"><pre data-snippet="vscode_json"></pre><button type="button" class="mcp-btn" data-copy="vscode_json">Copy</button></div>
     </div>
     <div class="mcp-panel" data-panel="json" hidden>
-      <p>Add this server entry to your client's MCP configuration (Cursor: <code>~/.cursor/mcp.json</code>;
-        the same shape works in Kiro, LM Studio, JetBrains AI Assistant, Junie and Pi).</p>
+      <p>Add this server entry to your client's user-level MCP settings file, for Cursor <code>~/.cursor/mcp.json</code>.
+        The same shape works in Kiro, LM Studio, JetBrains AI Assistant, Junie and Pi.</p>
       <div class="mcp-snippet"><pre data-snippet="json_url"></pre><button type="button" class="mcp-btn" data-copy="json_url">Copy</button></div>
     </div>
     <div class="mcp-panel" data-panel="bridge" hidden>
-      <p>For clients that can only start a local program, including <code>claude_desktop_config.json</code>.
-        Needs Node.js; it runs on your computer, so it also works when this site is not public.</p>
+      <p>For clients that can only start a local program, including <code>claude_desktop_config.json</code>. Put it
+        in that settings file. It needs Node.js and runs on your computer, so it also works when this site is not public.</p>
       <div class="mcp-snippet"><pre data-snippet="mcp_remote"></pre><button type="button" class="mcp-btn" data-copy="mcp_remote">Copy</button></div>
     </div>
     <p class="mcp-more">Setup for other clients (ChatGPT, OpenCode, Windsurf, Zed, Cline, Roo Code, Continue, Goose,
@@ -250,10 +295,6 @@
   var stateEl = $('mcp-state'), mine = $('mcp-mine'), listEl = $('mcp-links-list'),
       clientsCard = $('mcp-clients'), flashEl = $('mcp-flash'), pick = $('mcp-link-select');
   var data = null, revealed = {}, chosenId = null;
-  // The setup prompt, rendered server-side with a placeholder for the link.
-  var PROMPT_PLACEHOLDER = {{ mcp_prompt_placeholder|tojson }};
-  var promptTemplate = {{ mcp_setup_prompt|tojson }};
-  var pastePick = $('mcp-paste-link-select');
 
   function maskUrl(url) {
     if (!url) return '';
@@ -379,29 +420,12 @@
     });
   }
 
-  function chosenLink() {
-    return (data && data.links || []).filter(function (l) { return String(l.id) === String(chosenId) && l.url; })[0] || null;
-  }
-  function promptText() {
-    var link = chosenLink();
-    return link ? promptTemplate.split(PROMPT_PLACEHOLDER).join(link.url) : '';
-  }
-  function renderPrompt() {
-    var link = chosenLink();
-    $('mcp-paste-ready').hidden = !link;
-    $('mcp-paste-nolink').hidden = !!link;
-    if (!link) { $('mcp-paste-prompt').textContent = ''; return; }
-    var text = promptText();
-    $('mcp-paste-prompt').textContent = revealed[link.id] ? text : text.split(link.url).join(maskUrl(link.url));
-    $('mcp-paste-show').textContent = revealed[link.id] ? 'Hide link' : 'Show link';
-    $('mcp-paste-pick').hidden = pastePick.options.length < 2;
-  }
-
   function render() {
     if (!data) return;
-    if (!data.enabled) { setState('MCP links are not enabled on this deployment.'); mine.style.display = 'none'; clientsCard.style.display = 'none'; $('mcp-paste').style.display = 'none'; return; }
+    if (!data.enabled) { setState('MCP links are not enabled on this deployment.'); mine.style.display = 'none'; clientsCard.style.display = 'none'; $('mcp-connect').style.display = 'none'; $('mcp-steps').style.display = 'none'; return; }
     setState('');
     mine.style.display = '';
+    $('mcp-connect').style.display = '';
     var links = data.links || [];
     $('mcp-title').textContent = links.length ? 'MCP links' : 'Connect an MCP client';
     listEl.innerHTML = '';
@@ -416,17 +440,13 @@
     var usable = links.filter(function (l) { return l.url; });
     clientsCard.style.display = usable.length ? '' : 'none';
     if (!usable.some(function (l) { return String(l.id) === String(chosenId); })) chosenId = usable.length ? usable[0].id : null;
-    [pick, pastePick].forEach(function (select) {
-      select.innerHTML = '';
-      usable.forEach(function (l) {
-        var o = el('option', null, l.label || ('link ' + l.id)); o.value = l.id;
-        if (String(l.id) === String(chosenId)) o.selected = true;
-        select.appendChild(o);
-      });
+    pick.innerHTML = '';
+    usable.forEach(function (l) {
+      var o = el('option', null, l.label || ('link ' + l.id)); o.value = l.id;
+      if (String(l.id) === String(chosenId)) o.selected = true;
+      pick.appendChild(o);
     });
-    $('mcp-paste').style.display = '';
     renderSnippets();
-    renderPrompt();
   }
 
   function busy(on) { document.querySelectorAll('#mcp-mine button, #mcp-mine input').forEach(function (b) { b.disabled = on; }); }
@@ -455,29 +475,32 @@
       if (fresh) { revealed[fresh.id] = true; chosenId = fresh.id; }
       $('mcp-add-label').value = '';
       busy(false); render();
-      flash('Link "' + (fresh ? fresh.label : label) + '" is ready. Copy it into your client.');
+      flash('Link "' + (fresh ? fresh.label : label) + '" is ready. Put it into your app\'s MCP settings or your own terminal, never into a chat.');
     }).catch(function (e2) { busy(false); render(); flash(e2.message, true); });
   });
-  pick.addEventListener('change', function () { chosenId = pick.value; pastePick.value = pick.value; renderSnippets(); renderPrompt(); });
-  pastePick.addEventListener('change', function () { chosenId = pastePick.value; pick.value = pastePick.value; renderSnippets(); renderPrompt(); });
-  $('mcp-paste-copy').addEventListener('click', function () { copyText(promptText(), $('mcp-paste-copy')); });
-  $('mcp-paste-show').addEventListener('click', function () {
-    var link = chosenLink(); if (!link) return;
-    revealed[link.id] = !revealed[link.id]; render();
-  });
+  pick.addEventListener('change', function () { chosenId = pick.value; renderSnippets(); });
   document.querySelectorAll('[data-copy]').forEach(function (btn) {
     btn.addEventListener('click', function () { copyText(snippetText(btn.getAttribute('data-copy')), btn); });
   });
-  document.querySelectorAll('.mcp-tab').forEach(function (tab) {
-    tab.addEventListener('click', function () {
-      var name = tab.getAttribute('data-tab');
-      document.querySelectorAll('.mcp-tab').forEach(function (t) { t.setAttribute('aria-selected', t === tab ? 'true' : 'false'); });
-      document.querySelectorAll('.mcp-panel').forEach(function (p) { p.hidden = p.getAttribute('data-panel') !== name; });
-      if (window.antRemember) window.antRemember.set('mcp.client_tab', name);
-    });
+  // Server-rendered snippets without secrets (skills commands, the skill prompt).
+  document.querySelectorAll('[data-copy-static]').forEach(function (btn) {
+    btn.addEventListener('click', function () { copyText($(btn.getAttribute('data-copy-static')).textContent, btn); });
   });
-  var savedTab = window.antRemember && window.antRemember.get('mcp.client_tab');
-  if (savedTab) { var t = document.querySelector('.mcp-tab[data-tab="' + savedTab + '"]'); if (t) t.click(); }
+  // Two tab sets (skills, manual client setup): each switches only the panels of its own card.
+  [['mcp-skills', 'mcp.skills_tab'], ['mcp-clients', 'mcp.client_tab']].forEach(function (pair) {
+    var card = $(pair[0]); if (!card) return;
+    var tabs = card.querySelectorAll('.mcp-tab'), panels = card.querySelectorAll('.mcp-panel');
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        var name = tab.getAttribute('data-tab');
+        tabs.forEach(function (t) { t.setAttribute('aria-selected', t === tab ? 'true' : 'false'); });
+        panels.forEach(function (p) { p.hidden = p.getAttribute('data-panel') !== name; });
+        if (window.antRemember) window.antRemember.set(pair[1], name);
+      });
+    });
+    var saved = window.antRemember && window.antRemember.get(pair[1]);
+    if (saved) { var t = card.querySelector('.mcp-tab[data-tab="' + saved + '"]'); if (t) t.click(); }
+  });
   load();
 })();
 </script>

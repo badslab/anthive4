@@ -524,8 +524,10 @@ If one of these fails, see Troubleshooting at the end.
   with the client install guide:
   https://gitlab.kuleuven.be/bdslab/anthive/skills/-/blob/main/INSTALL.md
   Send them that link together with the site address and their password.
-  The site's own "Connect an MCP client" page also gives each user a
-  setup prompt to paste into their AI agent.
+  The site's own "Connect an MCP client" page walks each user through
+  the same order: install the skills, then let the anthive-setup skill
+  connect the app with the connection details shown there. The personal
+  MCP link never goes into a chat.
 - **Admins** can let an AI agent with a shell walk them through this guide
   and through everyday upkeep with the `anthive-server-setup` skill
   (install it as in the client guide above; it reads this guide live).

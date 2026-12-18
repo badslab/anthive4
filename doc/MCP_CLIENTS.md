@@ -17,11 +17,20 @@ provider. Choose a client and provider you trust with that material.
 
 ## Before you start
 
+The simplest route needs none of the steps below: install the Anthive
+skills first (see [Skills](#skills)), then copy the short prompt from your
+site's MCP page into your AI app. It holds only your connection details,
+nothing secret, and the anthive-setup skill tells you where to put your
+link yourself. This guide is the manual route.
+
 1. **Get a personal link.** Sign in to your anthive site, open the account
    menu and choose **Connect an MCP client** (or **MCP links** once you have
    one). Make one link per client. Details are in [MCP_LINKS.md](MCP_LINKS.md).
 2. **Treat the link as a password.** It identifies you. Do not commit a
-   config file that contains it, and do not paste it into shared chats.
+   config file that contains it, and do not paste it into any chat, a chat
+   with your own AI app included: chat messages are stored by the app and its
+   provider. Type it in your own terminal or in the app's settings. If it
+   ended up in a chat, rotate it.
 3. **Pick the form your client supports.** Every client below accepts the
    first; the second keeps the token out of the URL.
 
@@ -58,7 +67,7 @@ for Claude Desktop.
 
 | Client | How | Key detail |
 | --- | --- | --- |
-| [Claude Code](#claude-code) | `claude mcp add --transport http anthive <link>` | `--scope user` for all projects |
+| [Claude Code](#claude-code) | `claude mcp add --transport http --scope user anthive <link>` | `--scope user` for all projects |
 | [claude.ai / Claude Desktop](#claudeai-and-claude-desktop) | Customize > Connectors > Add custom connector | public site only |
 | [OpenAI Codex](#openai-codex) | `codex mcp add anthive --url <link>` | `~/.codex/config.toml` |
 | [ChatGPT](#chatgpt) | Developer mode app | public site only, no headers |
@@ -88,13 +97,15 @@ for Claude Desktop.
 
 Source: <https://code.claude.com/docs/en/mcp>
 
+Run this in your own terminal, not inside a Claude Code session:
+
 ```bash
-claude mcp add --transport http anthive https://<your-anthive-site>/mcp/u/amcp_XXXX
+claude mcp add --transport http --scope user anthive https://<your-anthive-site>/mcp/u/amcp_XXXX
 ```
 
-That adds anthive for the current project only. Add `--scope user` to have
-it in every project. Avoid `--scope project`: it writes `.mcp.json`, which is
-meant to be committed.
+`--scope user` makes anthive available in every project. Without it the
+connection is for the current project only. Avoid `--scope project`: it
+writes `.mcp.json`, which is meant to be committed.
 
 Header form:
 
@@ -540,5 +551,6 @@ the error text (never the link itself):
 
 MCP gives a client the tools. The anthive skills teach it how to use them
 well (start from the dataset context, cite papers, upload a paper). They are
-public at <https://gitlab.kuleuven.be/bdslab/anthive/skills>; the README there
-explains how to install them for each harness.
+public at <https://gitlab.kuleuven.be/bdslab/anthive/skills>; its install
+guide, <https://gitlab.kuleuven.be/bdslab/anthive/skills/-/blob/main/INSTALL.md>,
+explains how to install them for each app.
