@@ -305,6 +305,16 @@ pages resolve).
 - Tests: `tests/test_web_journal.py`. Local write checks against a scratch API need the rerouted request to drop
   `Origin` and `Sec-Fetch-*` (the API's cross-site guard refuses a POST whose Origin is the :8081 page).
 
+### Unreleased
+
+- 2026-12-18: the front door (`/home`, and `/` when it shows the front door) has an animated logo, an ant marching
+  over scrolling hex cells (`web/anthive_logo_animated.svg`, CSS animations only, no script). Shown as an `<img>` data
+  URI inside `<picture id="fd-logo-animated">`, so no CSP change is needed (an SVG image never runs scripts and its
+  styles are not page styles). With prefers-reduced-motion the `<source>` swaps in a still copy (every animation off),
+  and the SVG has the same media rule itself. Same 120 px (96 px on phones) as the PNG, same position of the search
+  box (checked headless at 1280 and 390 px wide). Alt text `Anthive`; the logo stays unlinked, as before. Every other
+  page keeps the PNG logos. Tests in `tests/test_web_front_door.py`.
+
 ## ant-stack (from bin/ops/CLAUDE.md)
 
 The release notes that had grown inside the `ant-stack` row of the bin/ops tool table, one paragraph per release.

@@ -1,0 +1,181 @@
+<!-- anthive animated logo (front door only): an ant marching over scrolling hex cells, 512x512.
+     CSS animations only, no script. Served as an img data URI by web/browser.py. -->
+<svg viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+  <style>
+    :root { --teal: #466780; --amber: #d99326; --pale: #f3dc8a; }
+    .leg { transform-box: view-box; animation-duration: 0.75s; animation-timing-function: steps(2, jump-none); animation-iteration-count: infinite; }
+    .leg.A.side-L { animation-name: sA; } .leg.B.side-L { animation-name: sB; }
+    .leg.A.side-R { animation-name: sAr; } .leg.B.side-R { animation-name: sBr; }
+    @keyframes sA  { 0%,100% { transform: rotate(-11deg); } 50% { transform: rotate( 11deg); } }
+    @keyframes sB  { 0%,100% { transform: rotate( 11deg); } 50% { transform: rotate(-11deg); } }
+    @keyframes sAr { 0%,100% { transform: rotate( 11deg); } 50% { transform: rotate(-11deg); } }
+    @keyframes sBr { 0%,100% { transform: rotate(-11deg); } 50% { transform: rotate( 11deg); } }
+
+    .ant-body {
+      transform-box: view-box;
+      transform-origin: 256px 300px;
+      animation: wobble 0.75s ease-in-out infinite;
+    }
+    @keyframes wobble {
+      0%, 100% { transform: translate(0, 0)      rotate(0deg); }
+      25%      { transform: translate(-0.8px, -2px) rotate(-1.2deg); }
+      50%      { transform: translate(0, 0)      rotate(0deg); }
+      75%      { transform: translate(0.8px, -2px)  rotate(1.2deg); }
+    }
+    .antennae {
+      transform-box: view-box;
+      transform-origin: 256px 200px;
+      animation: antwob 1.5s ease-in-out infinite;
+    }
+    @keyframes antwob {
+      0%, 100% { transform: rotate(-2deg); }
+      50%      { transform: rotate( 2deg); }
+    }
+
+    /* Seamless scroll: translate by exactly one tile height. Three tiles stacked so there's always coverage. */
+    .terrain { animation: scroll 2.5s linear infinite; }
+    @keyframes scroll { from { transform: translateY(0); } to { transform: translateY(260px); } }
+
+    /* Reduced motion: a still frame (legs straight, terrain at rest). The front door also swaps in a
+       still copy through a picture element, in case a browser does not pass the preference into an SVG image. */
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+  <circle cx="256" cy="256" r="246" fill="#ffffff"/>
+  <defs>
+    <clipPath id="disc"><circle cx="256" cy="256" r="213"/></clipPath>
+    <!-- One tile of hex terrain, 512 wide × 260 tall.
+         All cells are placed so they fit entirely within y in [10, 250], with
+         a safety margin so even the tallest (h=50 => ±50 vertical) stays inside. -->
+    <g id="hextile">
+      <!-- row 1, y-center ~ 50 -->
+      <polygon points="95.0,24.0 131.4,45.0 131.4,87.0 95.0,108.0 58.6,87.0 58.6,45.0" fill="#d99326" stroke="#466780" stroke-width="2.5" stroke-linejoin="round"/>
+      <polygon points="335.0,30.0 366.2,48.0 366.2,84.0 335.0,102.0 303.8,84.0 303.8,48.0" fill="#ffffff" stroke="#466780" stroke-width="2.5" stroke-linejoin="round"/>
+      <polygon points="335.0,46.2 352.1,56.1 352.1,75.9 335.0,85.8 317.9,75.9 317.9,56.1" fill="#d99326" stroke="#466780" stroke-width="1.5"/>
+      <polygon points="420.0,24.0 456.4,45.0 456.4,87.0 420.0,108.0 383.6,87.0 383.6,45.0" fill="#f3dc8a" stroke="#466780" stroke-width="2.5" stroke-linejoin="round"/>
+      <circle cx="420" cy="66" r="11.8" fill="#466780"/>
+
+      <!-- row 2, y-center ~ 150 -->
+      <polygon points="75.0,120.0 106.2,138.0 106.2,174.0 75.0,192.0 43.8,174.0 43.8,138.0" fill="#f3dc8a" stroke="#466780" stroke-width="2.5" stroke-linejoin="round"/>
+      <circle cx="75" cy="156" r="10.1" fill="#466780"/>
+      <polygon points="230.0,120.0 261.2,138.0 261.2,174.0 230.0,192.0 198.8,174.0 198.8,138.0" fill="none" stroke="#466780" stroke-width="2.5" stroke-linejoin="round"/>
+      <polygon points="410.0,135.0 441.2,153.0 441.2,189.0 410.0,207.0 378.8,189.0 378.8,153.0" fill="#d99326" stroke="#466780" stroke-width="2.5" stroke-linejoin="round"/>
+
+      <!-- row 3, y-center ~ 220 -->
+      <polygon points="150.0,188.0 177.7,204.0 177.7,236.0 150.0,252.0 122.3,236.0 122.3,204.0" fill="#d99326" stroke="#466780" stroke-width="2.5" stroke-linejoin="round"/>
+      <polygon points="420.0,195.0 444.2,209.0 444.2,237.0 420.0,251.0 395.8,237.0 395.8,209.0" fill="#f3dc8a" stroke="#466780" stroke-width="2.5" stroke-linejoin="round"/>
+      <circle cx="420" cy="223" r="7.8" fill="#466780"/>
+    </g>
+  </defs>
+  <g clip-path="url(#disc)">
+    <g class="terrain" opacity="0.55">
+      <!-- Three stacked tiles: above, main, below. With a 0 → +260 translate, coverage is always complete. -->
+      <use href="#hextile" y="-260"/>
+      <use href="#hextile" y="0"/>
+      <use href="#hextile" y="260"/>
+    </g>
+  </g>
+  <g class="leg A side-L" style="transform-origin:223px 254px"><g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)"
+fill="#466780" stroke="none">
+<path d="M1532 3597 c-12 -13 -22 -30 -22 -39 0 -26 40 -68 64 -68 17 0 53
+-32 127 -112 l104 -111 -3 -49 c-3 -42 0 -51 27 -79 l31 -31 0 -153 0 -154
+176 -116 c97 -63 180 -117 186 -118 6 -1 16 17 23 41 l13 43 -159 105 -159
+105 0 125 c0 124 0 125 28 149 23 20 27 31 27 74 0 67 -26 94 -92 97 -47 2
+-49 3 -155 115 -60 63 -108 121 -108 130 0 26 -40 69 -64 69 -12 0 -32 -10
+-44 -23z"/>
+</g></g>
+  <g class="leg B side-R" style="transform-origin:288px 255px"><g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)"
+fill="#466780" stroke="none">
+<path d="M3502 3604 c-13 -9 -22 -26 -22 -41 0 -18 -29 -57 -109 -142 -109
+-116 -110 -117 -150 -113 -34 3 -45 0 -71 -26 -42 -43 -42 -101 0 -144 l30
+-30 0 -123 0 -123 -147 -97 c-82 -53 -154 -100 -161 -104 -11 -7 -11 -16 -1
+-52 7 -24 14 -45 15 -47 1 -2 84 50 183 115 l181 118 0 157 c0 155 0 158 24
+173 33 22 50 67 41 111 -6 37 -5 39 102 146 71 72 115 108 130 108 29 0 65 47
+57 74 -7 26 -41 56 -63 56 -9 0 -27 -7 -39 -16z"/>
+</g></g>
+  <g class="leg B side-L" style="transform-origin:229px 291px"><g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)"
+fill="#466780" stroke="none">
+<path d="M2095 2125 c-165 -87 -183 -94 -221 -89 -28 4 -51 1 -71 -10 -62 -31
+-69 -126 -13 -168 l30 -22 0 -215 0 -216 -30 -17 c-36 -21 -54 -61 -46 -107 5
+-32 -1 -41 -86 -135 -65 -71 -101 -103 -122 -108 -34 -7 -66 -41 -66 -69 0
+-28 36 -59 69 -59 32 0 61 30 61 63 0 10 44 67 98 125 86 95 100 107 127 104
+99 -9 154 100 85 170 l-30 30 0 224 c0 187 2 224 14 224 19 0 56 47 56 71 0
+23 -6 19 212 133 l178 92 -27 37 c-14 20 -29 37 -32 37 -3 0 -87 -43 -186 -95z"/>
+</g></g>
+  <g class="leg A side-R" style="transform-origin:282px 290px"><g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)"
+fill="#466780" stroke="none">
+<path d="M2802 2183 c-12 -19 -21 -37 -19 -40 2 -2 89 -47 192 -101 174 -89
+189 -100 197 -130 5 -17 22 -42 38 -54 l30 -22 0 -218 0 -218 -25 -16 c-34
+-22 -48 -77 -31 -118 19 -45 42 -60 93 -61 43 -1 46 -4 143 -111 61 -66 100
+-117 100 -131 0 -30 26 -53 59 -53 59 0 85 84 36 116 -14 9 -31 14 -40 11 -17
+-7 -212 206 -207 226 15 52 -5 108 -44 126 l-24 11 0 224 c0 219 1 225 21 231
+27 9 52 69 44 106 -4 16 -21 40 -38 55 -27 23 -38 26 -78 21 -43 -5 -57 0
+-229 89 -101 52 -186 94 -189 94 -3 -1 -16 -17 -29 -37z"/>
+</g></g>
+  <g class="leg A side-L" style="transform-origin:222px 269px"><g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)"
+fill="#466780" stroke="none">
+<path d="M1717 2542 c-22 -22 -27 -38 -27 -76 0 -47 -1 -49 -122 -177 l-123
+-129 -48 0 c-47 0 -86 -23 -98 -59 -3 -9 -37 -15 -111 -18 -88 -5 -110 -3
+-129 11 -73 50 -152 -39 -83 -93 33 -26 45 -26 75 -2 20 15 45 20 131 22 104
+4 108 3 135 -23 37 -35 72 -43 116 -25 44 19 60 47 55 99 -4 39 -1 43 123 172
+124 129 128 132 164 128 27 -3 45 1 67 18 l31 23 180 -42 c99 -22 182 -39 184
+-38 2 2 0 24 -3 49 l-6 45 -166 39 c-149 35 -169 42 -199 71 -27 27 -40 33
+-76 33 -34 0 -49 -6 -70 -28z"/>
+</g></g>
+  <g class="leg B side-R" style="transform-origin:288px 274px"><g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)"
+fill="#466780" stroke="none">
+<path d="M3253 2536 c-34 -30 -56 -37 -197 -70 -87 -19 -160 -37 -162 -38 -1
+-2 -5 -25 -9 -52 -7 -44 -6 -48 11 -43 11 3 90 22 178 42 l159 37 39 -22 c29
+-16 50 -21 74 -17 32 5 38 1 156 -125 112 -119 123 -134 121 -165 -3 -47 21
+-90 61 -110 43 -20 80 -11 116 27 l26 28 105 -5 c81 -5 110 -10 131 -26 34
+-25 77 -13 97 27 12 25 11 31 -6 55 -25 32 -56 38 -90 15 -23 -14 -42 -16
+-132 -11 -80 5 -107 10 -113 22 -22 38 -52 55 -99 55 l-48 0 -123 130 c-113
+120 -123 134 -120 165 10 103 -96 153 -175 81z"/>
+</g></g>
+  <g class="ant-body">
+    <g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)"
+fill="#466780" stroke="none">
+<path d="M2497 2806 c-122 -45 -207 -206 -194 -371 18 -234 185 -376 350 -296
+133 64 199 290 138 473 -49 146 -183 235 -294 194z"/>
+<path d="M2458 2067 c-107 -31 -204 -123 -249 -237 -79 -200 53 -562 242 -661
+65 -34 159 -32 221 4 102 59 209 223 244 372 25 110 16 233 -23 317 -62 132
+-174 209 -312 215 -43 1 -96 -3 -123 -10z"/>
+</g>
+    <g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)"
+fill="#d99326" stroke="#000" stroke-width="18">
+<path d="M2362 3679 c-64 -25 -86 -60 -86 -139 -1 -74 16 -110 69 -144 28 -17
+45 -35 45 -47 0 -28 -28 -35 -60 -15 -28 16 -29 16 -56 -16 -80 -95 -117 -265
+-79 -360 43 -109 144 -157 228 -108 57 34 139 44 204 25 31 -9 67 -23 80 -32
+32 -21 94 -12 144 22 75 49 105 157 78 274 -13 56 -54 143 -85 181 -24 28 -25
+28 -53 13 -15 -9 -35 -14 -44 -10 -30 11 -18 42 28 75 53 37 65 63 65 138 0
+101 -32 141 -131 161 -28 5 -30 4 -24 -20 5 -18 1 -30 -16 -46 l-23 -21 32
+-28 33 -27 -18 -43 c-17 -41 -20 -43 -48 -36 -40 11 -133 11 -171 1 -29 -7
+-32 -6 -49 34 l-19 42 32 27 32 27 -21 19 c-15 13 -19 26 -15 46 7 34 0 34
+-72 7z m5 -461 c25 -23 30 -66 13 -98 -42 -79 -154 -13 -120 70 22 53 68 65
+107 28z m474 1 c30 -30 23 -95 -14 -123 -26 -19 -30 -19 -55 -5 -38 21 -55 60
+-42 96 21 54 73 70 111 32z"/>
+</g>
+    <g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)"
+fill="#466780" stroke="none">
+<path d="M2281 3214 c-42 -53 -17 -124 42 -124 61 0 88 80 42 125 -31 32 -58
+32 -84 -1z"/>
+<path d="M2756 3219 c-52 -41 -25 -129 39 -129 63 0 88 78 40 125 -29 30 -45
+31 -79 4z"/>
+</g>
+    <g class="antennae">
+      <g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)"
+fill="#466780" stroke="none">
+<path d="M1960 4182 c-37 -37 -40 -80 -7 -118 l23 -26 -31 -167 c-23 -127 -35
+-174 -52 -195 -13 -16 -23 -37 -23 -47 0 -31 36 -59 75 -59 28 0 72 -25 225
+-127 174 -116 192 -125 207 -111 8 9 12 21 8 28 -4 6 -92 67 -196 136 -125 82
+-189 130 -189 141 0 10 -7 26 -14 35 -11 15 -9 44 16 184 27 161 29 167 63
+198 61 58 41 140 -37 153 -32 5 -41 1 -68 -25z"/>
+<path d="M3045 4188 c-43 -38 -35 -117 14 -142 27 -14 29 -21 56 -185 19 -120
+24 -175 17 -183 -5 -7 -12 -23 -14 -35 -2 -17 -54 -57 -193 -150 -140 -94
+-190 -133 -190 -148 0 -35 33 -28 103 22 168 122 303 203 335 203 68 0 96 56
+53 107 -20 24 -30 58 -54 197 -25 141 -27 169 -16 181 80 80 -26 206 -111 133z"/>
+</g>
+    </g>
+  </g>
+  <!-- Outer ring: 31px thick, matching source. Draw at radius 230.5 so outer edge = 246, inner = 215 -->
+  <circle cx="256" cy="256" r="230.5" fill="none" stroke="var(--teal)" stroke-width="31"/>
+</svg>
