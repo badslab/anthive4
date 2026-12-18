@@ -1,0 +1,219 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# dependencies = [
+#   "pyyaml>=6.0",
+# ]
+# ///
+"""Backfill the dataset status (agreement, owner) into the h5adstore sidecars.
+
+One-off migration for doc/DESIGN_dataset_status.md, kept for provenance.
+
+``draft`` reads every catalogue dataset (inactive ones too), applies the
+rules and the decisions Mark Fiers took on 2026-12-18, and writes a TSV with
+the proposed values and the evidence. ``apply TSV`` writes the reviewed TSV:
+it sets ``agreement`` and ``owner`` (and fixes ``source`` / ``access`` where
+the TSV says so) in each ``.h5ad.mus`` sidecar by line edits, then adds a
+caveat and a PATCH version bump with a changelog entry to the dataset ``.md``
+(``lib/md_edit``, verified edits). A ``?`` or empty value is left unset.
+``apply`` is a dry run unless ``--write`` is given; it never touches
+``index.md`` or ``.env`` files and never commits.
+
+Usage:
+  ant status-backfill draft OUT.tsv [--store DIR]
+  ant status-backfill apply IN.tsv [--store DIR] [--write]
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime
+import re
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'lib'))
+
+import h5adstore  # noqa: E402
+import md_edit  # noqa: E402
+import mus  # noqa: E402
+
+DEFAULT_STORE = Path(__file__).resolve().parent.parent.parent / 'data' / 'h5adstore'
+#: Collections whose obs carry values joined from ROSMAP (feedback 2026-10-07) or that Mark
+#: assigned to the Synapse agreement on 2026-12-18.
+SYNAPSE_STUDIES = {'Mathys2023', 'Mathys2024', 'GreenFujita2024', 'Olah2020', 'Zhou2020', 'Lee2026',
+                   'Francken2026', 'Prater2023', 'Gabitto2024', 'Prinz2026'}
+#: Decisions of 2026-12-18 that the rules cannot derive: study -> (agreement, owner); None keeps the rule.
+STUDY_DECISIONS = {
+    'Voet2025': ('kuleuven', 'voet'),
+    'Gazestani2023': ('?', None),          # agreement unknown (Mark)
+    'Yang2022_BBB': ('?', None),           # closed pending the ROSMAP crosswalk check (Mark)
+}
+DE_STROOPER_PEOPLE = ('fiers', 'sierksma', 'mancuso', 'preman', 'de strooper', 'zanetti', 'de baene',
+                      'moechars', 'sala frigerio', 'salafrigerio', 'thrupp', 'davis', 'hou', 'francken')
+FIELDS = ['db_id', 'study', 'access_now', 'source_now', 'set_access', 'set_source', 'agreement', 'owner',
+          'evidence']
+
+
+def _front(path: Path) -> Dict[str, str]:
+    """Flat top-level scalars of a front matter (enough for accession / last_author)."""
+    text = path.read_text(errors='replace') if path.exists() else ''
+    match = re.match(r'^---\n(.*?)\n---', text, re.S)
+    out: Dict[str, str] = {}
+    for line in (match.group(1).splitlines() if match else []):
+        key_match = re.match(r'^([A-Za-z_]\w*):\s*(.*)$', line)
+        if key_match:
+            out[key_match.group(1)] = key_match.group(2).strip().strip('"\'')
+    return out
+
+
+def _text(value) -> str:
+    if isinstance(value, list):
+        return ', '.join(str(item) for item in value)
+    return '' if value is None else str(value)
+
+
+def draft_row(entry, store: Path) -> Dict[str, str]:
+    """Proposed status of one dataset with the evidence."""
+    ann = mus.resolve_annotation(entry.h5ad_path, root=store)
+    group = _front(entry.md_path.parent / 'index.md')
+    access, source = _text(ann.get('access')), _text(ann.get('source'))
+    accession = ' '.join([_text(ann.get('accession')), group.get('accession', ''),
+                          group.get('cellxgene_collection_id', '')])
+    people = (_text(ann.get('contributor')) + ' ' + _text(ann.get('data_project'))).lower()
+    in_house = source.lower() == 'internal'
+    evidence: List[str] = []
+    set_source = 'external' if source.lower() not in ('internal', 'external') else ''
+    set_access = 'internal' if not access else ''
+    if set_source:
+        evidence.append(f'source {source!r} is not a vocabulary value')
+    if set_access:
+        evidence.append('access was missing (served as private)')
+    if in_house:
+        if access == 'public':
+            agreement = 'open'
+            evidence.append('lab-generated data the lab released publicly')
+        else:
+            agreement = 'vib'
+            evidence.append('lab-generated, private')
+    elif entry.study in SYNAPSE_STUDIES or 'synapse' in accession.lower():
+        agreement = 'synapse'
+        evidence.append('ROSMAP-joined or under the Synapse agreement (decision 2026-12-18)')
+    elif ('cellxgene' in accession.lower() or source.lower() == 'cellxgene'
+          or group.get('cellxgene_collection_id')):
+        agreement = 'cellxgene'
+        evidence.append('downloaded from CellxGene Discover')
+    elif re.search(r'GSE\d+|PRJNA\d+|spatialLIBD|PMID', accession):
+        agreement = 'open'
+        evidence.append(f'public accession ({accession.split()[0]})')
+    else:
+        agreement = '?'
+        evidence.append('external, no accession')
+    if in_house:
+        owner = 'de_strooper' if (any(name in people for name in DE_STROOPER_PEOPLE) or not people.strip()) else '?'
+        evidence.append('owner: lab-generated in the De Strooper lab' if owner != '?' else 'owner unknown')
+    else:
+        owner = 'de_strooper'
+        evidence.append('owner: brought in by the De Strooper lab')
+    decided_agreement, decided_owner = STUDY_DECISIONS.get(entry.study, (None, None))
+    if decided_agreement is not None:
+        agreement = decided_agreement
+        evidence.append(f'agreement decided by Mark Fiers 2026-12-18: {decided_agreement}')
+    if decided_owner is not None:
+        owner = decided_owner
+        evidence.append(f'owner decided by Mark Fiers 2026-12-18: {decided_owner}')
+    return {'db_id': entry.db_id, 'study': entry.study, 'access_now': access or '(missing)',
+            'source_now': source, 'set_access': set_access, 'set_source': set_source,
+            'agreement': agreement, 'owner': owner, 'evidence': '; '.join(evidence)}
+
+
+def set_sidecar_keys(text: str, values: Dict[str, str]) -> str:
+    """Set ``key=value`` lines in a mus sidecar, replacing an existing key, appending a new one."""
+    lines = text.splitlines()
+    for key, value in values.items():
+        pattern = re.compile(rf'^{re.escape(key)}\s*=')
+        hits = [index for index, line in enumerate(lines) if pattern.match(line)]
+        if len(hits) > 1:
+            raise ValueError(f'{key} appears {len(hits)} times')
+        if hits:
+            lines[hits[0]] = f'{key}={value}'
+        else:
+            lines.append(f'{key}={value}')
+    return '\n'.join(lines) + '\n'
+
+
+def _usable(value: Optional[str]) -> bool:
+    return bool(value) and value != '?'
+
+
+def apply_row(row: Dict[str, str], entry, store: Path, today: str, write: bool) -> List[str]:
+    """Write one reviewed row; returns the change lines (empty when nothing to do)."""
+    updates: Dict[str, str] = {}
+    for column, key in (('set_access', 'access'), ('set_source', 'source'), ('agreement', 'agreement'),
+                        ('owner', 'owner')):
+        if _usable(row.get(column)):
+            updates[key] = row[column]
+    ann = mus.resolve_annotation(entry.h5ad_path, root=store)
+    updates = {key: value for key, value in updates.items() if _text(ann.get(key)) != value}
+    if not updates:
+        return []
+    changes = [f'{key} {_text(ann.get(key)) or "(unset)"} -> {value}' for key, value in updates.items()]
+    status_parts = [f'{key} {value}' for key, value in updates.items() if key in ('agreement', 'owner')]
+    caveat_message = ('Dataset status set 2026-12-18 (' + ', '.join(f'{key} {value}' for key, value in updates.items())
+                      + '). Evidence: ' + row.get('evidence', '') + '.')
+    sidecar = entry.md_path.parent / (entry.stem + '.h5ad.mus')
+    new_sidecar = set_sidecar_keys(sidecar.read_text(), updates)
+    md_text = entry.md_path.read_text()
+    operations = [md_edit.append_top('caveats', {
+        'level': 'low', 'kind': 'note', 'scope': 'object', 'obs_flag': None, 'message': caveat_message,
+        'detected_at': today, 'detected_by': 'dataset status backfill 2026-12-18', 'topic': 'dataset_status'})]
+    operations.append(md_edit.bump_version(
+        ['Dataset status: ' + '; '.join(changes) + ' (doc/DESIGN_dataset_status.md).',
+         'Caveat: dataset status and its evidence.' if status_parts else 'Caveat: vocabulary fix.'], today))
+    new_md = md_edit.apply_edits(md_text, operations)
+    if write:
+        sidecar.write_text(new_sidecar)
+        entry.md_path.write_text(new_md)
+        check = mus.resolve_annotation(entry.h5ad_path, root=store)
+        wrong = {key: _text(check.get(key)) for key, value in updates.items() if _text(check.get(key)) != value}
+        if wrong:
+            raise SystemExit(f'{entry.db_id}: verification failed, resolved {wrong}')
+    return changes
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('command', choices=['draft', 'apply'])
+    parser.add_argument('tsv', type=Path)
+    parser.add_argument('--store', type=Path, default=DEFAULT_STORE)
+    parser.add_argument('--write', action='store_true', help='apply: write the files (default: dry run)')
+    args = parser.parse_args()
+    store = args.store.resolve()
+    entries = {entry.db_id: entry for entry in h5adstore.iter_catalog_entries(store, include_inactive=True)}
+    if args.command == 'draft':
+        rows = [draft_row(entry, store) for entry in entries.values()]
+        with args.tsv.open('w', newline='') as handle:
+            writer = csv.DictWriter(handle, fieldnames=FIELDS, delimiter='\t')
+            writer.writeheader()
+            writer.writerows(rows)
+        print(f'{len(rows)} datasets -> {args.tsv}')
+        return 0
+    today = datetime.date.today().isoformat()
+    with args.tsv.open() as handle:
+        rows = list(csv.DictReader(handle, delimiter='\t'))
+    changed = 0
+    for row in rows:
+        entry = entries.get(row['db_id'])
+        if entry is None:
+            print(f'{row["db_id"]}: not in the store, skipped')
+            continue
+        changes = apply_row(row, entry, store, today, args.write)
+        if changes:
+            changed += 1
+            print(f'{row["db_id"]}: ' + '; '.join(changes))
+    print(f'{changed} datasets {"changed" if args.write else "would change (dry run, --write to apply)"}')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

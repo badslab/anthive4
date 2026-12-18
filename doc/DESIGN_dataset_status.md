@@ -1,0 +1,130 @@
+# Dataset status: visibility, agreement, owner
+
+Agreed with Mark on 2026-12-18. Every dataset carries a clear status with
+three parts: who may see it on this site, under which terms we hold it,
+and which lab answers for it. A collection can mix values; the cascade
+handles that (group `.env` for the common value, the `.h5ad.mus` sidecar
+for the exceptions).
+
+## Fields
+
+All three live in the annotation (`.h5ad.mus` + `.env` cascade, resolved by
+`lib/mus.resolve_annotation`), next to `license` and `contributor`. The
+`.md` keeps catalogue fields only.
+
+| Key | Values | Notes |
+| --- | --- | --- |
+| `access` | `internal`, `public` | Unchanged and still the only enforced switch (`lib/dataset_access.py`). Shown everywhere as **private** / **public**. The stored value stays `internal` (mus vocabulary, deposits, clients). |
+| `agreement` | semi-controlled: `open`, `cellxgene`, `synapse`, `vib`, `kuleuven`, `mta` | The terms we hold the data under. Known values come from config; another value is a warning, never an error, so the list grows without a release. |
+| `agreement_ref` | free text | Names the agreement for `mta` (partner, contract number) or the Synapse study id. Optional. |
+| `owner` | semi-controlled lab id: `de_strooper`, `holstege`, `switch`, `verstreken`, `de_wit` | The lab that answers for the data on this site. External data: the lab that brought it in; in case of doubt the senior author's last name, lower case, spaces and hyphens as `_` (e.g. `de_jager`). Another value than the known list is a warning. |
+
+`contributor` stays the free-text authorship field. `data_use` (open /
+controlled) stays for compatibility; a mismatch with the agreement class
+is a warning.
+
+### Agreement classes
+
+Each known agreement value has a class, `open` or `restricted`:
+
+```yaml
+# anthive.default.yaml
+dataset_agreements:
+  open: open          # published under an open licence; license: holds the SPDX id
+  cellxgene: open     # downloaded from CellxGene Discover (CC-BY-4.0 unless the collection says otherwise)
+  synapse: restricted # Synapse / AD Knowledge Portal data use agreement (ROSMAP and anything joined from it)
+  vib: restricted     # in-house VIB / KU Leuven data under VIB rules
+  mta: restricted     # another MTA or data sharing agreement; agreement_ref names it
+  kuleuven: restricted # KU Leuven owned data (a KU Leuven lab outside VIB)
+dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit]
+```
+
+A site extends the lists in `site.yaml` under `anthive:` (free-form
+passthrough). The YAML lists replace the defaults, so a site lists the
+full set. An unknown agreement value counts as `restricted` (fail closed).
+
+## Rules
+
+These are curation checks, not access gates. Everyone with access to a
+site sees all its data (agreements apply per server,
+feedback of 2026-10-20).
+
+| Finding | Level | Where |
+| --- | --- | --- |
+| `access: public` with a restricted or unknown agreement | error | deposit check (deposit refused at check, held if it gets through), store check, ant-serve startup log |
+| `agreement` missing | warning (deposit: held as `agreement_unknown`) | deposit, store check |
+| `agreement` not in `dataset_agreements` | warning | deposit, store check |
+| `owner` missing | warning (deposit: held as `owner_unknown`) | deposit, store check |
+| `owner` not in `dataset_owners` | warning | deposit, store check |
+| open agreement without `license` | warning | deposit, store check |
+| `data_use: open` with a restricted agreement | warning | deposit, store check |
+
+### Restricted data on a public website
+
+Mark: warn when Synapse (or any restricted) data is put on a public website.
+
+* ant-serve logs a warning at startup and after a rescan when restricted
+  datasets are visible to anonymous visitors: `auth.mode: none`, or
+  `internal_requires_auth: false`, or a restricted dataset with
+  `access: public` (the latter is the error above).
+* `ant-stack check` gives the same as a problem for `auth.mode: none` /
+  `internal_requires_auth: false` when the store holds restricted datasets,
+  and as advice on `auth.mode: basic` (shared logins: everyone who has the
+  password sees the data, so the agreement must cover all of them).
+* `GET /databases` and `/databases/{id}/info` carry the fields; admins see
+  the counts in `GET /catalog/status` (or the existing admin status route).
+
+## Surfaces (AA)
+
+* REST: `/databases` and `/databases/{id}/info` add `visibility`
+  (`private`/`public`, derived from `access`), `agreement`,
+  `agreement_class`, `agreement_ref`, `owner`. List filters `owner=`,
+  `agreement=`, `visibility=` wherever `access=` is accepted. Collection
+  payloads add `owners`, `agreements`, `visibilities` (sorted sets).
+  `_METADATA_CACHE_VERSION` bumps.
+* Deposit vocabulary (`/datasets/deposit/vocab`) lists the known agreement
+  and owner values and their forms, so `vark datasets init` can ask.
+  `agreement`, `agreement_ref` and `owner` join `license`/`access` as
+  guarded sidecar keys on update (`ingest_md_fill.GUARDED_SIDECAR_KEYS`).
+* MCP: `get_dataset_info` and `search_datasets` show the status line and
+  accept the filters.
+* Web: one status line on the dataset page (private/public badge, agreement,
+  owner), the same in the datasets list with filters; collection pages show
+  the mix. Help page section.
+* vark / pyvark: fields in the output, list filters, `datasets init`
+  questions. Skills: anthive-dataset-deposit, mus-h5ad-deposit.
+* mus: `agreement`, `agreement_ref`, `owner` can join the soft fields of
+  the mus vocabulary (Mark's repo and push); anthive does not depend on it.
+
+## Migration
+
+`ant-status-backfill` (bin/meta) drafts a TSV from the store with the
+evidence per row; Mark reviews it; the same tool then writes the sidecars
+(`.h5ad.mus`, or the group `.env` when the whole group agrees), bumps each
+`.md` PATCH version with a changelog entry and a caveat stating the status
+decision and its evidence. Also fixes the off-vocabulary `source` values
+(`public` and `CellxGene` become `external`) and the six Wachter2024
+datasets without `access`.
+
+Draft rules, never guessing an owner for in-house data:
+
+* accession on CellxGene, or source CellxGene: `cellxgene`, license CC-BY-4.0
+  only when the collection says so.
+* `Synapse:` accession, or ROSMAP-joined (`feedback_rosmap_derived_internal`):
+  `synapse`.
+* GEO / SRA accession and access public: `open` (no SPDX licence; GEO states none).
+* source internal: `vib`, owner from `data_project` / contributor, else asked.
+* external: owner = senior author's last name from the group `index.md`
+  (`last_author`).
+
+### Applied 2026-12-18
+
+`bin/meta/ant-status-backfill` wrote all 171 datasets (h5adstore commit
+3224c70); the reviewed table with the evidence per dataset is
+`doc/2026_12_18_dataset_status_backfill.tsv`. Mark's decisions: in-house
+data the lab released publicly is `open`; Gabitto2024 and Prinz2026 are
+`synapse`; Voet2025 is `kuleuven` with owner `voet`; external data is owned
+by the lab that brought it in (`de_strooper`). Left open: the agreement of
+Gazestani2023 (public, so the check reports it until it is set or closed)
+and of Yang2022_BBB, closed to private on 2026-12-18 until the ROSMAP
+crosswalk is checked; the owner of Sun2026.

@@ -1,0 +1,172 @@
+db_id	study	access_now	source_now	set_access	set_source	agreement	owner	evidence
+AZ5/NST	AlbertiniZielonka2025	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+AZ5/SLM	AlbertiniZielonka2025	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+AL1/CBL	Aldinger2021	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+AY1/HIP	Ayhan2021	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+B26/SOT	Blackburn2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+B25/CNT	Borrie2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+CA6/QTL	Castonguay2026	public	CellxGene		external	cellxgene	de_strooper	source 'CellxGene' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+C25/PNR	Clarence2025	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+D25/DAV	Davis2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+D25/HAR	Davis2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+DB6/CPF	DeBaene2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+D26/ALL	Dharshini2026	internal	external			cellxgene	de_strooper	downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+F24/AST	Fancy2024	public	external			open	de_strooper	public accession (GSE264648); owner: brought in by the De Strooper lab
+F24/EXN	Fancy2024	public	external			open	de_strooper	public accession (GSE264648); owner: brought in by the De Strooper lab
+F24/INN	Fancy2024	public	external			open	de_strooper	public accession (GSE264648); owner: brought in by the De Strooper lab
+F24/MIC	Fancy2024	public	external			open	de_strooper	public accession (GSE264648); owner: brought in by the De Strooper lab
+F24/OLI	Fancy2024	public	external			open	de_strooper	public accession (GSE264648); owner: brought in by the De Strooper lab
+F24/OPC	Fancy2024	public	external			open	de_strooper	public accession (GSE264648); owner: brought in by the De Strooper lab
+F24/VAS	Fancy2024	public	external			open	de_strooper	public accession (GSE264648); owner: brought in by the De Strooper lab
+F26/ACC	Francken2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+F26/ATM	Francken2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+F26/LCC	Francken2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+F26/LTM	Francken2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+F26/MCC	Francken2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+F26/MTM	Francken2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+F26/PFC	Francken2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+F26/APF	Francken2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+F26/AAA	Francken2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+G24/MAs	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/MEn	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/MEx	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/MIn	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/MMG	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/MOP	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/MOl	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/MVL	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/PAs	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/PEn	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/PEx	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/PIn	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/PMG	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/POP	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/POl	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G24/PVL	Gabitto2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+GA4/FCD	Galvao2024	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+G23/MIC	Gazestani2023	public	external			?	de_strooper	external, no accession; owner: brought in by the De Strooper lab; agreement decided by Mark Fiers 2026-12-18: ?
+G21/ADB	Gerrits2021	internal	external			open	de_strooper	public accession (GSE148822); owner: brought in by the De Strooper lab
+GT3/FAL	Gittings2023	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+GT3/OAL	Gittings2023	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+GT3/OFT	Gittings2023	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+GF4/MIC	GreenFujita2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+G19/ENT	Grubman2019	public	public		external	open	de_strooper	source 'public' is not a vocabulary value; public accession (GSE138852); owner: brought in by the De Strooper lab
+H21/MNI	Hasel2021	internal	external			open	de_strooper	public accession (GSE148611); owner: brought in by the De Strooper lab
+H25/HNO	Hou2025	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+H25/AQC	Hou2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+H25/EBI	Hou2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+H25/FST	Hou2025	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+H25/SGE	Hou2025	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+H25/STR	Hou2025	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+H26/EB2	Hou2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+H26/EBP	Hou2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+H26/EPE	Hou2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+HZ3/GSM	HouZielonka2023	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+HZ3/LPS	HouZielonka2023	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+HZ3/NLP	HouZielonka2023	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+HM4/OPC	HuukiMyers2024	public	external			open	de_strooper	public accession (Bioconductor); owner: brought in by the De Strooper lab
+HM4/AST	HuukiMyers2024	public	external			open	de_strooper	public accession (Bioconductor); owner: brought in by the De Strooper lab
+HM4/EMU	HuukiMyers2024	public	external			open	de_strooper	public accession (Bioconductor); owner: brought in by the De Strooper lab
+HM4/EXN	HuukiMyers2024	public	external			open	de_strooper	public accession (Bioconductor); owner: brought in by the De Strooper lab
+HM4/INN	HuukiMyers2024	public	external			open	de_strooper	public accession (Bioconductor); owner: brought in by the De Strooper lab
+HM4/MIC	HuukiMyers2024	public	external			open	de_strooper	public accession (Bioconductor); owner: brought in by the De Strooper lab
+HM4/OLG	HuukiMyers2024	public	external			open	de_strooper	public accession (Bioconductor); owner: brought in by the De Strooper lab
+J19/MSW	Jakel2019	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+K22/AST	Kamath2022	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+K22/DAN	Kamath2022	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+K22/END	Kamath2022	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+K22/MIC	Kamath2022	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+K22/NDA	Kamath2022	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+K22/NRN	Kamath2022	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+K22/NRP	Kamath2022	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+K22/OPC	Kamath2022	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+K22/OLG	Kamath2022	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+L26/FMG	Lee2026	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+L26/PSY	Lee2026	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+L24/PHu	Lloyd2024	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+L24/PHM	Lloyd2024	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+L24/PMo	Lloyd2024	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+LC5/SNX	LuChen2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+LC5/NCO	LuChen2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+LC5/CEN	LuChen2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+LC5/NBB	LuChen2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+LC5/VCF	LuChen2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+LC5/VNF	LuChen2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+LC5/XNB	LuChen2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+M22/PFC	Ma2022	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+MZ4/CMM	MallachZielonka2024	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+MZ4/SSM	MallachZielonka2024	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+M19/CH9	Mancuso2019	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+M19/CMS	Mancuso2019	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+M19/IVT	Mancuso2019	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+M19/PRH	Mancuso2019	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+M24/M23	Mancuso2024	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+M24/RMF	Mancuso2024	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+MA2/HPM	Marsh2022	internal	external			open	de_strooper	public accession (GSE157760); owner: brought in by the De Strooper lab
+M23/AST	Mathys2023	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+M23/IMM	Mathys2023	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+M23/VAS	Mathys2023	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+MY4/MRM	Mathys2024	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+MI2/MI2	Miedema2022	public	external			open	de_strooper	public accession (GSE179427); owner: brought in by the De Strooper lab
+O20/OMI	Olah2020	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+O22/INH	OteroGarcia2022	internal	external			cellxgene	de_strooper	downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+P24/AST	Pan2024	internal	external			cellxgene	de_strooper	downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+P24/MIC	Pan2024	internal	external			cellxgene	de_strooper	downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+P23/MIC	Prater2023	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+PM4/AST	Preman2024	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+PM4/MIC	Preman2024	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+P26/CSM	Prinz2026	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+P26/HMI	Prinz2026	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+P26/HMA	Prinz2026	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+P26/MMA	Prinz2026	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+RX4/ALL	Rexach2024	public	public		external	cellxgene	de_strooper	source 'public' is not a vocabulary value; downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+SF9/CMR	SalaFrigerio2019	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+S19/SMI	Sankowski2019	internal	external			open	de_strooper	public accession (GSE135437); owner: brought in by the De Strooper lab
+SC9/MSB	Schirmer2019	internal	external			open	de_strooper	public accession (PRJNA544731); owner: brought in by the De Strooper lab
+S23/WHI	Seeker2023	internal	external			cellxgene	de_strooper	downloaded from CellxGene Discover; owner: brought in by the De Strooper lab
+SP4/AEC	SerranoPozo2024	internal	public		external	open	de_strooper	source 'public' is not a vocabulary value; public accession (GSE268599); owner: brought in by the De Strooper lab
+SP4/AIT	SerranoPozo2024	internal	public		external	open	de_strooper	source 'public' is not a vocabulary value; public accession (GSE268599); owner: brought in by the De Strooper lab
+SP4/APF	SerranoPozo2024	internal	public		external	open	de_strooper	source 'public' is not a vocabulary value; public accession (GSE268599); owner: brought in by the De Strooper lab
+SP4/AV1	SerranoPozo2024	internal	public		external	open	de_strooper	source 'public' is not a vocabulary value; public accession (GSE268599); owner: brought in by the De Strooper lab
+SP4/AV2	SerranoPozo2024	internal	public		external	open	de_strooper	source 'public' is not a vocabulary value; public accession (GSE268599); owner: brought in by the De Strooper lab
+SH9/SHA	Shah2019	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+SH9/SMB	Shah2019	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S20/SIE	Sierksma2020	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+S25/PhM	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/PhW	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/PhC	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/PhS	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/SGM	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/PSW	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/PSC	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/PSS	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/V3M	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/V3C	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/V3S	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/V6W	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/V6A	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/V6C	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/V6S	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S25/V6M	Sierksma2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+Si5/SSI	Simpson2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+SM2/MDB	Smajic2022	internal	external			open	de_strooper	public accession (GSE157783); owner: brought in by the De Strooper lab
+S26/DUN	Sun2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S26/AQR	Sun2026	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+S26/AQM	Sun2026	internal	internal			vib	?	lab-generated, private; owner unknown
+T20/FUL	Thrupp2020	public	internal			open	de_strooper	lab-generated data the lab released publicly; owner: lab-generated in the De Strooper lab
+TW5/CMA	TsaiWyssCoray2025	internal	external			open	de_strooper	public accession (GSE290806); owner: brought in by the De Strooper lab
+V25/SSC	Voet2025	internal	external			kuleuven	voet	external, no accession; owner: brought in by the De Strooper lab; agreement decided by Mark Fiers 2026-12-18: kuleuven; owner decided by Mark Fiers 2026-12-18: voet
+V25/SAL	Voet2025	internal	external			kuleuven	voet	external, no accession; owner: brought in by the De Strooper lab; agreement decided by Mark Fiers 2026-12-18: kuleuven; owner decided by Mark Fiers 2026-12-18: voet
+WA4/MEC	Wachter2024	(missing)	external	internal		open	de_strooper	access was missing (served as private); public accession (PRJNA916657); owner: brought in by the De Strooper lab
+WA4/MIT	Wachter2024	(missing)	external	internal		open	de_strooper	access was missing (served as private); public accession (PRJNA916657); owner: brought in by the De Strooper lab
+WA4/MPF	Wachter2024	(missing)	external	internal		open	de_strooper	access was missing (served as private); public accession (PRJNA916657); owner: brought in by the De Strooper lab
+WA4/MV1	Wachter2024	(missing)	external	internal		open	de_strooper	access was missing (served as private); public accession (PRJNA916657); owner: brought in by the De Strooper lab
+WA4/MV2	Wachter2024	(missing)	external	internal		open	de_strooper	access was missing (served as private); public accession (PRJNA916657); owner: brought in by the De Strooper lab
+WA4/MCR	Wachter2024	(missing)	external	internal		open	de_strooper	access was missing (served as private); public accession (PRJNA916657); owner: brought in by the De Strooper lab
+Y22/BBB	Yang2022_BBB	internal	external			?	de_strooper	downloaded from CellxGene Discover; owner: brought in by the De Strooper lab; agreement decided by Mark Fiers 2026-12-18: ?
+ZE5/ZAC	Zelic2025	public	external			open	de_strooper	public accession (GSE287257); owner: brought in by the De Strooper lab
+Z20/ALL	Zhou2020	internal	external			synapse	de_strooper	ROSMAP-joined or under the Synapse agreement (decision 2026-12-18); owner: brought in by the De Strooper lab
+Z25/Z1U	Zielonka2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+Z25/Z1R	Zielonka2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+Z25/Z2R	Zielonka2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
+Z25/Z3N	Zielonka2025	internal	internal			vib	de_strooper	lab-generated, private; owner: lab-generated in the De Strooper lab
