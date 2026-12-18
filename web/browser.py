@@ -1230,14 +1230,16 @@ _AGREEMENT_LABELS = {
     'open': 'open licence',
     'cellxgene': 'CellxGene',
     'synapse': 'Synapse DUA',
-    'vib': 'VIB in-house',
+    'vib': 'VIB owned',
+    'kuleuven': 'KU Leuven',
     'mta': 'MTA',
 }
 _AGREEMENT_TIPS = {
     'open': 'Published under an open licence.',
     'cellxgene': 'Downloaded from CellxGene Discover.',
     'synapse': 'Held under the data use agreement of Synapse and the AD Knowledge Portal.',
-    'vib': 'In-house data, held under VIB and KU Leuven rules.',
+    'vib': 'VIB owned data.',
+    'kuleuven': 'KU Leuven owned data.',
     'mta': 'Held under a material transfer or data sharing agreement.',
 }
 # Fallback class when the API does not send agreement_class; an unknown agreement counts as restricted.

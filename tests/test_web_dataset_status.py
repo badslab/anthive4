@@ -81,8 +81,8 @@ def test_owner_labels_are_readable_lab_names():
 
 
 def test_agreement_labels_known_and_unknown():
-    assert [browser.agreement_label(value) for value in ('open', 'cellxgene', 'synapse', 'vib', 'mta')] == [
-        'open licence', 'CellxGene', 'Synapse DUA', 'VIB in-house', 'MTA']
+    assert [browser.agreement_label(value) for value in ('open', 'cellxgene', 'synapse', 'vib', 'kuleuven', 'mta')] == [
+        'open licence', 'CellxGene', 'Synapse DUA', 'VIB owned', 'KU Leuven', 'MTA']
     assert browser.agreement_label('SYNAPSE') == 'Synapse DUA'
     assert browser.agreement_label('ega_dac') == 'ega_dac'        # unknown values as they are
     assert browser.agreement_label(None) == ''
@@ -110,7 +110,15 @@ def test_collection_status_counts_with_not_set_last():
     assert mix['n'] == 3
     assert mix['visibility'] == [{'label': 'private', 'n': 2}, {'label': 'public', 'n': 1}]
     assert mix['owners'] == [{'label': 'Holstege', 'n': 2}, {'label': 'not set', 'n': 1}]
-    assert mix['agreements'] == [{'label': 'VIB in-house', 'n': 1}, {'label': 'not set', 'n': 2}]
+    assert mix['agreements'] == [{'label': 'VIB owned', 'n': 1}, {'label': 'not set', 'n': 2}]
+
+
+def test_kuleuven_agreement_is_labelled_and_restricted():
+    status = browser.dataset_status({'agreement': 'kuleuven'})     # no agreement_class from the API
+    assert status['agreement_label'] == 'KU Leuven'
+    assert status['agreement_class'] == 'restricted'
+    assert status['agreement_tip'].startswith('KU Leuven owned data.')
+    assert 'The terms are restricted' in status['agreement_tip']
 
 
 # ── dataset page ───────────────────────────────────────────────────────────────

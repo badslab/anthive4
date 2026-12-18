@@ -210,4 +210,4 @@ terms:
 - slug: dataset-status
   term: Dataset status
   definition_html: |
-    Three facts shown at the top of every dataset page. Private or public says who may see the dataset on this site (private data is for the people who sign in; public data may be shared). The agreement names the terms the data is held under: open licence, CellxGene, Synapse DUA, VIB in-house or MTA; all but the first two are restricted. The owner is the lab that answers for the data on this site. "not set" means a part is not recorded yet. More in <a href="#dataset-status">Dataset status</a>.
+    Three facts shown at the top of every dataset page. Private or public says who may see the dataset on this site (private data is for the people who sign in; public data may be shared). The agreement names the terms the data is held under: open licence, CellxGene, Synapse DUA, VIB owned, KU Leuven (KU Leuven owned data) or MTA; all but the first two are restricted. The owner is the lab that answers for the data on this site. "not set" means a part is not recorded yet. More in <a href="#dataset-status">Dataset status</a>.
