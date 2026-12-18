@@ -146,7 +146,7 @@ def sha256_bytes(body: bytes) -> str:
 def sidecar_for(h5ad_sha: str, **extra: str) -> bytes:
     fields = {'sha256': h5ad_sha, 'organism': 'human', 'tissue': 'brain', 'cell_type': 'microglial cell',
               'technology': '10x_chromium_3p_v3', 'suspension_type': 'nucleus', 'access': 'internal', 'source': 'external',
-              'license': 'CC-BY-4.0', 'data_use': 'open'}
+              'license': 'CC-BY-4.0', 'data_use': 'open', 'agreement': 'open', 'owner': 'de_strooper'}
     fields.update(extra)
     return ''.join(f'{key}={value}\n' for key, value in fields.items() if value is not None).encode()
 

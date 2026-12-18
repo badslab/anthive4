@@ -425,7 +425,8 @@ def depositor_note(sidecar: Dict[str, Any]) -> Optional[str]:
 # ── sidecar merge for updates ────────────────────────────────────────────────
 
 #: Keys whose change on an update always needs a person (publication terms).
-GUARDED_SIDECAR_KEYS = ('access', 'license')
+#: ``agreement``, ``agreement_ref`` and ``owner`` joined them with the dataset status (doc/DESIGN_dataset_status.md).
+GUARDED_SIDECAR_KEYS = ('access', 'license', 'agreement', 'agreement_ref', 'owner')
 #: Keys the depositor declares: a change on an update is applied as plain metadata (patch version, changelog
 #: line, caveat). ``data_use`` moved here from the guarded keys in 2.47.0: data use agreements apply to a whole
 #: server (decision D7 revised 2026-10-20), so a change neither holds nor stops an update.
@@ -440,7 +441,7 @@ class SidecarMerge:
     adopted: List[Tuple[str, str, str]] = field(default_factory=list)       # (key, '', new)
     overridden: List[Tuple[str, str, str]] = field(default_factory=list)    # (key, old, new)
     conflicts: List[Tuple[str, str, str]] = field(default_factory=list)     # (key, store, deposit): store kept
-    guarded: List[Tuple[str, str, str]] = field(default_factory=list)       # access / license changes
+    guarded: List[Tuple[str, str, str]] = field(default_factory=list)       # GUARDED_SIDECAR_KEYS changes
     declared: List[Tuple[str, str, str]] = field(default_factory=list)      # data_use changes, applied
 
     @property
@@ -459,8 +460,9 @@ def merge_sidecar_store_wins(store_text: str, incoming_text: str) -> SidecarMerg
     * a key in both with another value keeps the **store** value (a conflict,
       recorded) unless the deposit also sets ``override_<key>=true``;
     * machine keys (``s3_*``, ``sha256``, ...) follow the deposit;
-    * ``access`` and ``license`` changes are reported in
-      ``guarded``: the caller stops the item for a person, override or not;
+    * ``access``, ``license``, ``agreement``, ``agreement_ref`` and ``owner``
+      changes are reported in ``guarded``: the caller stops the item for a
+      person, override or not;
     * a ``data_use`` change follows the deposit and is reported in
       ``declared`` (the caller writes a changelog line and a caveat);
     * ``override_*`` lines are not written.

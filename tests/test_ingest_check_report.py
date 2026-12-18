@@ -18,14 +18,14 @@ FROZEN_IDS = [
     'donor.uid_form', 'donor.uid_resolves', 'donor.overlap_ids', 'donor.overlap_demographics',
     'cells.overlap',
     'design.designation', 'design.replicate_unit', 'design.replicates_per_group', 'design.disease_basis',
-    'access.level', 'access.controlled', 'access.licence',
+    'access.level', 'access.controlled', 'access.licence', 'access.agreement',
     'scores.modules_complete',
 ]
 
 
 def test_check_ids_are_frozen():
     assert sorted(ingest_check.check_ids()) == sorted(FROZEN_IDS)
-    assert len(set(FROZEN_IDS)) == 36
+    assert len(set(FROZEN_IDS)) == 37
 
 
 def test_every_check_has_a_docstring_and_a_family():

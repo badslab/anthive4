@@ -1358,8 +1358,8 @@ class Pipeline:
                 store_mus.read_text(encoding='utf-8') if store_mus.exists() else '', staged_mus.read_text())
             if merge.guarded:
                 changed = ', '.join(f'{key}: {old or "-"} -> {new}' for key, old, new in merge.guarded)
-                raise Blocked('needs_decision', f'the update changes {changed}; access and license '
-                                                f'are changed by hand')
+                raise Blocked('needs_decision', f'the update changes {changed}; access, license, agreement '
+                                                f'and owner are changed by hand')
             staged_mus.write_text(merge.text)
             for key, store_value, deposit_value in merge.conflicts:
                 notes.append(f'Sidecar {key}: kept the curated {store_value!r}; the deposit said {deposit_value!r} '

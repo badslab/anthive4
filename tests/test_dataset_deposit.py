@@ -465,10 +465,13 @@ def test_vocab_is_the_servers_vocabulary(tmp_path, clock):
     vocab = make_service(tmp_path, clock).vocab()
     assert vocab['mus']['required'] == mus.required_fields()
     assert vocab['mus']['vocabulary']['access'] == ['internal', 'public']
-    for key in ('data_use', 'license', 'depositor', 'update_of', 'previous_sha256', 'override_<key>', 'sha256'):
+    for key in ('data_use', 'license', 'depositor', 'update_of', 'previous_sha256', 'override_<key>', 'sha256',
+                'agreement', 'agreement_ref', 'owner'):
         assert key in vocab['sidecar_keys']
     assert 'version' in vocab['seed_md']['leave_out'] and vocab['seed_md']['template'].startswith('---')
     assert 'never held' in vocab['sidecar_keys']['data_use']
-    assert set(vocab['held_reasons']) == {'public_access', 'licence_unknown', 'donor_overlap'}
+    assert vocab['dataset_status']['agreements']['synapse'] == 'restricted'
+    assert set(vocab['held_reasons']) == {'public_access', 'licence_unknown', 'donor_overlap', 'agreement_unknown',
+                                          'owner_unknown'}
     assert set(vocab['held_reasons_retired']) == {'data_use_unknown', 'controlled_access'}
     assert vocab['uploads_enabled'] is True and vocab['limits']['max_gb'] == 200.0

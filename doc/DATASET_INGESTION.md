@@ -140,6 +140,12 @@ This writes `__incoming/<data_project>/microglia.h5ad`, the collapsed sidecar `m
 - **Access.** `access=internal` (login only) is the default for a new dataset and is set, with a caveat,
   when the sidecar says nothing. `access=public` is always held for an admin, also for updates of public data.
   Data with ROSMAP-derived values stays internal.
+- **Status.** Set `agreement=` (the terms the data are held under: `open`, `cellxgene`, `synapse`, `vib`,
+  `kuleuven` or `mta` by default, the site's list is in `vark datasets vocab`) and `owner=` (the lab that answers for the data).
+  Without either the deposit is held (`agreement_unknown`, `owner_unknown`); a value outside the site's lists is a
+  warning. `access=public` with a restricted agreement (or one the site does not list) is refused at complete and
+  held if it reaches the watcher. `agreement_ref=` optionally names the agreement. See
+  `doc/DESIGN_dataset_status.md`.
 - **Licence and consent.** Set `license=` (an SPDX id such as `CC-BY-4.0`, or `in-house`) and `data_use=open`
   or `data_use=controlled`. Without a licence the deposit is held (`licence_unknown`). `data_use` never holds a
   deposit: data use agreements apply to the whole server, and everyone with access to it sees every dataset, so a
@@ -198,7 +204,7 @@ needs_decision send a JSON message.
 | `stable` | complete, queued (or waiting for a retry after an S3 error) | wait |
 | `pulled`, `checked` | being processed | wait |
 | `live` | published | review the dataset page; `served` and `catalog_verified` in `--json` say whether the incoming objects could be deleted |
-| `held` | clean, but an admin must decide (`public_access`, `licence_unknown`, `donor_overlap`; records held before 2.47.0 may also show `data_use_unknown` or `controlled_access`) | read the report; fix the sidecar and upload it again, or approve it (below) |
+| `held` | clean, but an admin must decide (`public_access`, `licence_unknown`, `agreement_unknown`, `owner_unknown`, `donor_overlap`; records held before 2.47.0 may also show `data_use_unknown` or `controlled_access`) | read the report; fix the sidecar and upload it again, or approve it (below) |
 | `failed` | errors in the checks, a sha256 mismatch, a convert failure | read the report, fix, upload again |
 | `needs_decision` | the store, S3 or the update conflicts in a way the route does not resolve | see below |
 | `rejected` | an admin rejected it | final. A deposit made through the API loses its incoming objects at once (or at the next poll after a reject on the host); remove other uploads from S3 by hand |
@@ -420,7 +426,7 @@ Options: `--audience curator|admin` (default admin), `--checks` and `--skip` (id
 
 JSON with schema `anthive.ingest_check/1`, plus a markdown summary. `result` is `fail` when any check
 failed. `publish` is `auto` only without errors and without held reasons, otherwise `held`.
-Held reasons: `licence_unknown`, `public_access`, `donor_overlap`. Retired in 2.47.0 (older records may carry them):
+Held reasons: `licence_unknown`, `public_access`, `donor_overlap`, `agreement_unknown`, `owner_unknown`. Retired in 2.47.0 (older records may carry them):
 `controlled_access`, `data_use_unknown`.
 
 Controlled-access data never appears in a report. The donor crosswalk is read only to count how many donor
@@ -482,6 +488,7 @@ is a group in the store.
 | `access.level` | `access` internal or public | missing or invalid; public is held (`public_access`) unless `datasets_auto_publish_public` | `access=internal` |
 | `access.controlled` | `data_use` open or controlled; a controlled cohort in the donor join | invalid value; controlled, unset or a controlled join cohort warns (never held: everyone on the server sees every dataset) | state `data_use` |
 | `access.licence` | `license` is an SPDX style id or `in-house` | not SPDX style; missing or unknown is held (`licence_unknown`) | set `license=` |
+| `access.agreement` | `agreement` and `owner` set and in the site's lists (`dataset_agreements`, `dataset_owners`); `data_use` agrees with the agreement class | never fails; a missing agreement or owner is held (`agreement_unknown`, `owner_unknown`), `access=public` with a restricted or unlisted agreement is held (`public_access`) whatever `datasets_auto_publish_public` says; other findings warn | set `agreement=` and `owner=` |
 
 `data_use` is a new soft mus field (`open` or `controlled`), read from the `.h5ad.mus` or the `.md`
 until the upstream vocabulary has it. The crosswalk may carry an optional `controlled` column per
