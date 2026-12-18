@@ -112,6 +112,10 @@
   .ds-prov .pv { color: var(--text); }
   .ds-prov .lnk { color: var(--text-muted); text-decoration: none; white-space: nowrap; }
   .ds-prov .lnk:hover { color: var(--link); text-decoration: underline; }
+  /* status line: Private/Public badge, agreement, owner (doc/DESIGN_dataset_status.md) */
+  .ds-status { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 11px; color: var(--text-muted); margin: 0 0 6px; align-items: center; }
+  .ds-status .pk { color: #94a3b8; }
+  .ds-status .pv { color: var(--text); }
   .ds-desc { margin: 2px 0 10px; font-size: 13px; }
   .ds-desc > :first-child { margin-top: 0; }
   .ds-lineage { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 11.5px; color: var(--text-muted); margin: 0 0 8px; align-items: center; }
@@ -485,6 +489,17 @@
 
 {% if dataset_version or dataset_updated %}
 <div class="ds-version" id="ds-version">{% if dataset_version %}<span title="Dataset version. Minor bump = data changed, patch bump = metadata only.">v{{ dataset_version.lstrip('v') }}</span>{% endif %}{% if dataset_version and dataset_updated %} &middot; {% endif %}{% if dataset_updated %}<span>updated {{ dataset_updated }}</span>{% endif %}</div>
+{% endif %}
+
+{# Dataset status (doc/DESIGN_dataset_status.md): who may see it here, the terms it is held under, the lab that
+   answers for it. Always shown; a missing agreement or owner reads "not set". #}
+{% if status %}
+<div class="ds-status" id="ds-status">
+  <span class="st-badge st-{{ status.visibility }}" id="ds-visibility" title="{{ status.visibility_tip }}">{{ status.visibility_label }}</span>
+  <span id="ds-agreement" title="{{ status.agreement_tip }}"><span class="pk">agreement</span> {% if status.agreement %}<span class="pv">{{ status.agreement_label }}</span>{% if status.agreement_ref %} <span class="st-ref" id="ds-agreement-ref">{{ status.agreement_ref }}</span>{% endif %}{% else %}<span class="st-unset">not set</span>{% endif %}</span>
+  <span id="ds-owner" title="{{ status.owner_tip }}"><span class="pk">owner</span> {% if status.owner %}<span class="pv">{{ status.owner_label }}</span>{% else %}<span class="st-unset">not set</span>{% endif %}</span>
+  <span class="info" data-glossary="dataset-status" title="Private or public says who may see the dataset on this site; the agreement names the terms it is held under; the owner is the lab that answers for it.">ⓘ</span>
+</div>
 {% endif %}
 
 <!-- Provenance, compact row (access/source moved to icons by the visualize button). -->

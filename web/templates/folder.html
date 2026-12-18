@@ -35,6 +35,12 @@
   /* Collection-level constant metadata: shown once as inert pills under the
      title (rather than repeated down a column for every dataset). */
   .coll-meta { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0 8px; }
+  /* status mix of the collection: visibility badges, agreements, owners (doc/DESIGN_dataset_status.md) */
+  .coll-status { display:flex; flex-wrap:wrap; gap:3px 14px; align-items:center; font-size:11px; color:var(--text-muted); margin:0 0 8px; }
+  .coll-status .pk { color:#94a3b8; }
+  .coll-status .pv { color:var(--text); }
+  .coll-status .st-badge + .st-badge { margin-left:-10px; }
+  td .st-badge { font-weight:500; }
   /* Acc / Src icons: small, desaturated (B&W), just BEFORE the dataset name
      (they used to be their own columns). External-resource links (.ext-lnk)
      sit AFTER the name, also small + inconspicuous. */
@@ -145,6 +151,20 @@
 </div>
 {% endif %}
 
+{% if collection_status %}{% set _cs = collection_status %}
+{# The status mix of the collection: one value reads as on a dataset page, several get their counts (number first). #}
+<div class="coll-status" id="coll-status">
+  {%- set _mixed_vis = _cs.visibility|length > 1 %}
+  {% for item in _cs.visibility %}<span class="st-badge st-{{ item.label }}" title="{{ visibility_tips[item.label] }}{% if _mixed_vis %} {{ item.n }} of {{ _cs.n }} datasets.{% endif %}">{% if _mixed_vis %}{{ item.n }} {{ item.label }}{% else %}{{ item.label|capitalize }}{% endif %}</span>{% endfor %}
+  {% for key, word, tip in [('agreements', 'agreement', 'The terms the data is held under.'), ('owners', 'owner', 'The lab that answers for the data on this site.')] %}
+  {%- set _items = _cs[key] %}
+  <span id="coll-{{ key }}" title="{{ tip }}"><span class="pk">{{ word }}{{ 's' if _items|length > 1 }}</span>
+    {% for item in _items %}{% if _items|length > 1 %}<span title="{{ item.n }} of {{ _cs.n }} datasets">{{ item.n }}</span> {% endif %}<span class="{{ 'st-unset' if item.label == 'not set' else 'pv' }}">{{ item.label }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</span>
+  {% endfor %}
+  <span class="info" data-glossary="dataset-status" title="Private or public says who may see a dataset on this site; the agreement names the terms it is held under; the owner is the lab that answers for it. Each dataset page shows its own status.">ⓘ</span>
+</div>
+{% endif %}
+
 {% if datasets %}
 <!-- Toolbar: filter (top-left), stats (top-right). -->
 {% set _total_cells = namespace(n=0) %}
@@ -163,7 +183,7 @@
     <thead>
         <tr>
             <th class="sortable" data-col="id" data-help="Short dataset id used in URLs and copy-paste refs. Example: HMI in P26/HMI." style="color:#999;font-weight:500">id <span class="info" title="Click to sort by id">ⓘ</span><span class="sort-ind"></span></th>
-            <th class="sortable" data-col="name" data-help="Dataset name (icon before it: 🌐 public / 🧪 lab-generated; red=unpublished, green=published). External-link icons (🔗) link to DOI / accession / URL.{% if ui.caveats %} ⚠ = caveats.{% endif %}">Dataset <span class="info" title="Click to sort or read help">ⓘ</span><span class="sort-ind"></span></th>
+            <th class="sortable" data-col="name" data-help="Dataset name (icon before it: globe = public, flask = private; red = unpublished, green = published). External-link icons (🔗) link to DOI / accession / URL.{% if ui.caveats %} ⚠ = caveats.{% endif %}">Dataset <span class="info" title="Click to sort or read help">ⓘ</span><span class="sort-ind"></span></th>
             <th class="sortable" data-col="cells" title="cells × genes" data-help="Cell count × gene count for this dataset.">Cells × Genes <span class="info" title="Click to sort by cell count">ⓘ</span><span class="sort-ind"></span></th>
             <th class="sortable" data-col="date" data-help="Publication year (when known and published), or upload date (mtime) otherwise.">Date <span class="info" title="Click to sort by date">ⓘ</span><span class="sort-ind"></span></th>
             {% if 'organism' in var_fields %}<th data-col="organism" data-help="Organism(s) for this dataset. Chips: Hs=human, Mm=mouse, Rn=rat, Dr=zebrafish, Dm=drosophila, Mf=macaque, Ce=C.elegans." data-filter-field="organism">Org <span class="info" title="Click to filter by organism">ⓘ</span></th>{% endif %}
@@ -171,6 +191,9 @@
             {% if 'celltype' in var_fields %}<th data-col="celltype" data-help="Cell type represented in the dataset. Hover the pill for the full ontology term." data-filter-field="celltype">Cell <span class="info" title="Click to filter by cell type">ⓘ</span></th>{% endif %}
             {% if 'tissue' in var_fields %}<th data-col="tissue" data-help="Tissue / brain region. Hover the pill for the full term." data-filter-field="tissue">Tissue <span class="info" title="Click to filter by tissue">ⓘ</span></th>{% endif %}
             {% if 'disease' in var_fields %}<th data-col="disease" data-help="Disease / condition state. Hover the pill for the full term." data-filter-field="disease">Disease <span class="info" title="Click to filter by disease">ⓘ</span></th>{% endif %}
+            {% if 'visibility' in var_fields %}<th data-col="visibility" data-help="Private datasets are for the people who sign in to this site; public ones may be shared." data-filter-field="visibility">Status <span class="info" title="Click to filter by private or public">ⓘ</span></th>{% endif %}
+            {% if 'agreement' in var_fields %}<th data-col="agreement" data-help="The terms the data is held under: open licence, CellxGene, Synapse DUA, VIB owned, KU Leuven, MTA, or not set." data-filter-field="agreement">Agreement <span class="info" title="Click to filter by agreement">ⓘ</span></th>{% endif %}
+            {% if 'owner' in var_fields %}<th data-col="owner" data-help="The lab that answers for the data on this site." data-filter-field="owner">Owner <span class="info" title="Click to filter by owner">ⓘ</span></th>{% endif %}
             <th data-col="layers" data-help="Number of expression layers stored in the .h5ad (raw / lognorm / …). Hover to list them.">Layers <span class="info" title="Layer count, hover to list">ⓘ</span></th>
             <th data-col="embed" data-help="Number of dimensionality-reduction embeddings (X_umap / X_pca / …). Hover to list them.">Embed <span class="info" title="Embedding count, hover to list">ⓘ</span></th>
         </tr>
@@ -185,6 +208,7 @@
         {% set _sus  = dataset.suspension_type or {} %}
         {% set _icon = dataset.pub_icon        or {} %}
         {% set _date = dataset.dataset_date    or {} %}
+        {% set _st   = dataset.status          or {} %}
         {% from "_macros.html" import secondary_badge %}
         <tr data-name="{{ (dataset.name or '')|lower }}"
             data-id="{{ (dataset.browse_id or '')|lower }}"
@@ -195,6 +219,9 @@
             data-celltype="{{ _cell.full or '' }}"
             data-tissue="{{ _tis.full or '' }}"
             data-disease="{{ _dis.full or '' }}"
+            data-visibility="{{ _st.visibility or '' }}"
+            data-agreement="{{ _st.agreement_label or 'not set' }}"
+            data-owner="{{ _st.owner_label or 'not set' }}"
             {% if dataset.is_secondary %}class="secondary-dataset"{% endif %}>
             <td data-label="id" style="color:#999;font-family:var(--font-mono);font-size:11px;white-space:nowrap;user-select:all" title="short dataset id">{{ folder_browse_id }}/{{ dataset.browse_id }}</td>
             <td class="card-title">
@@ -212,6 +239,9 @@
             {% if 'celltype' in var_fields %}<td data-label="Cell">{% if _cell.abbrev %}<span class="grp-pill cell"     title="cell type: {{ _cell.full }}">{{ _cell.abbrev }}</span>{% endif %}</td>{% endif %}
             {% if 'tissue' in var_fields %}<td data-label="Tissue">{% if _tis.abbrev  %}<span class="grp-pill tissue"   title="tissue: {{ _tis.full }}">{{ _tis.abbrev }}</span>{% endif %}</td>{% endif %}
             {% if 'disease' in var_fields %}<td data-label="Disease">{% if _dis.abbrev  %}<span class="grp-pill disease"  title="disease: {{ _dis.full }}">{{ _dis.abbrev }}</span>{% endif %}</td>{% endif %}
+            {% if 'visibility' in var_fields %}<td data-label="Status"><span class="st-badge st-{{ _st.visibility }}" title="{{ _st.visibility_tip }}">{{ _st.visibility_label }}</span></td>{% endif %}
+            {% if 'agreement' in var_fields %}<td data-label="Agreement" style="font-size:11px" title="{{ _st.agreement_tip }}">{% if _st.agreement %}{{ _st.agreement_label }}{% else %}<span class="st-unset">not set</span>{% endif %}</td>{% endif %}
+            {% if 'owner' in var_fields %}<td data-label="Owner" style="font-size:11px" title="{{ _st.owner_tip }}">{% if _st.owner %}{{ _st.owner_label }}{% else %}<span class="st-unset">not set</span>{% endif %}</td>{% endif %}
             <td data-label="Layers" style="color:#555;font-size:11px" title="{{ dataset.layers|join(', ') if dataset.layers else 'none' }}">
                 {{ dataset.layers|length if dataset.layers else 0 }}
             </td>

@@ -273,7 +273,7 @@
     </span>
   </div>
   <div id="cat-chips" class="cat-chips collapsed">
-    {% for field, label in [('organism', 'Organism'), ('celltype', 'Cell type'), ('tissue', 'Tissue'), ('method', 'Method'), ('disease', 'Disease')] %}
+    {% for field, label in [('organism', 'Organism'), ('celltype', 'Cell type'), ('tissue', 'Tissue'), ('method', 'Method'), ('disease', 'Disease'), ('visibility', 'Status'), ('agreement', 'Agreement'), ('owner', 'Owner')] %}
     <div class="chip-group" data-field="{{ field }}"><span class="chip-label">{{ label }}</span></div>
     {% endfor %}
     <button type="button" id="cat-clear-filters" hidden>Clear filters</button>
@@ -294,6 +294,11 @@
         {%- if folder.journal or folder.paper_year %}<span class="journal" data-orig="{{ (folder.journal ~ ' ' ~ folder.paper_year)|trim }}">{{ (folder.journal ~ ' ' ~ folder.paper_year)|trim }}</span><span class="sep">·</span>{% endif -%}
         <span>{{ folder.dataset_count }} dataset{{ '' if folder.dataset_count == 1 else 's' }}</span>
         {%- if folder.cells_label %}<span class="sep">·</span><span>{{ folder.cells_label }}</span>{% endif -%}
+        {%- set _st = folder.status or {} %}
+        {%- set _owners = (_st.owners or [])|map(attribute='label')|reject('equalto', 'not set')|list %}
+        {%- set _agreements = (_st.agreements or [])|map(attribute='label')|reject('equalto', 'not set')|list %}
+        {%- if _owners %}<span class="sep">·</span><span class="cat-owner" title="The lab that answers for this data on this site">{{ _owners|join(', ') }}</span>{% endif -%}
+        {%- if _agreements %}<span class="sep">·</span><span class="cat-agreement" title="The terms the data is held under">{{ _agreements|join(', ') }}</span>{% endif -%}
         <button type="button" class="cat-code" title="Collection code: click to copy" data-code="{{ folder.group_id }}">{{ folder.group_id }}</button>
       </div>
     </div>
@@ -318,8 +323,8 @@
     <tr>
       <th class="sortable" data-col="id" data-help="3-char study identifier">ID <span class="info" title="Click to sort by study ID">ⓘ</span><span class="sort-ind"></span></th>
       <th class="sortable" data-col="name"
-          data-help="Friendly collection name (the study). Icon before the name is a globe (public) or lab beaker (lab-generated / internal); colour red = unpublished, green = published."
-          data-filter-fields="acc,pub">Collection <span class="info" title="Click to sort by name or filter by access / publication">ⓘ</span><span class="sort-ind"></span></th>
+          data-help="Friendly collection name (the study). Icon before the name is a globe (imported from elsewhere) or lab beaker (lab-generated); colour red = unpublished, green = published."
+          data-filter-fields="acc,pub">Collection <span class="info" title="Click to sort by name or filter by origin / publication">ⓘ</span><span class="sort-ind"></span></th>
       <th class="sortable" data-col="n_datasets" data-help="Number of distinct .h5ad datasets in this collection">Datasets <span class="info" title="Click to sort by number of datasets in the collection">ⓘ</span><span class="sort-ind"></span></th>
       <th class="sortable" data-col="cells" data-help="Total cells summed across the collection's datasets">Cells <span class="info" title="Click to sort by total cells across the collection">ⓘ</span><span class="sort-ind"></span></th>
       <th class="sortable" data-col="date" data-help="Publication year (when known and published), or upload date (mtime) otherwise">Date <span class="info" title="Click to sort by publication year / upload date">ⓘ</span><span class="sort-ind"></span></th>
@@ -858,7 +863,7 @@
         tissue:          'tissue',
         disease:         'disease',
         suspension_type: 'prep',
-        acc:             'access',
+        acc:             'origin',
         pub:             'publication',
       };
       const filterableFields = filterFields.filter(f => filterableCols.has(f));
@@ -931,8 +936,9 @@
 // client-side over a folded (lower-case, accent-free) text per collection
 // that the server builds from every relevant field, datasets included.
 (function () {
-  var FIELDS = ['organism', 'celltype', 'tissue', 'method', 'disease'];
-  var URL_KEYS = { organism: 'org', celltype: 'cell', tissue: 'tissue', method: 'method', disease: 'disease' };
+  var FIELDS = ['organism', 'celltype', 'tissue', 'method', 'disease', 'visibility', 'agreement', 'owner'];
+  var URL_KEYS = { organism: 'org', celltype: 'cell', tissue: 'tissue', method: 'method', disease: 'disease',
+                   visibility: 'vis', agreement: 'agreement', owner: 'owner' };
   var CHIPS_SHOWN = 8;
   var index = [];
   try { index = JSON.parse(document.getElementById('cat-index').textContent || '[]'); } catch (e) { index = []; }
@@ -1049,7 +1055,8 @@
   FIELDS.forEach(function (f) {
     var counts = {};
     index.forEach(function (e) { (e.facets[f] || []).forEach(function (v) { counts[v] = (counts[v] || 0) + 1; }); });
-    allValues[f] = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a] || a.localeCompare(b); });
+    // most common first; "not set" (a status part not recorded yet) always last
+    allValues[f] = Object.keys(counts).sort(function (a, b) { return (a === 'not set') - (b === 'not set') || counts[b] - counts[a] || a.localeCompare(b); });
   });
   function renderChips(terms) {
     FIELDS.forEach(function (f) {

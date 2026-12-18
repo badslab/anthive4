@@ -332,22 +332,22 @@ def test_access_pub_icon_public_published():
     # `color:` applies. See docstring on _access_pub_icon.
     assert icon["glyph"].startswith("<svg") and "currentColor" in icon["glyph"]
     assert icon["color"] == browser._PUB_COLOR_PUBLISHED     # muted green
-    assert "external" in icon["tooltip"] and "published" in icon["tooltip"]
-    assert icon["access"] == "external"
+    assert "public" in icon["tooltip"] and "published" in icon["tooltip"]
+    assert icon["access"] == "public"
 
 
 def test_access_pub_icon_public_unpublished():
     icon = browser._access_pub_icon("public", "unpublished")
     assert icon["glyph"].startswith("<svg")
     assert icon["color"] == browser._PUB_COLOR_UNPUBLISHED   # muted red
-    assert icon["tooltip"] == "external · unpublished"
+    assert icon["tooltip"] == "public · unpublished"
 
 
 def test_access_pub_icon_internal_published():
     icon = browser._access_pub_icon("internal", "published")
     assert icon["glyph"].startswith("<svg")
     assert icon["color"] == browser._PUB_COLOR_PUBLISHED
-    assert icon["tooltip"] == "internal · published"
+    assert icon["tooltip"] == "private · published"   # stored internal reads private
 
 
 def test_access_pub_icon_internal_unpublished():
@@ -359,13 +359,13 @@ def test_access_pub_icon_internal_unpublished():
 def test_access_pub_icon_missing_access_defaults_internal():
     icon = browser._access_pub_icon(None, None)
     assert icon["glyph"].startswith("<svg")     # missing = safer default
-    assert icon["access"] == "internal"
+    assert icon["access"] == "private"
 
 
 def test_access_pub_icon_unknown_access_falls_back():
     # non-vocab value (typo) should still yield a rendered icon, not crash
     icon = browser._access_pub_icon("bogus", None)
-    assert icon["glyph"].startswith("<svg") and icon["access"] == "internal"
+    assert icon["glyph"].startswith("<svg") and icon["access"] == "private"
 
 
 # ── unit tests: _dataset_date ──────────────────────────────────────────────────
@@ -602,9 +602,9 @@ def test_access_pub_icon_unpublished_muted_red():
     assert icon["publication"] == "unpublished"
 
 
-def test_access_pub_icon_missing_access_defaults_internal():
+def test_access_pub_icon_missing_access_reads_private():
     icon = browser._access_pub_icon(None, None)
-    assert icon["access"] == "internal"
+    assert icon["access"] == "private"
 
 
 # ── unit tests: _flatten_annotation_field ─────────────────────────────────────
@@ -6866,7 +6866,7 @@ def test_landing_phone_layout_markers(client):
 def test_landing_access_mark_only_where_it_differs():
     colls = [{"access_values": ["internal"]} for _ in range(3)] + [
         {"access_values": ["public"]}, {"access_values": ["internal", "public"]}]
-    assert browser.landing_access_marks(colls) == "internal"
+    assert browser.landing_access_marks(colls) == "private"   # stored internal reads private
     assert [c["access_mark"] for c in colls[:3]] == [None, None, None]   # majority: no lock
     assert colls[3]["access_mark"]["kind"] == "public"
     assert colls[4]["access_mark"]["text"] == "partly public"
