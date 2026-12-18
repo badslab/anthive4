@@ -145,7 +145,9 @@ datasets_deposit_async_complete_gb: 5
 datasets_deposit_complete_lease_minutes: 10
 # Where presigned uploads land (one folder per deposit), outside ingest_watch.prefix: a URL can never
 # write a key the watcher reads. Complete copies the checked files into ingest_watch.prefix.
-datasets_deposit_staging_prefix: __deposits/
+# null: <s3.prefix>__deposits/ (a site that sends deposits to a central watcher: __deposits/ at the bucket
+# root, where that watcher reads the records of every site).
+datasets_deposit_staging_prefix: null
 # This install's folder below the staging prefix (uploads land in <prefix><site_id>/<deposit id>/). Every
 # install that shares the bucket needs its own: each sweeps only its folder. Empty: the host name.
 # Env: ANTHIVE_DATASETS_DEPOSIT_SITE_ID. Container sites: site.name.
@@ -276,11 +278,15 @@ ingest_watch:
   # consecutive listings AND the newest of them is at least this many seconds
   # old. The first listing never starts processing.
   settle_seconds: 120
-  # S3 prefix that mus writes deposits to.
-  prefix: __incoming/
-  # Prefix the published files are pushed to ('' = the catalog root, as
-  # ant-sync does). Only tests set this.
-  catalog_prefix: ''
+  # S3 prefix the watcher reads deposits from (the api copies completed deposits
+  # there). null: <s3.prefix>__incoming/, which is __incoming/ on a site without
+  # s3.prefix. mus writes to __incoming/<data_project>/ at the bucket root, so
+  # only a site without a prefix (or one that sets __incoming/ here) sees mus
+  # uploads; two sites on one bucket must never watch the same prefix.
+  prefix: null
+  # Prefix the published files are pushed to. null: s3.prefix (where ant-sync
+  # keeps the catalogue). Only tests set it to something else.
+  catalog_prefix: null
   # Steps after publication. A failing step is a warning; the dataset stays live.
   # score: ant-score-fleet run --only <db>; gene_stats: ant-gene-stats-precompute
   # --only <db>; module_variability; facet_test; facet_test_modules (results

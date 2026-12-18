@@ -207,7 +207,7 @@ def _s3_client(s3_cfg: dict):
     # read_timeout is bumped for very large parts.
     return boto3.client(
         's3',
-        endpoint_url=f'https://{endpoint}' if endpoint else None,
+        endpoint_url=(f'https://{endpoint}' if '://' not in endpoint else endpoint) if endpoint else None,
         region_name=s3_cfg.get('region', 'us-east-1'),
         aws_access_key_id=s3_cfg.get('access_key_id'),
         aws_secret_access_key=s3_cfg.get('secret_access_key'),
@@ -227,12 +227,20 @@ def _transfer_config() -> TransferConfig:
     )
 
 
-def _list_incoming(client, bucket: str, filter_project: Optional[str]) -> List[dict]:
-    """List every object under __incoming/ — returns full S3 metadata dicts."""
+def _site_prefixes(cfg: dict) -> Tuple[str, str]:
+    """(incoming prefix, catalog prefix) of this site, the watcher's rule (lib/config): ``ingest_watch.prefix``,
+    default ``<s3.prefix>__incoming/``, and ``ingest_watch.catalog_prefix``, default ``s3.prefix``."""
+    watch = anthive_config.get_ingest_watch_settings(cfg)
+    return watch['prefix'], watch['catalog_prefix']
+
+
+def _list_incoming(client, bucket: str, filter_project: Optional[str],
+                   incoming_prefix: str = INCOMING_PREFIX) -> List[dict]:
+    """List every object under the incoming prefix — returns full S3 metadata dicts."""
     paginator = client.get_paginator('list_objects_v2')
-    prefix = INCOMING_PREFIX
+    prefix = incoming_prefix
     if filter_project:
-        prefix = f'{INCOMING_PREFIX}{filter_project.strip("/")}/'
+        prefix = f'{incoming_prefix}{filter_project.strip("/")}/'
     objects: List[dict] = []
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get('Contents', []):
@@ -244,7 +252,8 @@ def _list_incoming(client, bucket: str, filter_project: Optional[str]) -> List[d
 _DE_DATA_EXTS = ('.tsv', '.csv', '.tsv.gz', '.csv.gz')
 
 
-def _group_into_de_plans(objects: List[dict]) -> Tuple[List[DEPlan], List[str]]:
+def _group_into_de_plans(objects: List[dict],
+                         incoming_prefix: str = INCOMING_PREFIX) -> Tuple[List[DEPlan], List[str]]:
     """Find DE deposits under __incoming/<dp>/de/<local-parent>/<basename>.
 
     Per the mus contract: every DE primary has a companion `.mus`
@@ -260,7 +269,9 @@ def _group_into_de_plans(objects: List[dict]) -> Tuple[List[DEPlan], List[str]]:
     malformed: List[str] = []
 
     for key in keys:
-        rest = key[len(INCOMING_PREFIX):]
+        if not key.startswith(incoming_prefix):
+            continue
+        rest = key[len(incoming_prefix):]
         parts = rest.split('/')
         # __incoming/<dp>/de/<local-parent>/<basename>
         if len(parts) < 4 or parts[1] != 'de':
@@ -420,26 +431,44 @@ def _human_size(client, bucket: str, key: str) -> str:
 _CATALOG_NONDATA_PREFIXES = ('_catalog/', '.staging/')
 
 
-def _catalog_orphans(client, bucket: str, data_folder: Path) -> List[str]:
-    """Return S3 keys outside __incoming/ that have no local counterpart.
+def _catalog_orphans(client, bucket: str, data_folder: Path, catalog_prefix: str = '',
+                     foreign: Optional[List[str]] = None) -> List[str]:
+    """Return this site's S3 keys that have no local counterpart.
 
-    Also skips derived catalog-metadata keys that intentionally have no local
-    h5adstore counterpart: ``_catalog/manifest.json`` (written by every ingest
-    for mus's sidecar validation, has no on-disk twin by design), and stray
-    ``.staging/`` keys that may have leaked into the bucket.
+    Only keys below the site's catalog prefix (``s3.prefix``) are listed. Below it, only keys in a
+    top-level folder this store has (or files at its top level) count: on a site without a prefix the
+    listing also returns every other site's keys of a shared bucket (``<their prefix>/...``), which have
+    no local counterpart and must never be deleted from here. Those are appended to ``foreign`` (when
+    given) and reported, never returned.
+
+    Also skips incoming and staging folders (``__``), archived versions, derived catalog-metadata keys
+    that intentionally have no local h5adstore counterpart: ``_catalog/manifest.json`` (written by every
+    ingest for mus's sidecar validation, has no on-disk twin by design), and stray ``.staging/`` keys
+    that may have leaked into the bucket.
     """
     paginator = client.get_paginator('list_objects_v2')
     orphans: List[str] = []
-    for page in paginator.paginate(Bucket=bucket):
+    prefix = (catalog_prefix.strip('/') + '/') if catalog_prefix.strip('/') else ''
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get('Contents', []):
             key = obj['Key']
-            if key.startswith(INCOMING_PREFIX) or key.startswith('__'):
-                continue            # incoming and test prefixes (__incoming_test/, __ingest_test_catalog/)
-            if '/_versions/' in key or key.startswith('_versions/'):
-                continue            # archived versions: removed only by `ant-ingest purge`
-            if any(key.startswith(p) for p in _CATALOG_NONDATA_PREFIXES):
+            if not key.startswith(prefix):
                 continue
-            local_path = data_folder / key
+            rel = key[len(prefix):]
+            if not rel or rel.startswith('__'):
+                continue            # incoming, staging and test prefixes (__incoming/, __deposits/, ...)
+            if '/_versions/' in rel or rel.startswith('_versions/'):
+                continue            # archived versions: removed only by `ant-ingest purge`
+            if any(rel.startswith(p) for p in _CATALOG_NONDATA_PREFIXES):
+                continue
+            parts = rel.split('/')
+            if '..' in parts or '' in parts:
+                continue
+            if len(parts) > 1 and not (data_folder / parts[0]).is_dir():
+                if foreign is not None:
+                    foreign.append(key)
+                continue            # not one of this store's folders: another site's, never touched
+            local_path = data_folder / rel
             if not local_path.exists():
                 orphans.append(key)
     return orphans
@@ -595,12 +624,12 @@ def _print_prune_hints(data_folder: Path, results: List[DatasetResult],
             + sum(len(r.s3_incoming_keys) for r in de_successes)
         )
         print(f'  Local work files:   {n_staging} path(s) under {_work_root()}/')
-        print(f'  S3 __incoming/ :    {n_incoming} key(s) under s3://{bucket}/{INCOMING_PREFIX}')
+        print(f'  S3 incoming :       {n_incoming} key(s) under s3://{bucket}/{args.incoming_prefix}')
 
     # Catalog orphans — cheap to scan, useful even if no datasets ingested.
     if not args.skip_orphan_scan:
         try:
-            orphans = _catalog_orphans(client, bucket, data_folder)
+            orphans = _catalog_orphans(client, bucket, data_folder, args.site_catalog_prefix)
         except ClientError as exc:
             orphans = []
             _warn(f'(orphan scan failed: {exc})')
@@ -616,7 +645,7 @@ def _print_prune_hints(data_folder: Path, results: List[DatasetResult],
     print()
     print('  To clean:')
     print(f'    ant-ingest prune --dry-run     # preview')
-    print(f'    ant-ingest prune               # remove staging + __incoming/')
+    print(f'    ant-ingest prune               # remove staging + consumed incoming keys')
     print(f'    ant-ingest prune --include-catalog-orphans')
     print(f'                                   # also remove S3 catalog orphans')
 
@@ -937,19 +966,20 @@ def cmd_run(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
     client = _s3_client(s3_cfg)
     bucket = s3_cfg['bucket']
 
-    print(f'Scanning s3://{bucket}/{INCOMING_PREFIX} …')
+    incoming_prefix = args.incoming_prefix
+    print(f'Scanning s3://{bucket}/{incoming_prefix} …')
     try:
-        objects = _list_incoming(client, bucket, args.filter)
+        objects = _list_incoming(client, bucket, args.filter, incoming_prefix)
     except ClientError as exc:
         _err(f'list_objects_v2 failed: {exc}')
         return 2
 
-    items, malformed = plan_items(objects, INCOMING_PREFIX)
-    de_plans, de_malformed = _group_into_de_plans(objects)
+    items, malformed = plan_items(objects, incoming_prefix)
+    de_plans, de_malformed = _group_into_de_plans(objects, incoming_prefix)
     malformed.extend(de_malformed)
 
     if not items and not de_plans and not malformed:
-        print('  (nothing under __incoming/)')
+        print(f'  (nothing under {incoming_prefix})')
         _print_prune_hints(data_folder, [], client, bucket, args)
         return 0
 
@@ -967,7 +997,7 @@ def cmd_run(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
     state_dir = anthive_config.get_ingest_state_dir()
     pipeline = Pipeline(
         PipelineConfig(store_root=data_folder, work_root=_work_root(), reports_root=state_dir / 'reports',
-                       bucket=bucket, catalog_prefix='', post_steps=args.post_steps,
+                       bucket=bucket, catalog_prefix=args.site_catalog_prefix, post_steps=args.post_steps,
                        store_git_commit=args.git_commit, route='manual', state_dir=state_dir,
                        s3_endpoint=s3_cfg.get('endpoint'),
                        min_free_gb=anthive_config.get_ingest_watch_settings()['min_free_gb'],
@@ -1006,7 +1036,7 @@ def cmd_run(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
     if not args.dry_run:
         try:
             from catalog_manifest import write_manifest
-            manifest = write_manifest(data_folder, client, bucket)
+            manifest = write_manifest(data_folder, client, bucket, prefix=args.site_catalog_prefix)
             n_proj = len(manifest['data_projects'])
             n_ds = sum(len(p['datasets']) for p in manifest['data_projects'].values())
             print(f'\n  catalog manifest refreshed: {n_proj} data_project(s), {n_ds} dataset(s)')
@@ -1042,19 +1072,25 @@ def cmd_prune(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
         expected_etags.update(entry.get('s3_incoming_etags') or {})
 
     orphan_keys: List[str] = []
+    foreign_keys: List[str] = []
     if args.include_catalog_orphans:
-        print('Scanning S3 for catalog orphans …')
+        print(f'Scanning s3://{bucket}/{args.site_catalog_prefix} for catalog orphans …')
         try:
-            orphan_keys = _catalog_orphans(client, bucket, data_folder)
+            orphan_keys = _catalog_orphans(client, bucket, data_folder, args.site_catalog_prefix, foreign_keys)
         except ClientError as exc:
             _err(f'orphan scan failed: {exc}')
             return 2
 
     print()
     print(f'  Local staging files: {len(staging_files)}')
-    print(f'  S3 __incoming/ keys: {len(incoming_keys)}')
+    print(f'  S3 incoming keys:    {len(incoming_keys)}')
     if args.include_catalog_orphans:
         print(f'  S3 catalog orphans:  {len(orphan_keys)}')
+        if foreign_keys:
+            folders = sorted({key[len(args.site_catalog_prefix):].split('/', 1)[0] for key in foreign_keys})
+            print(f'  left alone:          {len(foreign_keys)} key(s) in folders this store does not have '
+                  f'({", ".join(folders[:10])}{" ..." if len(folders) > 10 else ""}): another site on the bucket, '
+                  f'or a group removed here (delete those by hand)')
 
     if args.dry_run:
         for path in staging_files[:5]:
@@ -1280,7 +1316,9 @@ def main() -> int:
                                    'version verified on S3; major predecessors stay')
     purge_parser.add_argument('--force', action='store_true',
                               help="also versions an artefact's made_from or a facet result names (listed)")
-    purge_parser.add_argument('--catalog-prefix', default='', help="catalog prefix on S3 ('' = the root)")
+    purge_parser.add_argument('--catalog-prefix', default=None,
+                              help="catalog prefix on S3 (default: the site's, ingest_watch.catalog_prefix else "
+                                   "s3.prefix; '' = the bucket root)")
 
     args = parser.parse_args()
     if hasattr(args, 'post_steps') and isinstance(args.post_steps, str):
@@ -1298,6 +1336,13 @@ def main() -> int:
     # a dry-run could be misleading about the slave's actual capacity
     # to perform the action.
     require_primary(cfg, tool='ant-ingest')
+    # this site's keys only: the incoming and catalog prefixes follow s3.prefix (two sites on one bucket)
+    args.incoming_prefix, args.site_catalog_prefix = _site_prefixes(cfg)
+    if getattr(args, 'catalog_prefix', None) is None:
+        args.catalog_prefix = args.site_catalog_prefix
+    else:
+        value = args.catalog_prefix.strip('/')
+        args.catalog_prefix = (value + '/') if value else ''
 
     data_folder = (Path(args.data_folder).resolve() if args.data_folder
                    else anthive_config.get_data_folder(cfg).resolve())

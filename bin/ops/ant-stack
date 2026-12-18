@@ -190,13 +190,31 @@ class Problem(str):
 
 PROBLEM_ID_RE = re.compile(r'[a-z][a-z0-9]*(_[a-z0-9]+)*')
 
+# Advice: `check` prints it as a WARNING with its id and still exits 0; `up` and `init` never stop for it
+# (an empty s3.prefix on a bucket that may be shared, ``shared_bucket_advice``).
+ADVICE_SCOPE = 'advice'
+
 # Scopes that do not stop `up` / `init` (they only matter to `check` and `ingest`). ``users_file_move``:
 # the Authelia users file is still in its old place, which `up` and `init` fix themselves.
-NON_BLOCKING_FOR_UP = frozenset({'ingest_image', 'users_file_move'})
+NON_BLOCKING_FOR_UP = frozenset({'ingest_image', 'users_file_move', ADVICE_SCOPE})
 
 
 def problem_scope(problem: str) -> str:
     return getattr(problem, 'scope', 'site')
+
+
+def failing_for_check(problems: list[str]) -> list[str]:
+    """The problems that make `check` exit 1: all but advice."""
+    return [problem for problem in problems if problem_scope(problem) != ADVICE_SCOPE]
+
+
+def print_problems(problems: list[str]) -> None:
+    """PROBLEM lines, and advice as WARNING lines with the advice's id (stdout, like the problems)."""
+    for problem in problems:
+        if problem_scope(problem) == ADVICE_SCOPE:
+            print(f"  WARNING  [{problem.id}] {problem}")
+        else:
+            print(f"  PROBLEM  {problem}")
 
 
 def blocking_for_up(problems: list[str]) -> list[str]:
@@ -900,23 +918,43 @@ def _deposit_key_source(site: dict) -> str | None:
     return None
 
 
-# the staging root of API deposits (lib/dataset_deposit.DepositService.staging_prefix; ant-stack never changes it)
+# the staging root of API deposits at the bucket root (lib/config.deposit_staging_root): a site with a central
+# watcher uses it as is, every other site below its s3.prefix (deposit_staging_root below)
 DEPOSIT_STAGING_PREFIX = '__deposits/'
+INCOMING_DIR = '__incoming/'
+
+
+def site_s3_prefix(site: dict) -> str:
+    """s3.prefix as the configs use it: '' or ending in '/' (lib/config.get_s3_prefix)."""
+    value = str((site.get('s3') or {}).get('prefix') or '').strip().strip('/')
+    return (value + '/') if value else ''
+
+
+def deposit_staging_root(site: dict) -> str:
+    """Where this site's API deposits stage, without the site folder: ``__deposits/`` for a central-watcher site,
+    else ``<s3.prefix>__deposits/`` (the same rule as lib/config.deposit_staging_root)."""
+    return DEPOSIT_STAGING_PREFIX if _central_block(site) is not None else site_s3_prefix(site) + DEPOSIT_STAGING_PREFIX
 
 
 def lifecycle_hint(site: dict) -> str:
     """The bucket lifecycle advice for this site's deposit prefixes (the configured incoming prefix)."""
     incoming, _catalog = watch_prefixes(site)
     return (f"give the bucket a lifecycle rule AbortIncompleteMultipartUpload (e.g. after 8 days) for "
-            f"{DEPOSIT_STAGING_PREFIX} and {incoming}, so multipart uploads nobody completes do not keep storage "
+            f"{deposit_staging_root(site)} and {incoming}, so multipart uploads nobody completes do not keep storage "
             f"(doc/DEPLOY_CONTAINERS.md)")
 
 
 def watch_prefixes(site: dict) -> tuple[str, str]:
-    """(incoming prefix, catalog prefix) the api and the watcher must share. The catalog prefix follows
-    ``s3.prefix`` (where ant-sync keeps the catalogue) unless ``datasets.catalog_prefix`` says otherwise."""
+    """(incoming prefix, catalog prefix) the api and the watcher must share. Both follow ``s3.prefix`` (where
+    ant-sync keeps the catalogue): ``<s3.prefix>__incoming/`` and ``<s3.prefix>``, unless
+    ``datasets.incoming_prefix`` / ``datasets.catalog_prefix`` say otherwise. A central-watcher site keeps
+    ``__incoming/`` (the watcher host's own default) unless it names one."""
     datasets = site.get('datasets') or {}
-    incoming = str(datasets.get('incoming_prefix') or '__incoming/').strip().strip('/') + '/'
+    raw_incoming = str(datasets.get('incoming_prefix') or '').strip().strip('/')
+    if raw_incoming:
+        incoming = raw_incoming + '/'
+    else:
+        incoming = INCOMING_DIR if _central_block(site) is not None else site_s3_prefix(site) + INCOMING_DIR
     raw = datasets.get('catalog_prefix')
     if raw is None:
         raw = (site.get('s3') or {}).get('prefix') or ''
@@ -1018,6 +1056,9 @@ def render_anthive_yaml(site: dict, role: str = 'api') -> dict:
     incoming, catalog = watch_prefixes(site)
     # the api presigns into / reuses from the prefixes the watcher uses: one source for both
     cfg['ingest_watch'] = {'prefix': incoming, 'catalog_prefix': catalog}
+    # explicit in every role: the api's config has no s3 block (s3.api_access none), so it could not derive
+    # <s3.prefix>__deposits/ itself and would stage where the watcher never sweeps
+    cfg['datasets_deposit_staging_prefix'] = deposit_staging_root(site)
     for key in ('max_gb', 'url_ttl_hours', 'max_open_days', 'max_open_per_user', 'max_pending_gb_per_user',
                 'update_policy', 'decision_days'):
         if datasets.get(key) is not None:
@@ -2032,6 +2073,39 @@ def _writable_by(path: Path, uid: int, gid: int) -> bool:
     return bool(info.st_mode & stat.S_IWOTH)
 
 
+def shared_bucket_advice(site: dict) -> list[str]:
+    """Advice (scope ``advice``: printed as a warning, never blocking) for a bucket that more than one site
+    may share (doc/DEPLOY_CONTAINERS.md, "Two sites, one bucket"). ant-stack cannot see the other sites, so
+    these are about this site's own layout: an empty s3.prefix, and an incoming or catalog prefix outside
+    s3.prefix."""
+    advice: list[str] = []
+    prefix = site_s3_prefix(site)
+    bucket = (site.get('s3') or {}).get('bucket')
+    if not prefix:
+        advice.append(Problem(
+            f"s3.prefix is empty: this site owns the root of bucket {bucket!r}. That is fine while no other site "
+            f"uses the bucket. A bucket shared by two sites needs a prefix per site (e.g. s3.prefix: "
+            f"{site['site']['name']!r}): a site at the root lists every other site's keys (as uncatalogued "
+            f"objects), a group folder of this store named like another site's prefix would mix the two, and two "
+            f"sites without a prefix overwrite each other's catalogue manifest and watch the same __incoming/. "
+            f"See doc/DEPLOY_CONTAINERS.md, \"Two sites, one bucket\"",
+            id='s3_prefix_empty', scope=ADVICE_SCOPE))
+        return advice
+    incoming, catalog = watch_prefixes(site)
+    if _watcher_enabled(site) and _central_block(site) is None and not incoming.startswith(prefix):
+        advice.append(Problem(
+            f"the incoming prefix {incoming!r} lies outside s3.prefix {prefix!r}: this site's watcher consumes "
+            f"deposits there, so no other site on the bucket may watch {incoming!r} (mus uploads go to __incoming/ "
+            f"at the root). Leave datasets.incoming_prefix unset for {prefix}{INCOMING_DIR}",
+            id='s3_incoming_outside_prefix', scope=ADVICE_SCOPE))
+    if catalog != prefix:
+        advice.append(Problem(
+            f"datasets.catalog_prefix {catalog!r} differs from s3.prefix {prefix!r}: the watcher would publish where "
+            f"ant-sync does not look. Leave datasets.catalog_prefix unset",
+            id='s3_catalog_outside_prefix', scope=ADVICE_SCOPE))
+    return advice
+
+
 def _check_s3(site: dict) -> list[str]:
     """S3 key files for ingest (always the read-write pair) and for the api
     (none, the read-only pair, or the read-write pair; s3.api_access)."""
@@ -2095,9 +2169,9 @@ def _check_datasets(site: dict) -> list[str]:
     s3 = site.get('s3') or {}
     site_id = datasets.get('site_id') or site['site']['name']
     incoming, catalog = watch_prefixes(site)
-    _warn(f"dataset deposits stage uploads in s3://{s3.get('bucket')}/{DEPOSIT_STAGING_PREFIX}{site_id}/ and the "
-          f"watcher reads {incoming} of that bucket: another site on the same bucket must have a different site "
-          f"name (datasets.site_id) and must not run a watcher on the same incoming prefix")
+    _warn(f"dataset deposits stage uploads in s3://{s3.get('bucket')}/{deposit_staging_root(site)}{site_id}/ and "
+          f"the watcher reads {incoming} of that bucket: another site on the same bucket must have its own s3.prefix, "
+          f"a different site name (datasets.site_id) and must not run a watcher on the same incoming prefix")
     _say(f"dataset deposits: {lifecycle_hint(site)}")
     secret = site['_state'] / 'secrets' / 'internal_secret'
     _say(f"dataset deposits: on for {groups}; presigning with the {'read-write' if source == 'write' else source} "
@@ -2114,13 +2188,19 @@ def _check_datasets(site: dict) -> list[str]:
     if watcher_config:
         path = Path(str(watcher_config)).expanduser()
         try:
-            block = (yaml.safe_load(path.read_text()) or {}).get('ingest_watch') or {}
+            watcher_cfg = yaml.safe_load(path.read_text()) or {}
+            block = watcher_cfg.get('ingest_watch') or {}
         except (OSError, yaml.YAMLError) as exc:
             problems.append(Problem(f"datasets.watcher_config {path} cannot be read: {exc}",
                                     id='watcher_config_unreadable'))
             return problems
-        theirs = (str(block.get('prefix') or '__incoming/').strip('/') + '/',
-                  (str(block.get('catalog_prefix') or '').strip('/') + '/') if str(block.get('catalog_prefix') or '').strip('/') else '')
+        # the watcher's unset prefixes follow its own s3.prefix (lib/config.get_ingest_watch_settings)
+        their_site = site_s3_prefix({'s3': watcher_cfg.get('s3') or {}})
+        their_incoming = str(block.get('prefix') or '').strip('/')
+        their_catalog = block.get('catalog_prefix')
+        their_catalog = their_site.strip('/') if their_catalog is None else str(their_catalog).strip('/')
+        theirs = ((their_incoming + '/') if their_incoming else their_site + INCOMING_DIR,
+                  (their_catalog + '/') if their_catalog else '')
         if theirs != (incoming, catalog):
             problems.append(Problem(f"the watcher config {path} uses prefix {theirs[0]!r} and catalog_prefix {theirs[1]!r}, "
                                     f"the api {incoming!r} and {catalog!r}: deposits would never be seen or reused; make "
@@ -2566,6 +2646,8 @@ def check(site: dict, running: bool = False) -> list[str]:
                                             id='smtp_password_unreadable'))
             problems += _check_user_admin(site)
     problems += _check_s3(site)
+    if (site.get('s3') or {}).get('enabled'):
+        problems += shared_bucket_advice(site)
     problems += _check_datasets(site)
     problems += _check_artefacts(site)
     problems += _check_journal(site)
@@ -2946,9 +3028,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         return 1
     print_plan(site)
     problems = check(site, running=args.running)
-    for problem in problems:
-        print(f"  PROBLEM  {problem}")
-    if problems:
+    print_problems(problems)
+    if failing_for_check(problems):
         return 1
     print("  OK: ready for `ant-stack up`")
     return 0
@@ -2968,7 +3049,9 @@ def cmd_up(args: argparse.Namespace) -> int:
     # One lock over stage, check and promote: another ant-stack cannot slip a render in between.
     with _stack_lock(site):
         render(site, quiet=True, apply=False)
-        blocking = blocking_for_up(check(site, running=True))
+        problems = check(site, running=True)
+        print_problems([problem for problem in problems if problem_scope(problem) == ADVICE_SCOPE])
+        blocking = blocking_for_up(problems)
         if blocking:
             for problem in blocking:
                 print(f"  PROBLEM  {problem}")

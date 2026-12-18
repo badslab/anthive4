@@ -121,7 +121,7 @@ def _s3_client(s3_cfg: dict):
     endpoint = s3_cfg.get('endpoint')
     return boto3.client(
         's3',
-        endpoint_url=f'https://{endpoint}' if endpoint else None,
+        endpoint_url=(f'https://{endpoint}' if '://' not in endpoint else endpoint) if endpoint else None,
         region_name=s3_cfg.get('region', 'us-east-1'),
         aws_access_key_id=s3_cfg.get('access_key_id'),
         aws_secret_access_key=s3_cfg.get('secret_access_key'),
@@ -150,15 +150,46 @@ def _parse_bandwidth(spec: str) -> int:
     return int(float(s) * mult)
 
 
+def _prefix_str(prefix: str) -> str:
+    """s3.prefix as a key prefix: '' or ``<prefix>/`` (surrounding slashes and blanks dropped)."""
+    clean = (prefix or '').strip().strip('/')
+    return clean + '/' if clean else ''
+
+
 def _s3_key(relative_path: str, prefix: str) -> str:
-    if prefix:
-        return f'{prefix.rstrip("/")}/{relative_path}'
-    return relative_path
+    return _prefix_str(prefix) + relative_path
 
 
 def _rel_from_s3_key(s3_key: str, prefix: str) -> str:
-    prefix_str = prefix.rstrip('/') + '/' if prefix else ''
-    return s3_key[len(prefix_str):] if prefix_str else s3_key
+    prefix_str = _prefix_str(prefix)
+    return s3_key[len(prefix_str):] if prefix_str and s3_key.startswith(prefix_str) else s3_key
+
+
+def _in_store_namespace(rel: str, local_root: Path) -> bool:
+    """Whether a key (relative to s3.prefix) belongs to this store: a file at the top level, one of the
+    shared caches (``SYNC_PATH_PREFIXES``), or anything in a top-level folder the local store has.
+
+    A site without an s3.prefix lists the whole bucket, other sites' prefixes included; their keys
+    (``<their prefix>/<Group>/...``) are in no folder of this store and are never pulled, pushed against
+    or reported as datasets here (doc/DEPLOY_CONTAINERS.md, "Two sites, one bucket")."""
+    if '/' not in rel or rel.startswith(SYNC_PATH_PREFIXES):
+        return True
+    return (local_root / rel.split('/', 1)[0]).is_dir()
+
+
+def _note_foreign(foreign: Optional[Dict[str, int]], rel: str) -> None:
+    if foreign is not None:
+        top = rel.split('/', 1)[0]
+        foreign[top] = foreign.get(top, 0) + 1
+
+
+def _print_foreign(foreign: Dict[str, int]) -> None:
+    """One line about keys outside this store's folders (left alone)."""
+    if foreign:
+        names = sorted(foreign)
+        shown = ', '.join(f'{name}/ ({foreign[name]})' for name in names[:8]) + (' ...' if len(names) > 8 else '')
+        print(f'Left alone: {sum(foreign.values())} S3 key(s) in folders this store does not have: {shown} '
+              f'(another site on the bucket, or a group removed here)')
 
 
 def _is_static_path(rel: str) -> bool:
@@ -264,14 +295,20 @@ def _s3_objects(
     prefix: str,
     allowed_exts: set[str] | None = None,
     include_static: bool = True,
+    local_root: Optional[Path] = None,
+    foreign: Optional[Dict[str, int]] = None,
 ) -> dict[str, int]:
-    """Return {relative_path: size} for all syncable S3 objects."""
+    """Return {relative_path: size} for all syncable S3 objects below the prefix (only those in this
+    store's folders when ``local_root`` is given; the others are counted in ``foreign``)."""
     paginator = client.get_paginator('list_objects_v2')
-    prefix_str = prefix.rstrip('/') + '/' if prefix else ''
+    prefix_str = _prefix_str(prefix)
     index: dict[str, int] = {}
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix_str):
         for obj in page.get('Contents', []):
             rel = _rel_from_s3_key(obj['Key'], prefix)
+            if local_root is not None and rel and not _in_store_namespace(rel, local_root):
+                _note_foreign(foreign, rel)
+                continue
             if rel and _is_syncable(rel, allowed_exts, include_static=include_static):
                 index[rel] = obj['Size']
     return index
@@ -337,7 +374,7 @@ def _push_metadata(local_path: Path, rel: str, local_mtime: int) -> dict:
 def stamp_plan(client, bucket: str, prefix: str, data_folder: Path, pattern: Optional[str]) -> list:
     """What ``stamp-sha256`` would do: one entry per catalogue .h5ad, ``action`` stamp / already / skip."""
     plan = []
-    prefix_str = prefix.rstrip('/') + '/' if prefix else ''
+    prefix_str = _prefix_str(prefix)
     for page in client.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=prefix_str):
         for obj in page.get('Contents', []) or []:
             key = obj['Key']
@@ -581,7 +618,7 @@ def cmd_push(args, s3_cfg: dict, data_folder: Path) -> None:
     )
 
     print('Scanning S3…')
-    s3_index = _s3_objects(client, bucket, prefix)
+    s3_index = _s3_objects(client, bucket, prefix, local_root=data_folder)
 
     local_files = _local_files(data_folder, args.filter)
     print(f'Found {len(local_files)} local file(s) to check.\n')
@@ -783,6 +820,7 @@ def _git_pull_h5adstore(data_folder: Path) -> None:
 def _s3_index_with_mtime(
     client, bucket: str, prefix: str, allowed_exts: set[str] | None = None,
     include_static: bool = True, etags: Optional[Dict[str, str]] = None,
+    local_root: Optional[Path] = None, foreign: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Tuple[int, int]]:
     """{rel: (size_bytes, lastmodified_epoch)} for syncable S3 objects.
 
@@ -790,13 +828,18 @@ def _s3_index_with_mtime(
     It is the upload time; a slave compares it to the local file's mtime to
     decide 'same version' (the pull sets local mtime to this value). When
     ``etags`` is a dict it is filled with {rel: ETag} from the same listing.
+    With ``local_root`` only keys in this store's folders are listed
+    (``_in_store_namespace``); the others are counted in ``foreign``.
     """
     paginator = client.get_paginator('list_objects_v2')
-    prefix_str = prefix.rstrip('/') + '/' if prefix else ''
+    prefix_str = _prefix_str(prefix)
     index: Dict[str, Tuple[int, int]] = {}
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix_str):
         for obj in page.get('Contents', []):
             rel = _rel_from_s3_key(obj['Key'], prefix)
+            if local_root is not None and rel and not _in_store_namespace(rel, local_root):
+                _note_foreign(foreign, rel)
+                continue
             if rel and _is_syncable(rel, allowed_exts, include_static=include_static):
                 index[rel] = (obj['Size'], int(obj['LastModified'].timestamp()))
                 if etags is not None and obj.get('ETag'):
@@ -1330,7 +1373,9 @@ def _run_priority(args, policy: dict, s3_cfg: dict, data_folder: Path, *,
     prefix = s3_cfg.get('prefix', '') or ''
     print('Scanning S3…')
     etags: Dict[str, str] = {}
-    s3_full = _s3_index_with_mtime(client, bucket, prefix, etags=etags)
+    foreign: Dict[str, int] = {}
+    s3_full = _s3_index_with_mtime(client, bucket, prefix, etags=etags, local_root=data_folder, foreign=foreign)
+    _print_foreign(foreign)
     s3_all_duckdbs, all_bundles, global_files = _split_priority_index(s3_full)
     # Only catalogued datasets (a .md in the checkout, not inactive, not in a _ folder) are ever
     # planned: a .duckdb on S3 without its .md is a retired or stale dataset. It is reported, never
@@ -1597,8 +1642,11 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
     include_static = args.only is None and mode not in ('priority', 'duckdb')
     print('Scanning S3…')
     etags: Dict[str, str] = {}
+    foreign: Dict[str, int] = {}
     s3_index = _s3_index_with_mtime(client, bucket, prefix, allowed_exts=allowed,
-                                    include_static=include_static, etags=etags)
+                                    include_static=include_static, etags=etags,
+                                    local_root=data_folder, foreign=foreign)
+    _print_foreign(foreign)
 
     if args.filter:
         s3_index = {rel: meta for rel, meta in s3_index.items()
@@ -1818,7 +1866,9 @@ def cmd_status(args, s3_cfg: dict, data_folder: Path) -> None:
     local_files = _local_files(data_folder, args.filter)
     local_index = {rel: (path, path.stat().st_size, _local_mtime(path))
                    for path, rel in local_files}
-    s3_index    = _s3_objects(client, bucket, prefix)
+    foreign: Dict[str, int] = {}
+    s3_index    = _s3_objects(client, bucket, prefix, local_root=data_folder, foreign=foreign)
+    _print_foreign(foreign)
     if args.filter:
         s3_index = {rel: size for rel, size in s3_index.items()
                     if fnmatch.fnmatch(rel, args.filter)}

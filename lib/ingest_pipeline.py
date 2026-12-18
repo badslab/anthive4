@@ -2063,8 +2063,7 @@ class Pipeline:
         try:
             from catalog_manifest import write_manifest  # noqa: PLC0415
 
-            write_manifest(self.config.store_root, self.s3, self.config.bucket,
-                           key=f'{self.config.catalog_prefix}_catalog/manifest.json')
+            write_manifest(self.config.store_root, self.s3, self.config.bucket, prefix=self.config.catalog_prefix)
         except Exception as exc:  # noqa: BLE001
             outcome.warnings.append(f'catalog manifest refresh failed: {exc}')
 

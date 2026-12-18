@@ -1,7 +1,7 @@
 """Catalog manifest builder.
 
-Writes ``s3://<bucket>/_catalog/manifest.json`` on every ingest / build-all
-run so that mus (and any other tooling) can validate sidecar fields
+Writes ``s3://<bucket>/<s3.prefix>_catalog/manifest.json`` on every ingest / build-all
+run (``manifest_key``; the bucket root for a site without a prefix) so that mus (and any other tooling) can validate sidecar fields
 against the canonical list of data_projects / file_ids / basenames /
 titles before a deposit reaches anthive's ingest gate.
 
@@ -155,19 +155,30 @@ def build_manifest(data_folder: Path) -> Dict[str, Any]:
     }
 
 
+def manifest_key(prefix: str) -> str:
+    """The manifest's key for a site whose catalogue lives below ``prefix`` (``s3.prefix`` / the catalog
+    prefix; '' for the bucket root): ``<prefix>_catalog/manifest.json``. Two sites on one bucket have two
+    prefixes and so two manifests; mus reads the one at the bucket root."""
+    clean = str(prefix or '').strip().strip('/')
+    return f'{clean}/{DEFAULT_S3_KEY}' if clean else DEFAULT_S3_KEY
+
+
 def write_manifest_to_s3(
     manifest: Dict[str, Any],
     s3_client,
     bucket: str,
-    key: str = DEFAULT_S3_KEY,
-) -> None:
-    """Upload the manifest JSON to ``s3://<bucket>/<key>`` atomically.
+    *,
+    prefix: str,
+) -> str:
+    """Upload the manifest JSON to ``s3://<bucket>/<prefix>_catalog/manifest.json`` atomically; returns the key.
 
-    Uses ``put_object`` so the write is atomic at the S3 layer: clients
+    ``prefix`` is required (no default): a writer that forgets the site's prefix would overwrite the manifest
+    of the site that owns the bucket root. Uses ``put_object`` so the write is atomic at the S3 layer: clients
     won't ever see half a JSON document during the upload. ``CacheControl``
     is set so a CDN / browser-cache layer doesn't re-serve a stale copy
     (mus does its own TTL via the cache file under XDG_CACHE_HOME).
     """
+    key = manifest_key(prefix)
     body = json.dumps(manifest, indent=2, sort_keys=True).encode('utf-8')
     s3_client.put_object(
         Bucket=bucket,
@@ -176,15 +187,17 @@ def write_manifest_to_s3(
         ContentType='application/json',
         CacheControl='no-cache',
     )
+    return key
 
 
 def write_manifest(
     data_folder: Path,
     s3_client,
     bucket: str,
-    key: str = DEFAULT_S3_KEY,
+    *,
+    prefix: str,
 ) -> Dict[str, Any]:
-    """Convenience: build + upload in one call. Returns the manifest dict."""
+    """Convenience: build + upload in one call (below the site's ``prefix``). Returns the manifest dict."""
     manifest = build_manifest(data_folder)
-    write_manifest_to_s3(manifest, s3_client, bucket, key=key)
+    write_manifest_to_s3(manifest, s3_client, bucket, prefix=prefix)
     return manifest
