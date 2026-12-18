@@ -98,7 +98,7 @@ if str(REPO / 'lib') not in sys.path:
     sys.path.insert(0, str(REPO / 'lib'))
 # never a login: the artefact system owners and the actor labels of the server's logs (lib/authelia_users.py)
 from authelia_users import RESERVED_LOGINS  # noqa: E402
-from durable_io import fsync_dir  # noqa: E402
+from durable_io import durable_write_bytes, durable_write_text, fsync_dir  # noqa: E402
 TLS_MODES = ('internal', 'acme', 'off')
 # What the api container may do on S3 (s3.api_access). The serving stack
 # needs no S3 keys when the data is local; ingest and host-side sync always
@@ -525,24 +525,15 @@ def stack_dir(site: dict) -> Path:
 # ── secrets ──────────────────────────────────────────────────────────────
 
 def _write_secret(path: Path, value: str, overwrite: bool = False) -> bool:
-    """Write a 0600 secret. The content goes to a temporary file in the same folder that is renamed over
-    ``path``, so a reader (Authelia watching users_database.yml, a container reading a key) never sees a
-    truncated or half-written file (GitLab #78). Authelia watches the folder and reloads on the rename."""
+    """Write a 0600 secret. The content goes to a temporary file with a unique name in the same folder that
+    is fsynced and renamed over ``path``, then the folder is fsynced (``durable_io``, GitLab #85), so a
+    reader (a container reading a key) never sees a truncated or half-written file (GitLab #78) and a power
+    loss leaves the old or the new secret, never an empty one. The mode is set to 0600 explicitly."""
     if path.exists() and not overwrite:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(path.parent, 0o700)
-    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, 'w') as handle:
-            handle.write(value if value.endswith('\n') else value + '\n')
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+    durable_write_text(path, value if value.endswith('\n') else value + '\n', mode=0o600)
     return True
 
 
@@ -1546,18 +1537,10 @@ def _live_path(site: dict, rel: str) -> Path:
 
 
 def _atomic_write(path: Path, data: bytes, mode: int = 0o644) -> None:
-    """Write ``data`` to a temporary file next to ``path`` and rename it into place."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    try:
-        with os.fdopen(fd, 'wb') as handle:
-            handle.write(data)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+    """Write a rendered file with ``mode`` set explicitly: a temp file with a unique name next to ``path``,
+    fsynced, renamed into place, then the folder fsynced (``durable_io``, GitLab #85). A power loss right
+    after `up` leaves the old or the new config, never a zero-length one."""
+    durable_write_bytes(path, data, mode=mode)
 
 
 # Files Caddy reads from stack/caddy/ (bind-mounted read-only): readable by every uid, because the
