@@ -266,6 +266,17 @@ name per site from `_mcp_connection_name()` (`anthive-<first host label>`,
 kept equal to `mcp_tokens.connection_name`); site URL from
 `_site_base_url()` (`mcp.public_base_url` or request host).
 
+**Skills on /help.** `help.html` reads the same `ANTHIVE_SKILLS_REPO` and
+`ANTHIVE_SKILLS_INSTALL_GUIDE` (passed by `help_view`). Its `_skills` list is
+exactly the eight `anthive-*` skills of the skills repository; the general
+skills (reproducible research, reports, figures, the Python workflow) moved
+to a lab repository and are never named or linked here, because anthive is
+shared with outsiders. claude.ai and Claude Desktop get the one plugin zip
+(`zips/anthive-plugin.zip`) first and the single zips (`zips/single/`) as
+the fallback; Claude Code gets the plugin marketplace, `npx skills` is for
+the other agents. `test_help_page_lists_exactly_the_eight_anthive_skills`
+keeps the list and the ban.
+
 **User menu (base.html).** Opens on hover, focus, or click/tap
 (`#user-menu-toggle`, `.dropdown.open`), closes on outside click or Escape.
 `.dropdown-menu::before` is an invisible bridge over the gap between toggle

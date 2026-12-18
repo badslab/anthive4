@@ -3285,7 +3285,8 @@ def test_help_page_skills_and_mcp_facts(client):
     resp = client.get("/help")
     text = resp.text
     assert ("DISABLE_TELEMETRY=1 npx skills add "
-            "https://gitlab.kuleuven.be/bdslab/anthive/skills.git -g -y --agent claude-code codex opencode pi") in text
+            "https://gitlab.kuleuven.be/bdslab/anthive/skills.git -g -y --agent codex gemini-cli") in text
+    assert "claude plugin install anthive@anthive-skills --scope user" in text
     assert "https://gitlab.kuleuven.be/bdslab/anthive/skills/-/blob/main/INSTALL.md" in text
     assert "npx skills update -g" in text
     assert "claude mcp add --transport http --scope user anthive" in text
@@ -3303,8 +3304,15 @@ def test_help_page_skills_and_mcp_facts(client):
     assert 'href="/account/mcp"' in text and 'href="/api/docs"' in text
 
 
+# The anthive skills repository holds exactly these eight skills (skills release 2.50.0+s3).
 HELP_SKILL_NAMES = ("anthive-basics", "anthive-setup", "anthive-dataset-analysis",
-                    "anthive-literature", "anthive-paper-upload", "sc-reproducible-research")
+                    "anthive-literature", "anthive-paper-upload", "anthive-dataset-deposit",
+                    "anthive-artefact-deposit", "anthive-server-setup")
+# General skills that moved to a lab repository; anthive is shared with outsiders and never names them.
+MOVED_SKILL_NAMES = ("reproducible-research", "reproducible-research-anthive", "research-report",
+                     "scientific-figures", "sc-python-workflow", "sc-reproducible-research",
+                     "sc-research-report")
+PLUGIN_ZIP_URL = "https://gitlab.kuleuven.be/bdslab/anthive/skills/-/raw/main/zips/anthive-plugin.zip?inline=false"
 
 
 def test_help_page_quick_start_first(client):
@@ -3317,9 +3325,12 @@ def test_help_page_quick_start_first(client):
     assert re.findall(r'href="#([a-z-]+)"', toc)[0] == "quickstart"
     quick = body.split('id="quickstart"', 1)[1].split('</section>', 1)[0]
     assert ("DISABLE_TELEMETRY=1 npx skills add https://gitlab.kuleuven.be/bdslab/anthive/skills.git"
-            " -g -y --agent claude-code codex opencode pi") in quick
+            " -g -y --agent codex gemini-cli") in quick
     quick_cmd = quick.split('id="quickstart-skills-cmd">', 1)[1].split('</pre>', 1)[0]
-    assert "*" not in quick_cmd and "--agent claude-code codex opencode pi" in quick_cmd
+    assert "*" not in quick_cmd and "--agent codex gemini-cli" in quick_cmd
+    plugin_cmd = quick.split('id="quickstart-plugin-cmd">', 1)[1].split('</pre>', 1)[0]
+    assert plugin_cmd == ("claude plugin marketplace add https://gitlab.kuleuven.be/bdslab/anthive/skills.git\n"
+                          "claude plugin install anthive@anthive-skills --scope user")
     assert "data-copy-help" in quick
     assert "<code>gemini-cli</code> (Gemini CLI)" in quick
     assert "<code>pi</code> (Pi)" in quick
@@ -3328,10 +3339,13 @@ def test_help_page_quick_start_first(client):
         assert f'href="{url}" target="_blank" rel="noopener noreferrer"' in quick, url
         assert url not in quick_cmd, url
     assert 'href="https://gitlab.kuleuven.be/bdslab/anthive/skills/-/blob/main/INSTALL.md"' in quick
-    assert "ls ~/.claude/skills" in quick and "ls ~/.agents/skills" in quick
-    for name in HELP_SKILL_NAMES:
-        url = f"https://gitlab.kuleuven.be/bdslab/anthive/skills/-/raw/main/zips/{name}.zip?inline=false"
-        assert f'href="{url}"' in quick, name
+    assert "ls ~/.agents/skills" in quick
+    # claude.ai and Claude Desktop: the one plugin zip first; single skill zips only in the Skills section.
+    claude_apps = quick.split("In Claude Desktop and claude.ai", 1)[1].split("</li>", 1)[0]
+    assert f'href="{PLUGIN_ZIP_URL}"' in claude_apps and "Upload plugin" in claude_apps
+    assert 'href="#skills-claude-apps"' in claude_apps
+    quick_box = quick.split('</details>', 1)[0]
+    assert "zips/single/" not in quick_box and "Customize &gt; Skills" not in quick_box
     assert 'href="/api-guide"' in quick and 'href="/account/mcp"' in quick
     assert "/MCP_CLIENTS.md" in quick and "short prompt from your MCP page" in quick
     # The link goes into the app's settings or the user's own terminal, never into a chat.
@@ -3346,14 +3360,21 @@ def test_help_page_skills_section_complete(client):
     skills = text.split('id="skills"', 1)[1].split('id="servers"', 1)[0]
     for name in HELP_SKILL_NAMES:
         assert f"<code>{name}</code>" in skills, name
-        assert f"zips/{name}.zip?inline=false" in skills, name
+        assert f"zips/single/{name}.zip?inline=false" in skills, name
+    assert f'href="{PLUGIN_ZIP_URL}"' in skills and "Upload plugin" in skills
+    claude_apps = skills.split('id="skills-claude-apps"', 1)[1]
+    assert claude_apps.index("anthive-plugin.zip") < claude_apps.index('id="help-single-zips"')
+    # the old per-skill zips at the top of zips/ are gone; only the plugin zip lives there
+    assert not re.search(r"zips/anthive-(?!plugin\.zip)", skills)
     # only skill names that exist in the skills repository
     mentioned = set(re.findall(r"\b((?:anthive|sc)-[a-z]+(?:-[a-z]+)*)\b",
                                re.sub(r"<[^>]+>", " ", skills)))
-    assert mentioned <= set(HELP_SKILL_NAMES), mentioned - set(HELP_SKILL_NAMES)
+    allowed = set(HELP_SKILL_NAMES) | {"anthive-skills", "anthive-plugin"}  # marketplace and zip names
+    assert mentioned <= allowed, mentioned - allowed
     assert "npx skills update -g" in skills
     assert "does not support global skill installation" in skills
-    assert "-g -y --agent claude-code codex opencode pi" in skills
+    assert "-g -y --agent codex gemini-cli" in skills
+    assert "claude plugin install anthive@anthive-skills --scope user" in skills
     assert 'href="https://gitlab.kuleuven.be/bdslab/anthive/skills/-/blob/main/INSTALL.md"' in skills
     assert "ls ~/.claude/skills" in skills and "ls ~/.agents/skills" in skills
     assert "--skill anthive-basics anthive-literature" in skills
@@ -3362,6 +3383,25 @@ def test_help_page_skills_section_complete(client):
     assert "vark skill install" in skills and "~/.netrc" in skills
     assert 'href="https://gitlab.kuleuven.be/bdslab/anthive/skills"' in skills
     assert "for example claude.ai" not in skills  # claude.ai does take skills (as zips)
+
+
+@pytest.mark.parametrize("ui_mcp", [True, False])
+def test_help_page_lists_exactly_the_eight_anthive_skills(client, monkeypatch, ui_mcp):
+    # The skills table is exactly the eight anthive-* skills of the skills repository, with and
+    # without MCP on the site, and the page never names a general skill that moved to the lab repository.
+    if not ui_mcp:
+        monkeypatch.setattr(browser, "_ui_cfg", {"facets": True, "caveats": True, "api": True, "mcp": False})
+    text = client.get("/help").text
+    skills = text.split('id="skills"', 1)[1].split('id="servers"', 1)[0]
+    table = skills.split("<table>", 1)[1].split("</table>", 1)[0]
+    listed = re.findall(r"<tr><td><code>([^<]+)</code></td><td>([^<]+)</td></tr>", table)
+    assert [name for name, _description in listed] == list(HELP_SKILL_NAMES)
+    assert all(description.strip() for _name, description in listed)
+    assert ("MCP" in table) == ui_mcp
+    body = text.split('<div class="help">', 1)[1]
+    for moved in MOVED_SKILL_NAMES:
+        assert not re.search(rf"(?<![\w-]){re.escape(moved)}(?![\w-])", body), moved
+    assert "labskills" not in body
 
 
 def test_help_page_issue_link_follows_config(client, monkeypatch):

@@ -4466,6 +4466,9 @@ def help_view(request: Request):
         "user_admin_help": _user_admin_link(request),
         "user_admin_two_factor": _user_admin_settings().get('mode') == 'two_factor',
         "reset_by_mail": bool(_user_admin_settings().get('reset_by_mail')),
+        # the same skills repository and install guide as the MCP page
+        "skills_repo": ANTHIVE_SKILLS_REPO,
+        "skills_install_guide": ANTHIVE_SKILLS_INSTALL_GUIDE,
     })
 
 

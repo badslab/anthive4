@@ -576,7 +576,7 @@ A new skill `anthive-artefact-deposit` rather than a section in `anthive-dataset
 (analysts), the questions (which scope, which kind, which dataset version, how to capture provenance) and the
 failure modes differ from an h5ad deposit, and the dataset skill is already long. It covers choosing scope
 and kind, creating an analysis collection when needed, capturing provenance with `vark artefacts add --code
-auto --software auto` (and linking to `sc-reproducible-research` for the freeze and the environment lock),
+auto --software auto` (the data freeze and the environment lock stay the analyst's own practice),
 the QC failures with their fixes, new versions, and purging. The DE part of `anthive-dataset-deposit` moves
 to the new skill and is replaced by a pointer. `anthive-dataset-analysis` gains one step: look for existing
 artefacts of a dataset before recomputing them.
