@@ -1135,11 +1135,16 @@ A site that sends deposits to a central watcher ("Send deposits to a central wat
 **No site deletes what another site uses.** Every S3 delete any Anthive tool makes goes through one gate
 (`lib/s3_gate.py`). It refuses a key below `_shared/` (only `ant shared gc` deletes there), a key below another
 registered site's prefix, and a key outside the site's own prefix, incoming folder and deposit staging folder.
-Registered sites are listed in `_shared/_sites/<site_id>.json`; a site writes its record whenever it writes its
-catalogue manifest. A site with an empty `s3.prefix` treats every registered prefix as foreign, and it refuses
-every delete while it cannot read that registry (a prefixed site still deletes below its own prefix then). A
-refused delete is logged with the code `S3GateRefused` and the key stays. The sites trust each other's key pairs:
-the gate stops mistakes in Anthive's own tools, not a person with the keys and the aws command.
+Registered sites are listed in `_shared/_sites/<site_id>.json`; every site writes its record whenever it writes
+its catalogue manifest, with sharing on or off. A site with an empty `s3.prefix` treats every registered prefix
+as foreign, and it refuses every delete while it cannot read that registry or while a record there names no
+usable prefix (a prefixed site still deletes below its own prefix then). A site it has never heard of is not
+protected: run `ant-stack ingest -- ant write-manifest` once on every site of the bucket before the first
+delete. Two sites with one `site.name` cannot both register: `ant write-manifest` exits 1 and `check` reports
+`[shared_site_id_taken]`. `check` reads the registry on every S3 site and warns
+(`[shared_registry_unreadable]`) when it cannot. A refused delete is logged with the code `S3GateRefused` and
+the key stays. The sites trust each other's key pairs: the gate stops mistakes in Anthive's own tools, not a
+person with the keys and the aws command.
 
 #### Setting up several sites on one server and one bucket
 
@@ -1203,13 +1208,16 @@ A dataset that both sites serve can live once in the bucket, in an immutable fol
 | What | Key |
 | --- | --- |
 | the dataset's h5ad, duckdb and parquet sidecars | `_shared/<Group>/<name>@<sha12>-<digest8>/<name>.*` |
-| what the folder holds (written last) | `_shared/<Group>/<name>@<sha12>-<digest8>/_manifest.json` |
+| what the folder holds (names, sizes, sha256s; written last) | `_shared/<Group>/<name>@<sha12>-<digest8>/_manifest.json` |
+| who published it, with the `.md` text (one per site) | `_shared/<Group>/<name>@<sha12>-<digest8>/_publisher.<site_id>.json` |
 | the registry of sites | `_shared/_sites/<site_id>.json` |
 | the folders each site uses | `P/_catalog/shared_refs.json` |
 | the gc's marks | `_shared/_gc/pending.json` |
 
 `<sha12>` is the start of the h5ad's sha256 and `<digest8>` the start of a hash over every file's sha256, so a
-folder's name says exactly which files it holds, and nothing is ever written into an existing folder. A site's
+folder's name says exactly which files it holds, and nothing is ever written into an existing folder. Two sites
+that publish the same files at once write the same manifest bytes, which matters on stores such as Hetzner that
+ignore `IfNoneMatch`: the second write changes nothing. A site's
 dataset `.md` names the folder in `shared_folder:`. The site serves and pulls the dataset from there as long as
 the `.md`'s `sha256` is the folder's h5ad; a new h5ad version ends that by itself.
 
@@ -1218,9 +1226,14 @@ the `.md`'s `sha256` is the folder's h5ad; a new h5ad version ends that by itsel
    and writes its list. `check` warns (`[shared_registry_unreadable]`) when the site cannot read the registry.
 2. On the site that has the dataset, publish it:
    `bin/ops/ant-stack ingest -- ant shared publish <db_id>`. This copies the local h5ad, duckdb and sidecars into
-   a new shared folder, checks every object, writes the site's list, sets `shared_folder` in the `.md`, and only
-   then removes the site's own copies below `P/` (keep them with `--keep-own-copy`). Commit the `.md` and the
-   `.h5ad.mus` in that site's h5adstore and rescan (`POST /api/admin/rescan`).
+   a new shared folder, checks every object, writes the site's list and sets `shared_folder` in the `.md`. The
+   site's own copies below `P/` stay. Commit the `.md` and the `.h5ad.mus` in that site's h5adstore and rescan
+   (`POST /api/admin/rescan`).
+   To free the space of the own copies later, once every read-only mirror of that site has pulled the commit:
+   `bin/ops/ant-stack ingest -- ant shared drop-own-copy <db_id>` (a dry run that lists the keys), then the same
+   with `--apply`. It refuses while a deposit of a metadata update for that dataset is pending, keeps any own
+   object that is not the shared file, and after it a metadata update deposit for that dataset needs the h5ad
+   deposited again.
 3. On the other site, adopt it. With both stores on one host and one file system, hard links cost no space:
    `bin/ops/ant-stack ingest -- ant shared adopt <db_id> --from /path/to/the/other/store` (the other store must
    be visible in the ingest container, `data.extra_mounts`). Otherwise name the publishing site and download:
@@ -1233,15 +1246,19 @@ the `.md`'s `sha256` is the folder's h5ad; a new h5ad version ends that by itsel
 **A change on one site stays on that site.** Writers never touch the other site's files: a hard-linked duckdb
 gets its own copy before any tool opens it for writing (scores, annotations, DE tables, merges). The first push
 of a changed file (`ant sync push`, the watcher's publication, an h5ad merge, an obs-columns deposit) copies the
-rest of the shared folder below `P/`, removes `shared_folder` from the `.md`, and uploads the change below `P/`.
-From then on that site has its own copy and the other site still serves the shared one. Commit the `.md` change
-`ant sync push` makes.
+rest of the shared folder below `P/` (server side), uploads the change below `P/`, and only once the upload is
+verified removes `shared_folder` from the `.md`; a push that fails leaves the `.md` as it was and the next push
+tries again. From then on that site has its own copy and the other site still serves the shared one. Any change
+ends the sharing for that site, a new `.scores.parquet` alone too: the whole rest of the folder is copied. Commit
+the `.md` change `ant sync push` makes.
 
 #### Cleaning up shared folders: `ant shared gc`
 
 `ant shared gc` is the only command that deletes below `_shared/`. It marks every folder that no registered
-site's list names and deletes it once it has been unused for `s3.shared.gc_grace_days` (default 30). Right
-before it deletes, it reads every list again, and it removes a folder's `_manifest.json` first. Without
+site's list names and deletes it once it has been unused for `s3.shared.gc_grace_days` (default 30). Each
+site's list also records when it stopped naming a folder, so a folder that was used again between two gc runs
+waits the full period again. Right before it deletes, it reads every list again and lists the folder again,
+and it removes a folder's `_manifest.json` first. Without
 `--apply` it reports and changes nothing, so a weekly
 `bin/ops/ant-stack ingest -- ant shared gc --apply` on one site is the intended use.
 
@@ -1250,8 +1267,8 @@ list is missing or older than `s3.shared.refs_max_age_days` (default 7): a site 
 use any folder. Each site writes its list with every catalogue manifest (the watcher after each publication,
 `ant write-manifest`), so a quiet site needs a scheduled `ant write-manifest` at least that often. A site that
 is gone for good is removed with `ant shared forget-site <site_id> --apply`; that removes its registry record
-only, never its prefix. A site that does not register (sharing off, or a release before this one) is invisible
-to the gc: never let such a site point at a shared folder.
+only, never its prefix. A site that never wrote a manifest, or runs a release before this one, is invisible to
+the gc: never let such a site point at a shared folder.
 
 #### Bucket versioning and lifecycle (recommended)
 

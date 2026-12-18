@@ -311,10 +311,11 @@ s3:
   #   write  the api gets the read-write keys (only for library.s3_autopush)
   api_access: none
   # Datasets that several sites on this bucket use, stored once below _shared/ (`ant shared publish` and
-  # `ant shared adopt`; doc/DEPLOY_CONTAINERS.md, "Sharing a dataset between sites"). With enabled: true the
-  # site registers itself in _shared/_sites/ and writes its list of shared folders in use with every catalogue
-  # manifest; `ant shared gc` deletes nothing while a registered site's list is missing or old. Turn it on for
-  # every site on a bucket that holds shared datasets. A single site on its own bucket leaves it off.
+  # `ant shared adopt`; doc/DEPLOY_CONTAINERS.md, "Sharing a dataset between sites"). Every S3 site registers
+  # itself in _shared/_sites/ with each catalogue manifest, on or off. With enabled: true it also writes its
+  # list of shared folders in use; `ant shared gc` deletes nothing while a registered site's list is missing or
+  # old. Turn it on for every site on a bucket that holds shared datasets. A single site on its own bucket
+  # leaves it off.
   shared:
     enabled: false
     gc_grace_days: 30         # an unused shared folder is deleted this many days after the gc first saw it unused
