@@ -55,7 +55,9 @@ Tick every box before step 1 of "Cutting a release".
 - [ ] `lib/help_content/` and `web/templates/help.html` describe every
       user-facing change (`tests/test_help_content.py`).
 - [ ] `web/CLAUDE.md` and the other scoped `CLAUDE.md` files name the new
-      pieces.
+      pieces as rules that hold now; dated notes of a round (what changed,
+      timings, which release added what) go to `doc/DEV_HISTORY.md`, not into
+      a CLAUDE.md.
 - [ ] For any change to how a site is set up or run: `doc/DEPLOY_CONTAINERS.md`
       (including the upgrade table row), `site.example.yaml` and
       `ant-stack check` are updated.

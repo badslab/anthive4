@@ -142,3 +142,5 @@ rejects the whole push over the `origin/HEAD` symref (a branch named `HEAD`).
 `doc/` holds design + process docs (`ARCHITECTURE.md`,
 `DESIGN_annotation_updates.md`, `CHECK_PROCESS.md`, …). `report/` holds
 rendered scientific output. Keep design decisions in `doc/`, not inline.
+The CLAUDE.md files hold rules that hold now; dated notes of a round (what changed, timings,
+which release added what) go to `doc/DEV_HISTORY.md`.
