@@ -97,7 +97,11 @@ def iter_h5adstore(root: Path) -> Iterator[H5adEntry]:
     """Walk the h5adstore yielding one H5adEntry per data .md file.
 
     Skips index.md files. Both group_id (from index.md) and file id (from the
-    data .md) must be present — entries lacking either are skipped.
+    data .md) must be present; entries lacking either are skipped.
+
+    Deprecated (GitLab #90): it also walks ``_`` folders, ``static/`` documents and
+    inactive datasets, and skips datasets with generated ids. No tool uses it any
+    more; use ``iter_catalog_entries`` (``tests/test_catalog_walk_callers.py``).
     """
     if not root.exists():
         return
@@ -244,4 +248,4 @@ def find_h5ad(root: Path, db_id_or_path: str) -> Optional[H5adEntry]:
 
 def all_db_ids(root: Path) -> List[str]:
     """Return every canonical db_id in the store (for validation lookups)."""
-    return [e.db_id for e in iter_h5adstore(root)]
+    return [e.db_id for e in iter_catalog_entries(root, include_inactive=True)]

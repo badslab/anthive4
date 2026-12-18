@@ -61,7 +61,7 @@ from celltype_scope import applicable_experiments, cell_type_groups, group_summa
 import facet_data  # type: ignore  # noqa: E402
 from metadata import get_api_config, parse_md_file  # type: ignore  # noqa: E402
 from geneset import GenesetRegistry  # type: ignore  # noqa: E402
-from h5adstore import iter_h5adstore  # type: ignore  # noqa: E402
+from h5adstore import iter_catalog_entries  # type: ignore  # noqa: E402
 from scores_parquet import delete_scores, scores_path, summarize  # type: ignore  # noqa: E402
 import mus  # type: ignore  # noqa: E402
 
@@ -138,9 +138,8 @@ def build_plan(args: argparse.Namespace) -> List[Dict[str, Any]]:
     only = {x.strip() for x in args.only.split(',')} if args.only else None
     wanted_catalogs = {x.strip() for x in args.catalogs.split(',')} if args.catalogs else None
     plan: List[Dict[str, Any]] = []
-    for entry in iter_h5adstore(h5ad_root):
-        if any(part.startswith('_') for part in entry.md_path.relative_to(h5ad_root).parts):
-            continue
+    # served datasets only; an inactive one only when named in --only (GitLab #90)
+    for entry in iter_catalog_entries(h5ad_root, include_inactive=only is not None):
         if only and entry.db_id not in only and entry.readable_id not in only:
             continue
         try:

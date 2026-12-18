@@ -31,6 +31,10 @@ is launched via `web/ant-browse` (NOT `ant browse`), supervised by
   raise a cap only together with the lock (`docker/gen-lock`) and every host's script environments.
 - **`sys.path` shim**: scripts add `lib/` to `sys.path` via
   `script_dir.parent.parent / 'lib'` (two levels up from `bin/<domain>/`).
+- **Store walk**: list datasets with `h5adstore.iter_catalog_entries` (the datasets ant-serve serves;
+  `include_inactive=True` only where a tool edits or names inactive ones on purpose), never
+  `iter_h5adstore`, which also walked `_` folders and `static/` documents (GitLab #90;
+  `tests/test_catalog_walk_callers.py` lists the callers that keep inactive datasets).
 - **Coordination with ant-serve**: anything that writes a duckdb (ingest +
   annot) goes through `lib/anthive_db.AnnotationWriter`, which POSTs
   `/admin/release/{db_id}` to ant-serve before opening r/w and

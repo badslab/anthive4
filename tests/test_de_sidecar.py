@@ -295,7 +295,7 @@ def test_restore_tool_scan_and_fix(dataset, tmp_path, restore_tool, monkeypatch,
     monkeypatch.setattr(restore_tool, 'get_config', lambda: {})
     monkeypatch.setattr(restore_tool, 'get_api_url', lambda cfg: 'http://127.0.0.1:1')
     monkeypatch.setattr(restore_tool, 'get_data_folder', lambda cfg: tmp_path)
-    monkeypatch.setattr(restore_tool, 'iter_h5adstore', lambda root: iter([entry]))
+    monkeypatch.setattr(restore_tool, 'iter_catalog_entries', lambda root, include_inactive=False: iter([entry]))
 
     assert restore_tool.main([]) == 1                      # scan only: gap -> exit 1
     assert 'GAP   G/D' in capsys.readouterr().out
@@ -330,7 +330,7 @@ def test_restore_tool_reports_failed_repair(dataset, tmp_path, restore_tool, mon
     monkeypatch.setattr(restore_tool, 'get_config', lambda: {})
     monkeypatch.setattr(restore_tool, 'get_api_url', lambda cfg: 'http://x')
     monkeypatch.setattr(restore_tool, 'get_data_folder', lambda cfg: tmp_path)
-    monkeypatch.setattr(restore_tool, 'iter_h5adstore', lambda root: iter([entry]))
+    monkeypatch.setattr(restore_tool, 'iter_catalog_entries', lambda root, include_inactive=False: iter([entry]))
     assert restore_tool.main(['--fix']) == 1
 
 
@@ -510,7 +510,7 @@ def test_restore_tool_main_embed_mode(dataset, tmp_path, restore_tool, monkeypat
     monkeypatch.setattr(restore_tool, 'get_config', lambda: {})
     monkeypatch.setattr(restore_tool, 'get_api_url', lambda cfg: 'http://x')
     monkeypatch.setattr(restore_tool, 'get_data_folder', lambda cfg: tmp_path)
-    monkeypatch.setattr(restore_tool, 'iter_h5adstore', lambda root: iter([entry]))
+    monkeypatch.setattr(restore_tool, 'iter_catalog_entries', lambda root, include_inactive=False: iter([entry]))
     assert restore_tool.main(['--embed-metadata']) == 0
     assert 'EMBED G/D' in capsys.readouterr().out
     assert de_storage.sidecar_studies_without_metadata(sidecar) == []

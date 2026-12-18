@@ -59,7 +59,7 @@ import disease_rule  # type: ignore  # noqa: E402
 import md_edit  # type: ignore  # noqa: E402
 import metadata  # type: ignore  # noqa: E402
 from anthive_db import AnnotationWriter, AnnotationWriterError  # type: ignore  # noqa: E402
-from h5adstore import iter_h5adstore  # type: ignore  # noqa: E402
+from h5adstore import iter_catalog_entries  # type: ignore  # noqa: E402
 
 COLUMN = 'disease_braak_cerad'
 SKIP_GROUPS = {'Lee2026'}               # handled by the Lee2026 job
@@ -279,8 +279,9 @@ def main() -> int:
     root = Path(args.h5adstore_root).resolve() if args.h5adstore_root else Path(get_data_folder())
     only = set(args.db_id.split(',')) if args.db_id else None
     n_basis = 0
-    for entry in iter_h5adstore(root):
-        if entry.study.startswith('_') or entry.study in SKIP_GROUPS or (only and entry.db_id not in only):
+    # served datasets only; an inactive one only when named in --db-id (GitLab #90)
+    for entry in iter_catalog_entries(root, include_inactive=only is not None):
+        if entry.study in SKIP_GROUPS or (only and entry.db_id not in only):
             continue
         if entry.db_id in DERIVATIONS:
             if args.basis_only:

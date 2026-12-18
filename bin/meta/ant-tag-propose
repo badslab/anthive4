@@ -49,7 +49,7 @@ script_dir = Path(__file__).resolve().parent
 lib_dir = script_dir.parent.parent / 'lib'
 sys.path.insert(0, str(lib_dir))
 
-from h5adstore import find_h5ad, iter_h5adstore   # type: ignore
+from h5adstore import find_h5ad, iter_catalog_entries   # type: ignore
 from metadata import parse_md_file, write_md_file  # type: ignore
 from mus import resolve_annotation                 # type: ignore
 from obscol_tags import known_tags, validate_obs_tags   # type: ignore
@@ -376,7 +376,7 @@ def main() -> int:
 
     if args.all_microglia:
         db_ids = []
-        for entry in iter_h5adstore(root):
+        for entry in iter_catalog_entries(root):   # served datasets only (GitLab #90)
             if not entry.duckdb_path.exists():
                 continue
             ann = resolve_annotation(entry.h5ad_path, root=root)

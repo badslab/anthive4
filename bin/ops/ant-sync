@@ -50,7 +50,7 @@ from boto3.s3.transfer import TransferConfig
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / 'lib'))
 from config import get_config, is_slave, require_primary  # noqa: E402
-from h5adstore import catalog_dataset_mds, iter_h5adstore  # noqa: E402
+from h5adstore import catalog_dataset_mds, iter_catalog_entries  # noqa: E402
 from metadata import get_priority, parse_md_file, PRIORITY_DEFAULT  # noqa: E402
 from s3_etag import etag_matches_file, md5_file, sha256_file  # noqa: E402
 
@@ -491,8 +491,9 @@ def _rebuild_module_variability_if_stale(
     aggregate = data_folder / 'module_variability.parquet'
 
     # Walk only the known catalog entries (fast) rather than rglob'ing the
-    # whole tree (slow on a large h5adstore). `iter_h5adstore` skips staging
-    # folders and half-ingested datasets — same gate as the rest of the tool.
+    # whole tree (slow on a large h5adstore). `iter_catalog_entries` is the
+    # catalogue walk (no `_` folders, no inactive datasets; GitLab #90): the
+    # datasets the aggregate covers.
     def _mtime(path: Path) -> float:
         try:
             return path.stat().st_mtime
@@ -501,7 +502,7 @@ def _rebuild_module_variability_if_stale(
 
     newest_sidecar = 0.0
     sidecar_count = 0
-    for entry in iter_h5adstore(data_folder):
+    for entry in iter_catalog_entries(data_folder):
         sidecar = entry.duckdb_path.with_name(
             entry.duckdb_path.name[: -len('.duckdb')] + '.scores.parquet'
         )
@@ -664,11 +665,11 @@ def _load_sync_policy(cfg: Optional[dict] = None) -> dict:
 def _read_priorities(data_folder: Path, default: int) -> Dict[str, int]:
     """Map each dataset's .duckdb relative path → its priority [0..100].
 
-    Walks every .md file via iter_h5adstore (skips half-ingested entries
-    that lack id/group_id, same gate as the rest of the toolchain).
+    Walks the catalogue (``iter_catalog_entries``, GitLab #90), inactive
+    datasets included so their own priority (usually 0) is kept.
     """
     result: Dict[str, int] = {}
-    for entry in iter_h5adstore(data_folder):
+    for entry in iter_catalog_entries(data_folder, include_inactive=True):
         try:
             md_data, _ = parse_md_file(entry.md_path)
         except Exception:

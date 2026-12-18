@@ -109,7 +109,7 @@ import facet_rules  # type: ignore  # noqa: E402
 import facet_scopes  # type: ignore  # noqa: E402
 from anthive_db import build_obs_view_sql  # type: ignore  # noqa: E402
 from donor_keys import COUNT_BASIS as DONOR_COUNT_BASIS, donor_key_map, key_digest  # type: ignore  # noqa: E402
-from h5adstore import H5adEntry, iter_h5adstore  # type: ignore  # noqa: E402
+from h5adstore import H5adEntry  # type: ignore  # noqa: E402
 from metadata import get_api_config, parse_md_file  # type: ignore  # noqa: E402
 import mus  # type: ignore  # noqa: E402
 import facet_inputs  # type: ignore  # noqa: E402
@@ -117,7 +117,7 @@ import facet_results  # type: ignore  # noqa: E402
 import replicates  # type: ignore  # noqa: E402
 from celltype_groups import UNMAPPED, group_of  # type: ignore  # noqa: E402
 from facet_data import (  # type: ignore  # noqa: E402,F401
-    AGE_FACETS, APOE4_CARRIER_COLUMNS, ASSUME_HUMAN_DB_IDS, AUTHOR_CLUSTER_COLUMNS, BATCH_NAME_RE,
+    AGE_FACETS, APOE4_CARRIER_COLUMNS, active_ids, catalog_entries, ASSUME_HUMAN_DB_IDS, AUTHOR_CLUSTER_COLUMNS, BATCH_NAME_RE,
     BRAAK_HIGH_FROM, CELLTYPE_CANDIDATE_RE, COMPOSITION_ALPHA, CONTRAST, CONTROL_BASES, COUNTS_CHECK_ROWS,
     COUNTS_LAYER_NAMES, EXCLUDED_SYSTEMS, FACETS, FACET_COLUMN, GROUP_POOL_SOURCE, MAX_STRATUM_LEVELS,
     NUMERIC_CONTRAST, NUMERIC_FACETS, PROVISIONAL_FLAGS, SEED, SENSITIVITY_FACETS, _AD_TOKENS, _CONTROL_TOKENS,
@@ -1060,9 +1060,7 @@ def pooled_pseudobulk(members: List[H5adEntry], conns: Dict[str, duckdb.DuckDBPy
 def cmd_inventory(args: argparse.Namespace) -> None:
     store_root = Path(args.h5adstore_root).resolve()
     rows = []
-    for entry in iter_h5adstore(store_root):
-        if entry.study.startswith('_'):
-            continue
+    for entry in catalog_entries(store_root).values():
         md_yaml, _ = parse_md_file(entry.md_path)
         api_config = get_api_config(md_yaml)
         annotation = mus.resolve_annotation(entry.h5ad_path, root=store_root)
@@ -1087,7 +1085,7 @@ def datasets_from_results(out_root: Path, store_root: Path) -> List[Dict[str, An
     ``.md`` when it can be found.
     """
     datasets: List[Dict[str, Any]] = []
-    entries = {e.db_id: e for e in iter_h5adstore(store_root) if not e.study.startswith('_')}
+    entries = catalog_entries(store_root)
     for path in sorted(out_root.glob('*/*.facet_run_manifest.json')):
         if path.parent.name.startswith('_'):
             continue
@@ -1196,9 +1194,9 @@ def cmd_run(args: argparse.Namespace) -> None:
         sys.exit('--all-donors cannot be combined with command line exclusions')
     if not (args.all or args.db_id or args.pool):
         sys.exit('give --db-id, --pool or --all')
-    entries = {e.db_id: e for e in iter_h5adstore(store_root) if not e.study.startswith('_')}
+    entries = catalog_entries(store_root)
     if args.all:
-        targets = sorted(entries)
+        targets = active_ids(entries)
     else:
         targets = [t.strip() for t in (args.db_id or '').split(',') if t.strip()]
     summary_rows = []

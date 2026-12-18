@@ -48,7 +48,7 @@ from facet_rules import (AGE_UNIT_YEARS, MIN_COVARIATE_COVERAGE, MIN_DONORS_FOR_
 import facet_rules
 import facet_scopes
 from anthive_db import build_obs_view_sql
-from h5adstore import H5adEntry
+from h5adstore import H5adEntry, iter_catalog_entries
 from celltype_groups import UNMAPPED, group_of
 
 
@@ -1025,6 +1025,18 @@ def app_nlgf_design_from_md(md_yaml: Dict[str, Any]) -> Dict[str, Any]:
 def design_columns_of(design: Dict[str, Any]) -> List[str]:
     """All obs columns named by an ``app_nlgf`` design."""
     return [c for c in [design.get('timepoint'), design.get('graft_line'), *design.get('covariates', [])] if c]
+
+
+def catalog_entries(store_root: Path) -> Dict[str, H5adEntry]:
+    """``db_id -> entry`` of every catalogued dataset (``h5adstore.iter_catalog_entries``, GitLab #90): the walk and
+    id rule of ant-serve, no ``_`` folders, no ``static/`` or store-root documents. Inactive datasets are included,
+    so ``--db-id`` can still name one; ``run --all`` takes ``active_ids`` of it."""
+    return {entry.db_id: entry for entry in iter_catalog_entries(store_root, include_inactive=True)}
+
+
+def active_ids(entries: Dict[str, H5adEntry]) -> List[str]:
+    """Sorted ids of the entries without an ``.inactive`` sidecar (the datasets ant-serve serves)."""
+    return sorted(db_id for db_id, entry in entries.items() if not entry.md_path.with_suffix('.inactive').exists())
 
 
 def md_file_sha256(md_path: Path) -> str:

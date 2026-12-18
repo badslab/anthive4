@@ -432,7 +432,7 @@ def build_new_rows(
     # We need to iterate h5adstore to get annotation
     try:
         sys.path.insert(0, str(_LIB_DIR))
-        from h5adstore import iter_h5adstore
+        from h5adstore import iter_catalog_entries
         from mus import resolve_annotation
         from metadata import get_caveats
     except ImportError as exc:
@@ -453,7 +453,7 @@ def build_new_rows(
             return [str(v) for v in x]
         return [str(x)]
 
-    for entry in sorted(iter_h5adstore(_H5ADSTORE_ROOT), key=lambda e: e.db_id):
+    for entry in sorted(iter_catalog_entries(_H5ADSTORE_ROOT), key=lambda e: e.db_id):
         db_id = entry.db_id
 
         # Skip already-in-Grist

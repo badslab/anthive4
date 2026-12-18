@@ -77,7 +77,6 @@ import donor_exclusions  # type: ignore  # noqa: E402
 import facet_scopes  # type: ignore  # noqa: E402
 import mus  # type: ignore  # noqa: E402
 import replicates  # type: ignore  # noqa: E402
-from h5adstore import iter_h5adstore  # type: ignore  # noqa: E402
 from metadata import get_api_config, parse_md_file  # type: ignore  # noqa: E402
 import donor_variance as dv  # type: ignore  # noqa: E402
 import gene_classes  # type: ignore  # noqa: E402
@@ -641,8 +640,8 @@ def cmd_run(args: argparse.Namespace) -> None:
     """``run``: analyse the selected datasets."""
     store_root = Path(args.h5adstore_root).resolve()
     out_root = Path(args.out_root) if args.out_root else store_root / '_facet_tests'
-    entries = {e.db_id: e for e in iter_h5adstore(store_root) if not e.study.startswith('_')}
-    targets = sorted(entries) if args.all else [t.strip() for t in (args.db_id or '').split(',') if t.strip()]
+    entries = facet_data.catalog_entries(store_root)
+    targets = facet_data.active_ids(entries) if args.all else [t.strip() for t in (args.db_id or '').split(',') if t.strip()]
     if not targets:
         sys.exit('give --db-id or --all')
     registry = None

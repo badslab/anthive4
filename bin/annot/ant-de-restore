@@ -54,7 +54,7 @@ from de_storage import (  # noqa: E402
     sidecar_path_for, sidecar_studies_without_metadata,
     studies_missing_from_duckdb, write_sidecar,
 )
-from h5adstore import H5adEntry, find_h5ad, iter_h5adstore  # noqa: E402
+from h5adstore import H5adEntry, find_h5ad, iter_catalog_entries  # noqa: E402
 
 
 def find_gap(entry: H5adEntry) -> Optional[Tuple[Path, List[str]]]:
@@ -126,7 +126,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 2
         entries = [entry]
     else:
-        entries = list(iter_h5adstore(root))
+        entries = list(iter_catalog_entries(root))   # served datasets only (GitLab #90)
 
     n_gaps = n_failed = 0
     for entry in entries:

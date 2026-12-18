@@ -121,7 +121,6 @@ import donor_exclusions  # type: ignore  # noqa: E402
 import mus  # type: ignore  # noqa: E402
 import replicates  # type: ignore  # noqa: E402
 from donor_keys import COUNT_BASIS as DONOR_COUNT_BASIS, donor_key_map, key_digest  # type: ignore  # noqa: E402
-from h5adstore import iter_h5adstore  # type: ignore  # noqa: E402
 from metadata import get_api_config, parse_md_file  # type: ignore  # noqa: E402
 import facet_module_results  # type: ignore  # noqa: E402
 import facet_results  # type: ignore  # noqa: E402
@@ -1273,7 +1272,7 @@ def summarize_results(out_root: Path, out_dir: Path, cohort_table: Optional[Path
 # --------------------------------------------------------------------------
 
 def _entries(store_root: Path) -> Dict[str, Any]:
-    return {e.db_id: e for e in iter_h5adstore(store_root) if not e.study.startswith('_')}
+    return facet_data.catalog_entries(store_root)
 
 
 def cmd_inventory(args: argparse.Namespace) -> None:
@@ -1352,7 +1351,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     registry = GenesetRegistry(Path(args.geneset_store) if args.geneset_store else default_geneset_store())
     registry.scan()
     entries = _entries(store_root)
-    targets = sorted(entries) if args.all else [t.strip() for t in args.db_id.split(',')]
+    targets = facet_data.active_ids(entries) if args.all else [t.strip() for t in args.db_id.split(',')]
     summary_rows = []
     for db_id in targets:
         entry = entries.get(db_id)
