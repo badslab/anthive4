@@ -331,6 +331,8 @@ window.antViews = window.antViews || (function () {
         return response.json().catch(function () { return {}; }).then(function (body) {
           var error = new Error(body && body.status === 'warming_up' ? WARMING_UP_TEXT : 'HTTP 503');
           error.warmingUp = !!(body && body.status === 'warming_up');
+          // {status: "busy", retry_after}: ant-browse has too many such requests running; ask again later.
+          error.retryAfter = body && body.status === 'busy' ? (Number(body.retry_after) || 5) : null;
           throw error;
         });
       }

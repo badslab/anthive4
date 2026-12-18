@@ -213,7 +213,11 @@ when present) and `Atlas (old)` (#atlas) last. Geneset: `1. Module score` (#modu
 panel opens that panel; the atlas `&gv=` tail is kept. Partials: `_views.html` (CSS `.vw-*`, shared JS: call logic, grid >= 900 px and list
 below, forest with q column, donor plot and links, tabs), `_view_gene.html`, `_view_geneset.html`, `_view_facet.html`. All rendering is
 client-side from the API; `browser.py` passes `view_dbs` (`_view_db_map`: scope, group, human, secondary, `modality`, `celltype_col`) and serves
-`GET /genes/{gene}/author-de`. Layout rules: every table that opens rows or sits in a tab is `table.vw-table.fixed` with a `<colgroup>`
+`GET /genes/{gene}/author-de` (GitLab #74: the API has no cross-dataset author DE route, so it fans out one `/de/by-gene` call
+per dataset with DE over 6 site-wide slots; complete answers cached 10 minutes per visibility and gene; at most
+`_AUTHOR_DE_MAX_PENDING` uncached requests at once, the next gets 503 `{status: busy, retry_after}` which the tab retries;
+concurrent misses for one gene share one fan-out; after `_AUTHOR_DE_DEADLINE` seconds the answer is `partial: true` and not
+cached). Layout rules: every table that opens rows or sits in a tab is `table.vw-table.fixed` with a `<colgroup>`
 (panel 1 is one table, opening a cell type adds rows to it; the facet matrix has fixed column widths and the cohort panel is a full-width row in
 the same table), so nothing shifts on expand (verified at 1440, 1024 and 390 by comparing header widths). Matrix cell shows only k/m, three
 colours, arrow for direction; caveats are one notes line under each matrix with a (?) into the help panel; no doc_block in the view tabs.

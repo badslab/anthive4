@@ -457,12 +457,17 @@
     var more = document.getElementById('vwg-ode-more');
     if (more) more.addEventListener('click', function () { body.querySelectorAll('tr.ode-more').forEach(function (tr) { tr.hidden = false; }); more.remove(); });
   }
+  // GitLab #74: ant-browse answers 503 "busy" when too many uncached genes are asked at once (ask again
+  // after retry_after seconds, three times at most), and "partial" when some datasets did not answer in time.
+  var authorDeAttempts = 0;
   function getAuthorDe() {
+    authorDeAttempts += 1;
     V.getJson('/genes/' + enc(GENE) + '/author-de').then(function (data) {
       var rows = data.rows || [];
+      var partialNote = data.partial ? '<p class="vw-fnote">Some datasets did not answer in time, so this list may be incomplete; reload the page to ask them again.</p>' : '';
       renderOtherDe(rows);
       if (!deBody || !deButton) return;
-      if (!rows.length) { deBody.innerHTML = '<div class="vw-placeholder">No author-provided differential expression for ' + V.esc(GENE) + '.</div>'; return; }
+      if (!rows.length) { deBody.innerHTML = '<div class="vw-placeholder">No author-provided differential expression for ' + V.esc(GENE) + '.</div>' + partialNote; return; }
       deButton.hidden = false;
       var count = deButton.querySelector('.tab-count');
       if (count) count.textContent = rows.length;
@@ -471,8 +476,11 @@
         html += '<tr><td><a href="/browse/' + V.esc(row.db_id) + '">' + V.esc(row.title) + '</a> <span class="muted">' + V.esc(row.db_id) + '</span><br><span class="muted" style="font-size:10.5px">' + V.esc(row.collection || '') + ', study ' + V.esc(row.study) + '</span></td><td>' + V.pill(row.method, 'teal plain', 'How the authors tested: ' + row.method + '. Cell-level or pseudobulk models differ in what they can claim.', '') +
           '</td><td>' + V.esc(row.label) + '<br><span class="muted" style="font-size:10.5px">' + V.esc(row.term) + ': ' + V.esc(row.contrast) + '</span></td><td class="num">' + V.signed(row.log2fc, 2) + '</td><td class="num">' + (row.padj == null ? 'n/a' : V.pfmt(row.padj)) + '</td></tr>';
       });
-      deBody.innerHTML = html + '</tbody></table></div><p class="vw-fnote">Cell-level models: p values of 1e-25 are possible with thousands of cells and are not comparable with the donor-level r-values and q values of the Gene view.</p>';
-    }).catch(function () { if (deBody) deBody.innerHTML = '<div class="vw-error">The author differential expression could not be loaded.</div>'; });
+      deBody.innerHTML = html + '</tbody></table></div><p class="vw-fnote">Cell-level models: p values of 1e-25 are possible with thousands of cells and are not comparable with the donor-level r-values and q values of the Gene view.</p>' + partialNote;
+    }).catch(function (error) {
+      if (error && error.retryAfter && authorDeAttempts < 3) { setTimeout(getAuthorDe, error.retryAfter * 1000); return; }
+      if (deBody) deBody.innerHTML = '<div class="vw-error">The author differential expression could not be loaded.</div>';
+    });
   }
 })();
 </script>
