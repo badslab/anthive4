@@ -17,8 +17,11 @@ provider. Choose a client and provider you trust with that material.
 
 ## Before you start
 
-The simplest route needs none of the steps below: install the Anthive
-skills first (see [Skills](#skills)), then copy the short prompt from your
+The simplest route needs none of the steps below: check whether your AI
+app already has the Anthive skills (ask it "Which version of the Anthive
+skills am I using?"; many people get them from their Claude Team
+organization) and install them only if it does not know the skill (see
+[Skills](#skills)), then copy the short prompt from your
 site's MCP page into your AI app. It holds only your connection details,
 nothing secret, and the anthive-setup skill tells you where to put your
 link yourself. This guide is the manual route.
@@ -553,4 +556,6 @@ MCP gives a client the tools. The anthive skills teach it how to use them
 well (start from the dataset context, cite papers, upload a paper). They are
 public at <https://gitlab.kuleuven.be/bdslab/anthive/skills>; its install
 guide, <https://gitlab.kuleuven.be/bdslab/anthive/skills/-/blob/main/INSTALL.md>,
-explains how to install them for each app.
+explains how to install them for each app. Check first whether your
+organization already provides them. A second copy next to the organization's
+gives every skill twice, and the app may use either one.

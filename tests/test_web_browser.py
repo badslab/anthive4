@@ -6701,6 +6701,57 @@ def test_account_mcp_setup_order_skills_then_connect_then_links(client):
     assert 'data-help-for="mcp-skills-about"' in text and 'data-help-for="mcp-connect-about"' in text
 
 
+def test_account_mcp_skills_card_checks_before_it_installs(client):
+    text = client.get("/account/mcp", headers={"Remote-User": "mf",
+                                              "Host": "intern.example.org"}).text
+    # Sentence-case heading without a number that reads as check, then install.
+    assert "<h2>Check for the Anthive skills, then install them" in text
+    assert "Install the Anthive skills first" not in text
+    # The check step sits inside the skills card, before the install tabs.
+    card = text.index('id="mcp-skills"')
+    check = text.index('id="mcp-skills-check"')
+    install = text.index('id="mcp-skills-install-head"')
+    tabs = text.index('id="mcp-skills-tabs"')
+    assert card < check < install < tabs < text.index('id="mcp-connect"')
+    step = text[check:install]
+    # The question the anthive-setup skill answers, in a copy box.
+    assert browser.ANTHIVE_SKILLS_CHECK_PROMPT == "Which version of the Anthive skills am I using?"
+    assert ('<pre data-static-snippet id="mcp-skills-check-prompt" aria-label="Question that checks for the'
+            ' Anthive skills">Which version of the Anthive skills am I using?</pre>') in step
+    assert 'data-copy-static="mcp-skills-check-prompt"' in step
+    # What the answer means, visible.
+    assert "If the app answers with a version, the skills are" in step
+    assert "If it does not know the skill, install" in step
+    assert "Never install a second" in step and "copy next to one from your organization" in step
+    # Where to look per client sits behind the (i), hidden by default.
+    assert 'data-help-for="mcp-skills-check-about"' in step
+    assert ('<div class="doc-box" id="mcp-skills-check-about" role="region" aria-label="Where to look" hidden>'
+            in step)
+    about = step[step.index('id="mcp-skills-check-about"'):]
+    # The visible line and the prompt come after the hidden box, outside it.
+    assert about.index("Many people already have the skills") > about.index("Why not two copies?")
+    for place in ("Customize, then Plugins", "provided by your organization", "Customize, then Skills",
+                  "<code>/skills</code>", "<code>claude plugin list</code>", "~/.claude/skills/synced/",
+                  "python3 ~/.agents/skills/anthive-setup/scripts/skills_version.py --latest",
+                  "INSTALL.md#8-which-version-of-the-anthive-skills-am-i-using"):
+        assert place in about, place
+    # No secret in the check step, and no undocumented listing command.
+    assert "amcp_" not in step and "/mcp/u/" not in step and "token" not in step.lower()
+    assert "npx skills list" not in text
+    assert "\u2014" not in step and "honest" not in step.lower()
+
+
+def test_help_skills_check_before_install(client):
+    text = client.get("/help").text
+    assert "<strong>Check for the skills, then install them.</strong>" in text
+    check = text.index('id="quickstart-skills-check"')
+    assert check < text.index('id="quickstart-plugin-zip"') < text.index('id="quickstart-skills-cmd"')
+    assert '<pre id="quickstart-skills-check-prompt">Which version of the Anthive skills am I using?</pre>' in text
+    assert text.index('id="skills-check"') < text.index('id="skills-claude-code"')
+    assert "~/.claude/skills/synced/" in text and "<code>claude plugin list</code>" in text
+    assert "npx skills list" not in text
+
+
 def test_account_mcp_setup_cards_absent_when_signed_out(client):
     text = client.get("/account/mcp").text
     for marker in ('id="mcp-skills"', 'id="mcp-connect"', 'id="mcp-skill-prompt"'):

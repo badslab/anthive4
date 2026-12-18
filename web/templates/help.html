@@ -92,12 +92,16 @@
       <li>{% if auth_mode == 'none' %}<strong>Look around.</strong>{% else %}<strong>Sign in and look around.</strong> The site asks for your login once per session.{% endif %} Type a gene, a disease or a cell type in the search box of the <a href="/home">front page</a> (<em>home</em> in the top bar; on other pages the magnifier button in the top bar opens the same search), or browse by disease, cell type or dataset (the <a href="/collections">collection list</a>, with its own search and <em>Filters</em>), then open a dataset to see its cells, plots and papers (<a href="#finding">finding data</a>).</li>
       {% if ui.mcp %}<li><strong>Connect your AI client.</strong> MCP is the way AI assistants use outside tools; a personal MCP link lets yours use anthive as you. Open your name at the top right and choose <strong>Connect an MCP client</strong>, which takes you to <a href="/account/mcp" id="quickstart-mcp-link">your MCP page</a>, and create a link there. Keep it private, it works like a password. The link acts with your groups as of your last signed-in visit; if you have not used the site for a day (<code>mcp.groups_max_age_hours</code>, default 24), it sees only public data until you open the site again.
         <ul>
-          <li><strong>The easiest way</strong> is to install the skills first (step 3) and then copy the short prompt from your MCP page into your AI app. It holds only your connection details, nothing secret. The anthive-setup skill then connects the app and tells you where to put your link yourself, in your own terminal or in the app's connector settings. Never paste the link itself into a chat; if you did, rotate it.</li>
+          <li><strong>The easiest way</strong> is to check for the skills and install them if they are missing (step 3), and then copy the short prompt from your MCP page into your AI app. It holds only your connection details, nothing secret. The anthive-setup skill then connects the app and tells you where to put your link yourself, in your own terminal or in the app's connector settings. Never paste the link itself into a chat; if you did, rotate it.</li>
           <li><strong>You can also do it by hand</strong> in any client, Claude Desktop and claude.ai included. Your MCP page has ready-made snippets with your link filled in, to type in your own terminal or your app's settings, and the <a href="{{ _docs }}/MCP_CLIENTS.md" target="_blank" rel="noopener" id="quickstart-mcp-clients-doc">client guide on GitLab</a> walks through more than 20 clients step by step.</li>
         </ul>
       </li>{% endif %}
-      {% if ui.mcp or ui.api %}<li><strong>Install the skills.</strong> Skills are short written instructions your assistant reads when a task fits: which tool to use first, how to cite, which statistics not to trust.
+      {% if ui.mcp or ui.api %}<li><strong>Check for the skills, then install them.</strong> Skills are short written instructions your assistant reads when a task fits: which tool to use first, how to cite, which statistics not to trust.
         <ul>
+          <li id="quickstart-skills-check">Many people already have them, for example from their Claude Team organization. Ask your AI app first:
+            <div class="cmd"><pre id="quickstart-skills-check-prompt">{{ skills_check_prompt }}</pre><button type="button" data-copy-help>Copy</button></div>
+            <p>If it answers with a version, the skills are there and you can skip the rest of this step. If it does not know the skill, install them as below. Never install a second copy next to one from your organization: the app then has every skill twice and you cannot tell which one it uses. <a href="#skills-check">Where to look yourself</a>.</p>
+          </li>
           <li>In Claude Desktop and claude.ai, download <a href="{{ _skills_plugin_zip }}" id="quickstart-plugin-zip">anthive-plugin.zip</a> (do not unpack it), open Customize &gt; Plugins, press <em>Upload plugin</em> and choose the zip. It holds all the skills. Code execution must be switched on. In a Claude Team organization the admin adds the plugin once for everybody, so look under Customize &gt; Plugins first. Apps without a Plugins page take the skills one by one instead (<a href="#skills-claude-apps">step by step</a>).{% if ui.mcp %} Then add your MCP link under Customize &gt; Connectors.{% endif %}</li>
           <li>In <a href="https://claude.com/claude-code" target="_blank" rel="noopener noreferrer">Claude Code</a>, run these two commands once in a terminal. They install the same plugin for your user in every project.
             <div class="cmd"><pre id="quickstart-plugin-cmd">{{ _skills_plugin_install }}</pre><button type="button" data-copy-help>Copy</button></div>
@@ -332,6 +336,14 @@
     </table>
     </div>
     <p>The repository always has the current set. All of them come as one Claude plugin called <code>anthive</code>; in Claude Code they are then named <code>/anthive:anthive-basics</code> and so on.</p>
+
+    <p id="skills-check"><strong>Check first.</strong> You may have the skills already, for example from your Claude Team or Enterprise organization. Ask your AI app "{{ skills_check_prompt }}" The anthive-setup skill finds every installed copy, reads its version and compares it with the latest release and with this site. If the app answers with a version, install nothing. If it does not know the skill, install the skills as below. To look yourself:</p>
+    <ul>
+      <li>In claude.ai and Claude Desktop, open Customize &gt; Plugins and look for <code>anthive</code>. A plugin from your organization says it is provided by your organization; you can switch it off but not edit or delete it. Customize &gt; Skills shows each skill.</li>
+      <li>In Claude Code, type <code>/skills</code>, or run <code>claude plugin list</code> in a terminal, which shows the <code>anthive</code> plugin and its version. Skills from your organization arrive in <code>~/.claude/skills/synced/</code>.</li>
+      <li>For other agents, run <code>python3 ~/.agents/skills/anthive-setup/scripts/skills_version.py --latest</code> in a terminal (or the same path under <code>~/.claude/skills/</code> if that file does not exist).</li>
+    </ul>
+    <p>Never install a personal copy next to one from your organization. The app then has every skill twice and you cannot tell which one it uses. If that already happened, remove or switch off your own copy; the organization copy is updated by your Claude Team owner.</p>
 
     <p id="skills-claude-code"><strong>Install in Claude Code.</strong> Install the plugin, once in a terminal:</p>
     <div class="cmd"><pre>{{ _skills_plugin_install }}</pre><button type="button" data-copy-help>Copy</button></div>

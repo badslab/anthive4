@@ -70,6 +70,10 @@
   .mcp-facts dt { color: var(--text-muted); }
   .mcp-facts dd { margin: 0; font-family: var(--font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
   .mcp-rule { font-size: 13px; margin: 8px 0 0; }
+  .mcp-check { margin: 0 0 14px; }
+  .mcp-check .mcp-snippet { margin: 0 0 8px; }
+  .mcp-check .doc-box ul { font-size: 13px; line-height: 1.55; margin: 0 0 8px; padding-left: 20px; }
+  .mcp-check .doc-box li + li { margin-top: 4px; }
   /* admin section */
   .ml-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 0 0 10px; }
   .ml-head h2 { margin: 0; }
@@ -118,12 +122,13 @@
   <div class="mcp-state err" id="mcp-state">You need to be signed in to get a personal MCP link.</div>
   {% else %}
   <div class="mcp-state" id="mcp-state">loading…</div>
-  <p class="mcp-steps" id="mcp-steps">Three steps, in this order. Install the Anthive skills in your AI app.
-    Then ask the anthive-setup skill to connect the app; it tells you where to put your link.
+  <p class="mcp-steps" id="mcp-steps">Three steps, in this order. Check whether your AI app already has the
+    Anthive skills and install them if it does not. Then ask the anthive-setup skill to connect the app; it tells
+    you where to put your link.
     Make the link itself under <a href="#mcp-mine">Your links</a>. Your link never goes into a chat.</p>
 
   <div class="mcp-card" id="mcp-skills">
-    <h2>Install the Anthive skills first {{ doc_toggle('mcp-skills-about', 'About skills') }}</h2>
+    <h2>Check for the Anthive skills, then install them {{ doc_toggle('mcp-skills-about', 'About skills') }}</h2>
     {% call doc_block('About skills', id='mcp-skills-about') %}
       <p>Skills are short instruction files that teach your AI app how to use Anthive well: which tool to use
         first, how to cite papers, which statistics not to trust. One of them, anthive-setup, connects your app
@@ -131,6 +136,37 @@
       <p>Apps change their menus often. The <a href="{{ skills_install_guide }}" target="_blank" rel="noopener">skills
         install guide</a> has every step in detail, how to update, and what to do when something does not work.</p>
     {% endcall %}
+    <div class="mcp-check" id="mcp-skills-check">
+      <h3 class="subsection-head" id="mcp-skills-check-head">Check first {{ doc_toggle('mcp-skills-check-about', 'Where to look') }}</h3>
+      {% call doc_block('Where to look', id='mcp-skills-check-about') %}
+        <p>The anthive-setup skill answers the question below. It finds every copy of the skills on your
+          computer or in your app, reads their version and compares it with the latest release and with this
+          site. You can also look yourself.</p>
+        <ul>
+          <li>In claude.ai and Claude Desktop, open Customize, then Plugins, and look for <code>anthive</code>.
+            A plugin from your organization says it is provided by your organization. You can switch it off
+            but not edit or delete it. Customize, then Skills, shows each skill.</li>
+          <li>In Claude Code, type <code>/skills</code>, or run <code>claude plugin list</code> in a terminal. It
+            shows the <code>anthive</code> plugin and its version. Skills from your organization arrive in
+            <code>~/.claude/skills/synced/</code>.</li>
+          <li>For Codex, Gemini CLI, OpenCode, Cursor and other agents, run this in a terminal. If it says
+            there is no such file, use <code>~/.claude/skills/</code> instead of <code>~/.agents/skills/</code>.
+            On Windows type <code>py</code> instead of <code>python3</code>.</li>
+        </ul>
+        <div class="mcp-snippet"><pre data-static-snippet id="mcp-skills-check-script">python3 ~/.agents/skills/anthive-setup/scripts/skills_version.py --latest</pre><button type="button" class="mcp-btn" data-copy-static="mcp-skills-check-script">Copy</button></div>
+        <p>Why not two copies? The app then has every skill twice, and you cannot tell which one it uses. If your
+          organization provides the skills, remove or switch off any copy you installed yourself. Updates of the
+          organization copy come from your Claude Team owner.</p>
+        <p>More in the <a href="{{ skills_install_guide }}#8-which-version-of-the-anthive-skills-am-i-using" target="_blank" rel="noopener">install guide</a>.</p>
+      {% endcall %}
+      <p>Many people already have the skills, for example from their Claude Team organization. Ask your AI app this first.</p>
+      <div class="mcp-snippet"><pre data-static-snippet id="mcp-skills-check-prompt" aria-label="Question that checks for the Anthive skills">{{ skills_check_prompt }}</pre><button type="button" class="mcp-btn" data-copy-static="mcp-skills-check-prompt" id="mcp-skills-check-copy">Copy</button></div>
+      <p class="mcp-check-result" id="mcp-skills-check-result">If the app answers with a version, the skills are
+        there and you can go on to <a href="#mcp-connect">the next card</a>. If it does not know the skill, install
+        them below. Never install a second
+        copy next to one from your organization.</p>
+    </div>
+    <h3 class="subsection-head" id="mcp-skills-install-head">Install them</h3>
     <p>Skills hold no password or link, so this step is safe to do anywhere. Pick your app.</p>
     <div class="mcp-tabs" role="tablist" id="mcp-skills-tabs">
       <button type="button" class="mcp-tab" role="tab" data-tab="claude-code" aria-selected="true">Claude Code</button>
@@ -157,8 +193,7 @@ claude plugin install anthive@anthive-skills --scope user</pre><button type="but
     <div class="mcp-panel" data-panel="claude-apps" hidden>
       <p>Download <a href="{{ skills_repo }}/-/raw/main/zips/anthive-plugin.zip?inline=false">anthive-plugin.zip</a>
         (do not unpack it), open Customize, then Plugins, press Upload plugin and choose the zip. Code execution
-        must be switched on. In a Claude Team organization the admin adds the plugin once for everybody, so check
-        Customize, then Plugins, first.</p>
+        must be switched on. If the check above found the plugin from your organization, install nothing here.</p>
       <p class="mcp-netnote">Step by step, and the route for apps without a Plugins page, in the
         <a href="{{ skills_install_guide }}#a2-get-the-skills" target="_blank" rel="noopener">install guide</a>.</p>
     </div>
