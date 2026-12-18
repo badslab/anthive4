@@ -257,6 +257,7 @@ def test_recurring_genes_rank_by_r_value_then_k():
 
 _SERVE_WANTED = {'_lineage_fields', '_secondary_db_ids', 'list_donor_groups', 'get_module_variability',
                  '_alias_canonical', 'get_gene_stats_all', '_dataset_donor_keys', '_scope_param',
+                 '_STATUS_FILTER_DESC', '_status_filters',
                  '_facet_scope_of', '_SCOPE_QUERY_DESC'}
 
 
@@ -371,6 +372,8 @@ def serve(tmp_path):
         '_module_variability_path': lambda: tmp_path / 'module_variability.parquet',
         '_cell_level_skips': lambda path: {'G9/BULK': 'bulk data (technology bulk_RNA-seq)', 'G1/PRI': 'about one observation per donor'},
         '_hidden_db_ids': lambda: frozenset(), '_visible_db_ids': list,
+        'dataset_status_lib': __import__('dataset_status'),
+        '_STATUS_FILTER_DESC': {'owner': '', 'agreement': '', 'visibility': ''},
     }
     exec(compile(ast.Module(body=body, type_ignores=[]), str(SERVE_PATH), 'exec', dont_inherit=True), namespace)
     return TestClient(app), namespace
