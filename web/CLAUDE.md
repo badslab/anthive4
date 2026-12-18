@@ -33,7 +33,8 @@ web/
     edit_dataset.html      # /admin/edit/{group}/{file} — .md + .mus editor
     account_mcp.html       # /account/mcp — the user's MCP links (+ all users' links for admins)
     admin_users.html       # /admin/users — local Authelia accounts (admins, auth.mode authelia + accounts service)
-  anthive_logo.png  # large logo (ant in a teal ring, hex cells), 512 px RGBA; about + front door
+  anthive_logo.png  # large logo (ant in a teal ring, hex cells), 512 px RGBA; about page (front door only as fallback)
+  anthive_logo_animated.svg  # the front door's animated logo (ant marching over hex cells, CSS only, no script)
   topbar_logo.png   # small round icon, 56 px RGBA, drawn at 28 px in the top bar (Jinja global)
   favicons/         # favicon.ico/svg/png, apple-touch, manifest icons + site.webmanifest
   __init__.py       # so the directory imports cleanly if ever needed
@@ -56,6 +57,21 @@ LARGE master; every served size is derived from the masters with Pillow
 (LANCZOS, palette PNG).  An SVG redraw is planned; `favicons/favicon.svg` is
 for now an SVG wrapping a 256 px PNG.
 
+The front door (`/home`, and `/` when it shows the front door) is the one page
+with the **animated logo** (2026-12-18): `anthive_logo_animated.svg`, an ant
+marching over scrolling hex cells, animated by CSS inside the SVG only. It is
+inlined the same way (`browser._ANIMATED_LOGO_DATA_URI`, passed to
+`front_door.html` by `_render_front_door`, not a Jinja global, so no other page
+can pick it up) and shown as `<img>` inside `<picture id="fd-logo-animated">`.
+An SVG loaded as an image runs its CSS animations but never scripts, and its
+`<style>` is not page style, so a CSP would need only `img-src data:` (which the
+PNG logos already need) and no `style-src 'unsafe-inline'`; there is no CSP on
+the web pages today. Reduced motion: a `<source media="(prefers-reduced-motion:
+reduce)">` swaps in `_ANIMATED_LOGO_STILL_DATA_URI` (the same SVG with every
+animation off, built at import), and the SVG carries the same media rule
+itself. Size stays 120 px (96 px at <= 640px) from `_front_door.html`. Every
+other page keeps the PNGs (`test_other_pages_keep_the_static_logo`).
+
 ## How it boots
 
 `web/ant-browse` is a `uv run --script` PEP-723 shebang.  It:
@@ -73,7 +89,7 @@ for now an SVG wrapping a 256 px PNG.
 | Path | Renders | Template |
 | --- | --- | --- |
 | `/` | the site's landing: `web_home_collection` (anthive.yaml, env `ANTHIVE_WEB_HOME_COLLECTION`, site.yaml `site.home_collection`) 302s to that collection when the visitor sees it, else the front door; old landing query strings (`?q=`, `?disease=`, `?view=`...) 302 to `/collections`; one visible collection still jumps into it (`?all=1` opts out of both) | `front_door.html` |
-| `/home` | the front door, always (approved `front-door`): logo, search box, one browse line, two examples shown after 60 s idle | `front_door.html` |
+| `/home` | the front door, always (approved `front-door`): animated logo, search box, one browse line, two examples shown after 60 s idle | `front_door.html` |
 | `/collections` | dataset catalog (grouped by collection), "Browse by dataset"; `/datasets` redirects here | `index.html` |
 | `/search?q=` | search results grouped by kind (preview `search`), from `GET /api/search` (API 2.48) | `search.html` |
 | `/diseases`, `/diseases/{key}` · `/cell-types`, `/cell-types/{key}` | dataset counts per disease / cell type and the dataset list of one (previews `browse-disease`, `browse-celltype`), from `/databases` via `lib/catalog_search.py` | `browse.html` |

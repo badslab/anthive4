@@ -7,6 +7,7 @@ answered by ``lib/catalog_search`` over the fake catalogue, the way ant-serve an
 
 # pyright: reportMissingImports=false
 
+import base64
 import re
 import sys
 from pathlib import Path
@@ -76,7 +77,7 @@ def test_front_door_is_minimal_logo_search_browse_line_and_hidden_examples(clien
     assert 'exp-badge' not in page and 'Preview.' not in page
     # the logo above the box, no tagline
     logo = page.split('id="fd-logo"')[1].split('</h1>')[0]
-    assert '<img src="data:image/png;base64,' in logo and 'alt="anthive"' in logo
+    assert '<img src="data:image/svg+xml;base64,' in logo and 'alt="Anthive"' in logo
     assert 'Search datasets, genes' not in page and '<h1>Search' not in html
     form = page.split('class="fd-search"')[1].split('</form>')[0]
     assert 'action="/search"' in page and 'name="q"' in form
@@ -108,6 +109,50 @@ def test_front_door_examples_are_hidden_until_a_minute_without_activity(client):
     assert 'if (shown) return;' in script                           # once shown they stay
     assert 'prefers-reduced-motion: reduce' in script \
         and 'prefers-reduced-motion: reduce' in html.split('@keyframes fd-fade-in')[1]
+
+
+def _data_uri_text(uri):
+    prefix = 'data:image/svg+xml;base64,'
+    assert uri.startswith(prefix), uri[:40]
+    return base64.b64decode(uri[len(prefix):]).decode('utf-8')
+
+
+def test_front_door_shows_the_animated_logo_with_a_still_frame_for_reduced_motion(client):
+    svg_file = Path(browser.__file__).parent / 'anthive_logo_animated.svg'
+    svg_text = svg_file.read_text(encoding='utf-8')
+    # the asset itself: animated with CSS only, no script, no event handlers, nothing fetched from outside
+    assert '@keyframes' in svg_text and 'animation:' in svg_text
+    assert not re.search(r'<script|\son[a-z]+\s*=|https?://(?!www\.w3\.org/2000/svg)', svg_text, re.I)
+    assert '@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }' in svg_text
+    for path in ('/', '/home'):
+        html = client.get(path).text
+        logo = html.split('id="fd-logo"')[1].split('</h1>')[0]
+        picture = re.search(r'<picture id="fd-logo-animated"><source media="\(prefers-reduced-motion: reduce\)" '
+                            r'srcset="([^"]+)"><img src="([^"]+)" alt="Anthive" width="120" height="120"></picture>',
+                            logo)
+        assert picture, (path, logo[:300])
+        still_uri, animated_uri = picture.groups()
+        assert _data_uri_text(animated_uri) == svg_text
+        still = _data_uri_text(still_uri)
+        assert still != svg_text and '* { animation: none !important; }\n</style>' in still
+        assert 'data:image/png' not in logo           # the PNG logo is gone from this page only
+        assert '<a ' not in logo                       # unlinked, as the PNG was
+    # the same size rules as the PNG had, on desktop and phone
+    html = client.get('/home').text
+    assert '.fd-hero h1.fd-logo img { width: 120px; height: 120px; }' in html
+    assert '@media (max-width: 640px) { .fd-hero h1.fd-logo img { width: 96px; height: 96px; } }' in html
+
+
+def test_other_pages_keep_the_static_logo(client):
+    for path in ('/help', '/about', '/browse/GroupA/ds1', '/collections'):
+        html = client.get(path).text
+        assert 'anthive_logo_animated' not in html and 'id="fd-logo-animated"' not in html, path
+        assert 'data:image/svg+xml' not in html, path
+        # the top bar keeps its PNG icon
+        brand = html.split('id="topbar-brand"')[1].split('</a>')[0]
+        assert '<img src="data:image/png;base64,' in brand, path
+    about = client.get('/about').text
+    assert '<img src="data:image/png;base64,' in about.split('id="topbar-brand"')[1].split('</a>', 1)[1]
 
 
 def test_home_always_shows_the_front_door(client, monkeypatch):

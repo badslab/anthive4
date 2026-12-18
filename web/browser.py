@@ -439,6 +439,24 @@ except Exception:  # asset missing — page still renders, just without the mark
     _LOGO_DATA_URI = ''
 templates.env.globals['brand_logo'] = _LOGO_DATA_URI
 
+
+def _svg_data_uri(svg_text: str) -> str:
+    return 'data:image/svg+xml;base64,' + base64.b64encode(svg_text.encode('utf-8')).decode('ascii')
+
+
+# The animated logo of the front door only (an ant marching over hex cells, CSS animations inside the SVG,
+# no script). Shown as an <img> data URI like the PNG above: an SVG loaded as an image runs its own CSS
+# animations, never scripts, and its <style> is not page style, so the page needs no style-src change.
+# The still copy (every animation off) is what a visitor with prefers-reduced-motion gets, through a
+# <picture> source in front_door.html; the SVG also carries the same media rule itself.
+try:
+    _animated_logo_svg = (Path(__file__).parent / 'anthive_logo_animated.svg').read_text(encoding='utf-8')
+    _ANIMATED_LOGO_DATA_URI = _svg_data_uri(_animated_logo_svg)
+    _ANIMATED_LOGO_STILL_DATA_URI = _svg_data_uri(
+        _animated_logo_svg.replace('</style>', '* { animation: none !important; }\n</style>', 1))
+except Exception:  # asset missing: the front door falls back to the PNG logo
+    _ANIMATED_LOGO_DATA_URI = _ANIMATED_LOGO_STILL_DATA_URI = ''
+
 # Small round icon for the topbar (every page), 56 px for a 28 px slot. Registered as a Jinja
 # global so base.html can use it without each route threading it through.
 try:
@@ -2762,6 +2780,8 @@ def _render_front_door(request: Request, error: Optional[str] = None) -> HTMLRes
         "examples": [dict(example, href='/search?' + urlencode({'q': example['q']}))
                      for example in FRONT_DOOR_EXAMPLES],
         "examples_delay_ms": FRONT_DOOR_EXAMPLES_DELAY_MS,
+        "animated_logo": _ANIMATED_LOGO_DATA_URI,
+        "animated_logo_still": _ANIMATED_LOGO_STILL_DATA_URI,
         "error": error,
         "front_door": True,      # base.html leaves out the top-bar search button here
     })
