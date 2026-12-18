@@ -48,7 +48,7 @@ import uuid
 from datetime import datetime, timedelta
 from html import unescape as html_unescape
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import quote, urlencode
 
 import httpx
@@ -57,7 +57,8 @@ import yaml
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ImageContent, TextContent, ToolAnnotations
+from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
+from pydantic import BaseModel, Field
 
 # Tool annotations (MCP hints; clients may skip the approval prompt for read-only tools). Every tool reads
 # only Anthive's own catalog and library, so none is open-world. The three writers are set per tool below.
@@ -67,6 +68,93 @@ _WRITES_JOURNAL = ToolAnnotations(readOnlyHint=False, destructiveHint=False, ide
                                   openWorldHint=False)
 # upload_paper with update=true replaces an existing record, so it counts as destructive.
 _WRITES_PAPER = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
+
+
+# ── Structured output of the facet tools (GitLab #121) ─────────────────────────
+# facet_effects, facet_top_genes and get_facet_tests answer with the same text as before plus structuredContent
+# that follows the models below (their JSON schema is the tool's outputSchema), so a client can read the numbers
+# without parsing the text. The nested dicts are the API's own objects, passed through unchanged. pydantic comes
+# with the mcp SDK. An API refusal is a ToolError (isError true), never a structured answer.
+
+class FacetEffectsFacet(BaseModel):
+    """One facet of a facet_effects answer: the API's /facets/{facet}/effects card for the gene."""
+    facet: str
+    status: Literal['ok', 'not_tested', 'warming_up', 'error'] = Field(
+        description='ok: tested in at least one dataset of the scope; not_tested: no dataset of the scope has the '
+                    'gene; warming_up: the server is still building its caches, ask again in a minute; error: the '
+                    'API refused this facet (see error).')
+    scope: Optional[str] = None
+    scopes: List[str] = Field(default_factory=list, description='Every scope with results for this facet.')
+    contrast: Optional[str] = None
+    effect_unit: Optional[str] = None
+    replication: List[Dict[str, Any]] = Field(
+        default_factory=list, description='One entry per cell type group: badge, r_value, k, m, anchors, forest.')
+    units: List[Dict[str, Any]] = Field(default_factory=list,
+                                        description='One row per dataset and cell type with its model line.')
+    gene_flags: List[str] = Field(default_factory=list)
+    notes: List[str] = Field(default_factory=list)
+    error: Optional[str] = None
+
+
+class FacetEffectsOutput(BaseModel):
+    """Structured answer of facet_effects."""
+    gene: str
+    cell_type: Optional[str] = None
+    exclude_secondary: bool = True
+    facets: List[FacetEffectsFacet]
+
+
+class FacetTopGenesOutput(BaseModel):
+    """Structured answer of facet_top_genes: the API's /facets/{facet}/effects/top answer."""
+    facet: str
+    scope: Optional[str] = None
+    scopes: List[str] = Field(default_factory=list)
+    cell_type: Optional[str] = None
+    cell_types: List[Dict[str, Any]] = Field(default_factory=list,
+                                             description='Other cell type groups with their cohort counts.')
+    labels: List[str] = Field(default_factory=list, description='Raw cell type labels in this group.')
+    cohorts_in_cell_type: Optional[int] = None
+    n_replicated: Optional[int] = None
+    n_effect_gate: Optional[int] = None
+    n_replicated_effect: Optional[int] = None
+    n_genes_in_family: Optional[int] = None
+    n_returned: Optional[int] = None
+    n_matching: Optional[int] = None
+    offset: Optional[int] = None
+    has_more: bool = False
+    headline: Dict[str, Any] = Field(default_factory=dict)
+    rows: List[Dict[str, Any]] = Field(
+        default_factory=list, description='Ranked genes: gene, r_value, k, m, agreement, direction, r_cohorts, '
+                                          'effect_gate_passed, flags.')
+
+
+class FacetTestsOutput(BaseModel):
+    """Structured answer of get_facet_tests: the API's /databases/{id}/facet-tests answer (summary) or rows."""
+    db_id: str
+    level: Literal['summary', 'genes', 'modules']
+    status: Literal['tested', 'not_tested', 'not_found'] = Field(
+        description='not_tested: the dataset has no facet results (see reason); not_found: unknown dataset or no '
+                    'result file (see reason).')
+    reason: Optional[str] = None
+    facet: Optional[str] = None
+    cell_type: Optional[str] = None
+    q: Optional[float] = Field(default=None, description='q threshold of the rows (genes and modules only).')
+    n_units: Optional[int] = None
+    n_units_tested: Optional[int] = None
+    dataset_changed: bool = False
+    runs: Dict[str, Any] = Field(default_factory=dict)
+    units: List[Dict[str, Any]] = Field(
+        default_factory=list, description='Summary units (facet x cell type) after the facet and cell_type filters, '
+                                          'each with its model.')
+    n_returned: Optional[int] = None
+    n_matching: Optional[int] = None
+    rows: List[Dict[str, Any]] = Field(default_factory=list, description='Gene or module rows (genes, modules).')
+
+
+def _structured_answer(text: str, payload: BaseModel) -> CallToolResult:
+    """The tool's text for the reader plus the same answer as structuredContent (validated against the model)."""
+    return CallToolResult(content=[TextContent(type='text', text=text)],
+                          structuredContent=payload.model_dump(mode='json'))
 
 
 # ── Image embedding ────────────────────────────────────────────────────────────
@@ -2091,86 +2179,47 @@ def main() -> None:
         level: str = 'summary',
         q: float = 0.05,
         limit: int = 50,
-    ) -> str:
+    ) -> Annotated[CallToolResult, FacetTestsOutput]:
         """Replicate-level facet test results for one dataset (sex, disease, APOE e4 carrier, Braak, age, App NL-G-F).
 
-        EXPLORATORY results, precomputed per dataset. The unit of replication is
-        the donor, not the cell: raw counts are summed per (donor, cell type)
-        into a pseudobulk and genes are tested with limma-voom (TMM, voom,
-        eBayes; model ~ facet + sex + age + PMI + batch where available, BH q
-        within one dataset x cell type x facet). Module scores are averaged per
-        donor (method cell_mean, sources geneset and ucell) or computed on the
-        pseudobulk (method pseudobulk, source gene_list) and tested with OLS plus
-        facet-label permutations, 10,000 by default; the unit's model gives the
-        number (q_param from the t test, q_perm from the permutations; p_perm
-        cannot go below 1/(n + 1), so with many modules q_perm has a floor; read
-        q_param and p_perm together).
+        EXPLORATORY, precomputed per dataset. The unit of replication is the
+        donor (animal or sample in some datasets), not the cell: genes are
+        tested with limma-voom on per-donor pseudobulks (BH q within one
+        dataset x cell type x facet), module scores with OLS plus label
+        permutations (q_param and q_perm; q_perm has a floor, so read q_param
+        and p_perm together). Every unit states its analysis_level; a
+        "cell-level, descriptive only" unit was not tested. Disease results are
+        PROVISIONAL (what counts as control differs between studies;
+        disease_basis says which definition was used). The same donors occur in
+        several datasets, so agreement across datasets is not independent
+        replication, and no hit means "not detected with this many donors".
 
-        Contrasts: sex = m vs f; disease = AD vs control; apoe4_carrier = e4
-        carrier vs non-carrier; braak = linear trend per Braak stage; age = linear
-        trend per decade (model ~ age + sex + pmi [+ batch]; the age effect
-        includes disease prevalence); app_nlgf = App NL-G-F knock-in vs control
-        (xenograft hosts; replicate = the animal). Each dataset
-        has one facet_scope (human_postmortem,
-        xenograft_human_in_mouse); a facet is only tested in the scopes the
-        registry allows.
-        Disease results are PROVISIONAL: what counts as control differs between
-        studies. Datasets with a Braak and a CERAD score use the common
-        definition (AD = Braak >= III and CERAD probable/definite; control =
-        Braak <= II and CERAD none/sparse; disease_basis braak_cerad); the
-        others keep the author's labels (author_dx). Gene rows also carry
-        p_treat and q_treat (limma treat, H0 |log2FC| <= tau; tau_log2).
-        Every unit states its analysis_level: "replicate level" (pseudobulk by
-        the dataset's replicate_unit: donor, animal or sample, at least 3 per
-        level; numeric facets at least 4 replicates with 3 distinct values) or
-        "cell-level, descriptive only" with the reason (then nothing is tested).
+        Gene rows also carry p_treat and q_treat (limma treat, H0 |log2FC| <= tau).
 
-        How to read the flags:
-          small_sample      a level has fewer than 5 replicates (numeric facets:
-                            fewer than 10): tested and counted, but power is low.
-          descriptive_only  the unit was not tested (no p, q or CI); only
-                            results from before 2026-10-06 use this for small cohorts.
-          composition flag  the fraction of each donor's cells that falls in this
-                            cell type differs with the facet (p < 0.05,
-                            uncorrected); an effect may reflect a shift in cell
-                            composition or state rather than expression.
-          batch_confounded  facet and batch cannot be separated; batch left out.
-        The same donors occur in several datasets (ROSMAP, SEA-AD, MADRC, ...),
-        so agreement across datasets is not independent replication. No hit
-        means "not detected with this many donors", not "no effect".
-
-        When you report any of these results, state the model with it, as
-        given in the summary for that unit: the unit of analysis (donor
-        pseudobulk, at least 10 cells per donor and stratum), the stratum and
-        how it was defined, the formula (e.g. expression ~ braak + sex + age_z
-        + pmi_z), the method, which covariates were left out and why, donors
-        per level, the multiple-testing scope, and tool, seed and run date.
-        Say that the result is exploratory. Fields the run did not record
-        read "not recorded"; do not fill them in.
-
-        Definitions: call explain('facet-effects') for facets, explain('fdr')
-        for q values (BH within one dataset x cell type x facet; not the
-        r-value of replication across cohorts, explain('r-value')), and
-        explain('facet-replicate-unit') for donor versus cell before you
-        explain these results to a user.
+        When you report a result, state the model as the summary gives it (unit,
+        stratum, formula, method, covariates left out and why, donors per level,
+        multiple-testing scope, tool, seed, run date) and say that it is
+        exploratory; fields the run did not record read "not recorded", do not
+        fill them in. Contrasts and flags (small_sample, descriptive_only,
+        composition, batch_confounded): explain('facet-contrasts'). Before explaining results
+        to a user call explain('facet-effects'), explain('fdr') (q within one
+        dataset; not the r-value across cohorts, explain('r-value')) and
+        explain('facet-replicate-unit'). The structured output carries the
+        summary units or the rows as the API sends them.
 
         Args:
             db_id: Dataset id, e.g. 'G24/MMG'.
             facet: Restrict to one facet: sex, graft_sex, host_sex, disease, apoe4_carrier, braak, age or app_nlgf.
             cell_type: Restrict to one cell type stratum (as listed in the summary).
-            level: 'summary' (one line per facet x cell type: donors per level,
-                covariates, flags, genes at q < 0.05 split up and down, modules
-                at q_param|q_perm < 0.05 and by the replication rule (q_param
-                with at least 30 residual df, else q_perm) split up and down), 'genes'
-                (gene rows: logFC with 95% CI, q, mean log2 CPM) or 'modules'
-                (module rows: estimate with CI, std_effect, q_param, q_perm).
-            q: q threshold for 'genes' and 'modules' (default 0.05; 1 returns
-                every row, including descriptive-only ones). Modules pass when
+            level: 'summary' (one line per facet x cell type: donors per level, covariates, flags, genes and
+                modules at q < 0.05 split up and down), 'genes' (logFC with 95% CI, q, mean log2 CPM) or
+                'modules' (estimate with CI, std_effect, q_param, q_perm).
+            q: q threshold for 'genes' and 'modules' (default 0.05; 1 returns every row). Modules pass when
                 q_param or q_perm is below q.
             limit: Maximum rows for 'genes' and 'modules' (default 50, max 2000).
         """
         if level not in ('summary', 'genes', 'modules'):
-            return "level must be 'summary', 'genes' or 'modules'."
+            raise ToolError("level must be 'summary', 'genes' or 'modules'.")
         limit = max(1, min(int(limit), 2000))
         try:
             if level == 'summary':
@@ -2184,14 +2233,19 @@ def main() -> None:
                     detail = exc.response.json().get('detail')
                 except Exception:
                     detail = exc.response.text
-                return f"{db_id}: {detail or 'not found'}."
-            return f"Error {exc.response.status_code}: {exc.response.text}"
+                return _structured_answer(f"{db_id}: {detail or 'not found'}.", FacetTestsOutput(
+                    db_id=db_id, level=level, status='not_found', reason=str(detail or 'not found'),
+                    facet=facet, cell_type=cell_type))
+            raise ToolError(f"Error {exc.response.status_code}: {exc.response.text}")
 
         header = ('Exploratory donor-level results (unit = donor; genes: limma-voom on '
                   'pseudobulk; modules: OLS + permutations). Disease is provisional.')
         if level == 'summary':
             if data.get('status') != 'tested':
-                return f"{db_id}: not tested ({data.get('reason') or 'no results'})."
+                return _structured_answer(f"{db_id}: not tested ({data.get('reason') or 'no results'}).", FacetTestsOutput(
+                    db_id=db_id, level=level, status='not_tested', reason=data.get('reason') or 'no results',
+                    facet=facet, cell_type=cell_type, n_units=data.get('n_units'),
+                    n_units_tested=data.get('n_units_tested')))
             runs = data.get('runs') or {}
             lines = [header, f"{db_id}: {data.get('n_units_tested')} of {data.get('n_units')} "
                              f"facet x cell type units tested."]
@@ -2202,11 +2256,13 @@ def main() -> None:
                                  f"seed {run.get('seed')}, versions {run.get('versions')}")
             if data.get('dataset_changed'):
                 lines.append('  WARNING: the dataset changed since these results were computed.')
+            shown_units = []
             for unit in data.get('units') or []:
                 if facet and unit.get('facet') != facet:
                     continue
                 if cell_type and unit.get('cell_type') != cell_type:
                     continue
+                shown_units.append(unit)
                 name = f"{unit.get('facet')} | {unit.get('cell_type')} ({unit.get('celltype_source')})"
                 if not unit.get('tested'):
                     lines.append(f"- {name}: not tested; {unit.get('analysis_level_label') or 'cell-level, descriptive only'}"
@@ -2257,15 +2313,20 @@ def main() -> None:
                                  f"{_fmt_number(control.get('xist_logFC'))}, q {_fmt_number(control.get('xist_q'))}; "
                                  f"{control.get('n_y_up_q01')} of {control.get('n_y_tested')} Y genes up at q < 0.01)")
             lines.append("Use level='genes' or level='modules' with facet and cell_type for the rows.")
-            return '\n'.join(lines)
+            return _structured_answer('\n'.join(lines), FacetTestsOutput(
+                db_id=db_id, level=level, status='tested', facet=facet, cell_type=cell_type,
+                n_units=data.get('n_units'), n_units_tested=data.get('n_units_tested'),
+                dataset_changed=bool(data.get('dataset_changed')), runs=runs, units=shown_units))
 
         rows = data.get('rows') or []
+        payload = FacetTestsOutput(db_id=db_id, level=level, status='tested', facet=facet, cell_type=cell_type, q=q,
+                                   n_returned=data.get('n_returned'), n_matching=data.get('n_matching'), rows=rows)
         lines = [header, f"{db_id} {level}: {data.get('n_returned')} of {data.get('n_matching')} rows "
                          f"(q < {q}{', facet ' + facet if facet else ''}"
                          f"{', cell type ' + cell_type if cell_type else ''})."]
         if not rows:
             lines.append('No rows. Try q=1 to see all estimates (descriptive-only units have no q).')
-            return '\n'.join(lines)
+            return _structured_answer('\n'.join(lines), payload)
         if level == 'genes':
             lines.append('facet | cell_type | contrast | gene | logFC [95% CI] | q | ave_expr (log2 CPM) | donors')
             for row in rows:
@@ -2282,7 +2343,7 @@ def main() -> None:
                     f"[{_fmt_number(row.get('ci_low'))}, {_fmt_number(row.get('ci_high'))}] | "
                     f"{_fmt_number(row.get('std_effect'))} | {_fmt_number(row.get('q_param'))} | "
                     f"{_fmt_number(row.get('q_perm'))}")
-        return '\n'.join(lines)
+        return _structured_answer('\n'.join(lines), payload)
 
     _FACET_TOOL_RULES = (
         'Exploratory, replicate-level results (unit = donor, animal or sample; genes: limma-voom on pseudobulk). '
@@ -2314,53 +2375,31 @@ def main() -> None:
 
     @mcp.tool(annotations=_READ_ONLY)
     async def facet_effects(gene: str, facet: Optional[str] = None, cell_type: Optional[str] = None,
-                            exclude_secondary: bool = True, scope: Optional[str] = None) -> str:
+                            exclude_secondary: bool = True, scope: Optional[str] = None,
+                            ) -> Annotated[CallToolResult, FacetEffectsOutput]:
         """Replicate-level effect of one gene for the tested facets (sex, disease, APOE e4 carrier, Braak, age, App NL-G-F), per dataset and cell type, grouped by cohort, with a replication badge.
 
-        EXPLORATORY. Each row is one dataset and cell type tested on its own:
-        raw counts summed per donor (at least 10 cells) into a pseudobulk,
-        limma-voom with covariates sex, age, PMI, batch when available; BH
-        within dataset x cell type x facet. Regional files of one cohort are
-        pooled per donor into one unit; there is no effect-size meta-analysis.
-
-        Replication: partial-conjunction r-value (Benjamini and Heller 2008)
-        for "present in at least 2 cohorts, same direction"; replicated =
-        r_value < 0.05; the effect gate (at least 2 counted cohorts each with a
-        log2 fold change of at least tau in the replicated direction: log2(1.1);
-        Braak log2(1.1)/3 per stage; age log2(1.1) per decade) is a separate
-        field (effect_gate_passed) and r_treat is a second tier (replicated with
-        at least a 10 percent change). Each cohort
-        contributes exactly one anchor unit per cell type group (donor-pooled over
-        regional files where a cohort has several regions; per-region units are
-        supplementary and not counted). The anchor p value is the ordinary
-        one-sided limma p value of the tested direction (limma treat p_treat and
-        q_treat stay as extra columns); the r_value is BH-adjusted over the genes
-        of the scope x facet x cell type group. k (cohorts with q_value < 0.05,
-        same direction) and m (cohorts tested) are descriptive. The legacy count
-        (q_value < 0.05) is kept as
-        legacy_badge. The disease facet only combines pathology-based
-        definitions (disease_basis nia_reagan, braak_cerad, adnc). Cohorts with
-        overlap_unknown never had their donor overlap checked. Cell types are
-        counted by group (lib/celltype_groups.yaml). Secondary datasets
-        (reanalyses) are listed but not counted.
-
-        Contrasts: sex m vs f; disease AD vs control (PROVISIONAL: vocabulary
-        not settled, results will change); apoe4_carrier any e4 allele vs none;
-        braak linear trend per stage (not AD vs control); age linear trend per
-        decade (includes disease prevalence); app_nlgf App NL-G-F knock-in vs
-        control mouse or host (replicate = animal). Flags: small_sample (a level
-        has fewer than 5 replicates: tested and counted, low power);
-        descriptive_only (not tested: no p, q, CI); composition (cell fraction in
-        the stratum differs with the facet; the effect may reflect composition).
-        Scopes: human_postmortem, xenograft_human_in_mouse are
-        never merged; a gene symbol is matched inside one scope only. For APOE, APOC1,
-        APOC1P1, TOMM40, NECTIN2, PVRL2 the APOE-locus note applies.
+        EXPLORATORY. Each row is one dataset and cell type tested on its own
+        (donor pseudobulk, limma-voom with sex, age, PMI and batch where
+        available; BH within dataset x cell type x facet). Replication across
+        cohorts is a partial-conjunction r-value: replicated = r_value < 0.05,
+        the same direction in at least 2 cohorts, exactly one anchor unit per
+        cohort and cell type group. The effect gate and r_treat are separate
+        fields, rows also carry q_treat, k of m is descriptive, reanalyses are
+        listed but not counted, and cohorts with overlap_unknown never had their
+        donor overlap checked. Disease is
+        PROVISIONAL and only combines pathology-based definitions. Scopes
+        (human_postmortem, xenograft_human_in_mouse) are never merged. The
+        answer starts with the full rules; for APOE, APOC1, APOC1P1, TOMM40,
+        NECTIN2 and PVRL2 the APOE-locus note applies.
 
         When you report a result, repeat its model line (formula, n donors,
         covariates left out), the replication badge and that it is exploratory.
-        Before explaining to a user, call explain('facet-replication'),
-        explain('r-value') (replication across cohorts) versus explain('fdr')
-        (q value within one dataset) and explain('facet-replicate-unit').
+        Contrasts and flags: explain('facet-contrasts'). Before explaining to a
+        user, call explain('facet-replication'), explain('r-value') (replication
+        across cohorts) versus explain('fdr') (q value within one dataset) and
+        explain('facet-replicate-unit'). The structured output carries the API
+        card of each facet.
 
         Args:
             gene: Gene symbol, e.g. 'PTPRG'.
@@ -2372,6 +2411,7 @@ def main() -> None:
         """
         facets = [facet] if facet else ['sex', 'graft_sex', 'host_sex', 'disease', 'apoe4_carrier', 'braak', 'age', 'app_nlgf']
         lines = [_FACET_TOOL_RULES]
+        entries: List[FacetEffectsFacet] = []
         for name in facets:
             try:
                 card = await _get(f'/facets/{_path_segment(name, "facet")}/effects', gene=gene, cell_type=cell_type, scope=scope,
@@ -2381,14 +2421,23 @@ def main() -> None:
                 # caches of a facet may finish at a different moment).
                 lines.append(f"\n## {gene} / {name}: the server is still warming up after a restart; "
                              'try this facet again in a minute')
+                entries.append(FacetEffectsFacet(facet=name, status='warming_up'))
                 continue
             except httpx.HTTPStatusError as exc:
                 lines.append(f"{name}: error {exc.response.status_code}: {exc.response.text[:200]}")
+                entries.append(FacetEffectsFacet(facet=name, status='error',
+                                                 error=f"{exc.response.status_code}: {exc.response.text[:200]}"))
                 continue
             info = card.get('facet') or {}
             others = [s for s in card.get('scopes') or [] if s != card.get('scope')]
             lines.append(f"\n## {gene} / {name} [{card.get('scope')}]: {info.get('contrast')}; effect = {info.get('effect_unit')}"
                          + (f" (other scopes with results: {', '.join(others)}; ask with scope=)" if others else ''))
+            entries.append(FacetEffectsFacet(
+                facet=name, status='ok' if card.get('units') else 'not_tested', scope=card.get('scope'),
+                scopes=list(card.get('scopes') or []), contrast=info.get('contrast'),
+                effect_unit=info.get('effect_unit'), replication=list(card.get('replication') or []),
+                units=list(card.get('units') or []), gene_flags=list(card.get('gene_flags') or []),
+                notes=[str(note) for note in card.get('notes') or []]))
             if not card.get('units'):
                 lines.append('  not tested in any dataset of this scope (gene absent or filtered out by filterByExpr)')
                 continue
@@ -2445,7 +2494,8 @@ def main() -> None:
                     f"{_fmt_number(unit.get('q_value'))} | {_fmt_number(unit.get('q_treat'))} | {donors} | "
                     f"{unit.get('analysis_level') or '-'} | {', '.join(flags) or '-'} | "
                     f"{unit.get('model')}{'; left out: ' + ', '.join(unit['covariates_left_out']) if unit.get('covariates_left_out') else ''}")
-        return '\n'.join(lines)
+        return _structured_answer('\n'.join(lines), FacetEffectsOutput(
+            gene=gene, cell_type=cell_type, exclude_secondary=bool(exclude_secondary), facets=entries))
 
     @mcp.tool(annotations=_READ_ONLY)
     async def facet_donor_values(facet: str, cell_type: str, gene: Optional[str] = None, geneset: Optional[str] = None,
@@ -2669,7 +2719,8 @@ def main() -> None:
     @mcp.tool(annotations=_READ_ONLY)
     async def facet_top_genes(facet: str, cell_type: Optional[str] = None, n: int = 30,
                               exclude_secondary: bool = True, scope: Optional[str] = None,
-                              offset: int = 0, effect_gate: bool = False, strict: bool = False) -> str:
+                              offset: int = 0, effect_gate: bool = False, strict: bool = False,
+                              ) -> Annotated[CallToolResult, FacetTopGenesOutput]:
         """Genes that change with a facet in the most independent cohorts, within one cell type group.
 
         Lists the genes with a partial-conjunction r-value below 0.05 (the
@@ -2687,7 +2738,8 @@ def main() -> None:
         Use facet_effects on a gene from this list to see every dataset row
         and its model; facet_overview gives every cell type group in one call.
         Call explain('facet-replication'), explain('r-value') and
-        explain('k-of-m') before explaining the list to a user.
+        explain('k-of-m') before explaining the list to a user. The structured
+        output carries the API answer (counts and the ranked rows).
 
         Args:
             facet: sex, disease, apoe4_carrier, braak, age or app_nlgf.
@@ -2705,7 +2757,16 @@ def main() -> None:
                               effect_gate=str(bool(effect_gate)).lower(), strict=str(bool(strict)).lower(),
                               scope=scope, exclude_secondary=str(bool(exclude_secondary)).lower())
         except httpx.HTTPStatusError as exc:
-            return f"Error {exc.response.status_code}: {exc.response.text[:300]}"
+            raise ToolError(f"Error {exc.response.status_code}: {exc.response.text[:300]}")
+        payload = FacetTopGenesOutput(
+            facet=facet, scope=data.get('scope'), scopes=list(data.get('scopes') or []),
+            cell_type=data.get('cell_type'), cell_types=list(data.get('cell_types') or []),
+            labels=list(data.get('labels') or []), cohorts_in_cell_type=data.get('cohorts_in_cell_type'),
+            n_replicated=data.get('n_replicated'), n_effect_gate=data.get('n_effect_gate'),
+            n_replicated_effect=data.get('n_replicated_effect'), n_genes_in_family=data.get('n_genes_in_family'),
+            n_returned=data.get('n_returned'), n_matching=data.get('n_matching'), offset=data.get('offset'),
+            has_more=bool(data.get('has_more')), headline=dict(data.get('headline') or {}),
+            rows=list(data.get('rows') or []))
         lines = [_FACET_TOOL_RULES,
                  f"{facet} [{data.get('scope')}] in {data.get('cell_type')}: {data.get('cohorts_in_cell_type')} counted cohorts tested"
                  + _donor_phrase(data.get('donors_in_cell_type')) + '.',
@@ -2716,7 +2777,7 @@ def main() -> None:
             lines.append('No gene replicated (r < 0.05 and the effect gate) in this scope and cell type.'
                          + (f" Other scopes with results: {', '.join(s for s in data.get('scopes') or [] if s != data.get('scope'))}."
                             if len(data.get('scopes') or []) > 1 else ''))
-            return '\n'.join(lines)
+            return _structured_answer('\n'.join(lines), payload)
         if data.get('labels'):
             lines.append('Raw labels in this group: ' + ', '.join(data['labels']))
         lines.append(f"{data.get('n_replicated')} genes replicate (r < 0.05; {data.get('n_effect_gate')} also have an effect of "
@@ -2741,7 +2802,7 @@ def main() -> None:
                          f"{' | small cohorts: ' + ', '.join(row['small_cohorts']) if row.get('small_cohorts') else ''}"
                          f"{' | low detection (' + _fmt_number((row.get('detection') or {}).get('pct_median')) + ' percent of cells)' if row.get('low_detection') else ''}"
                          f"{' | flags: ' + ', '.join(row['gene_flags']) if row.get('gene_flags') else ''}")
-        return '\n'.join(lines)
+        return _structured_answer('\n'.join(lines), payload)
 
     @mcp.tool(annotations=_READ_ONLY)
     async def facet_overview(facet: str, n: int = 10, scope: Optional[str] = None,

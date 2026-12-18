@@ -16,12 +16,16 @@ import re
 import time
 import contextvars
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import pytest
 
 import de_labels
+
+pydantic = pytest.importorskip('pydantic')
+mcp_types = pytest.importorskip('mcp.types')
+ToolError = pytest.importorskip('mcp.server.fastmcp.exceptions').ToolError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MCP_PATH = REPO_ROOT / 'bin' / 'api' / 'ant-mcp'
@@ -31,11 +35,12 @@ MCP_TREE = ast.parse(MCP_SOURCE)
 
 MODULE_NAMES = ('PLOT_COMMON_PARAMS', 'PLOT_GEOM_PARAMS', 'de_level_note',
                 'DE_RULES', 'ANTHIVE_GUIDE', 'WARMING_UP_MESSAGE', 'ServerWarmingUp', '_dataset_path',
-                '_path_segment', '_slash_path')
+                '_path_segment', '_slash_path', 'FacetEffectsFacet', 'FacetEffectsOutput', 'FacetTopGenesOutput',
+                'FacetTestsOutput', '_structured_answer')
 NESTED_NAMES = ('_fmt_number', 'plot', 'facet_overview', 'get_facet_tests', 'facet_donor_values', 'donor_variability',
                 '_dataset_donor_variability', '_rank_phrase', '_geneset_rank_lines', 'get_geneset', 'list_module_scores',
                 '_de_studies_by_dataset', '_de_study_line', 'list_de_studies', 'de_study', 'gene_de',
-                'facet_effects')
+                'facet_effects', '_donor_phrase', 'facet_top_genes')
 
 
 def _module_level() -> List[ast.stmt]:
@@ -102,16 +107,30 @@ def _load(responses: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Tuple[str, Di
         'public_api_url': 'https://anthive.example.org/api',
         # ant-mcp imports these from lib/de_labels.py (GitLab #95)
         'de_method_level': de_labels.de_method_level, 'DE_TECHNICAL_TERM': de_labels.DE_TECHNICAL_TERM,
+        # structured output of the facet tools (GitLab #121)
+        'Annotated': Annotated, 'Literal': Literal, 'BaseModel': pydantic.BaseModel, 'Field': pydantic.Field,
+        'CallToolResult': mcp_types.CallToolResult, 'TextContent': mcp_types.TextContent, 'ToolError': ToolError,
     }
     nested = _nested()
     body = _module_level() + [nested[name] for name in ('_FACET_TOOL_RULES', '_DE_SCAN_TTL', '_de_scan_state')]
     body += [nested[name] for name in NESTED_NAMES]
-    exec(compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])), str(MCP_PATH), 'exec'), namespace)
+    # dont_inherit: run the tools without this file's `from __future__ import annotations`, as ant-mcp does (pydantic
+    # resolves the output models' annotations at class creation).
+    exec(compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])), str(MCP_PATH), 'exec',
+                 dont_inherit=True), namespace)
     return namespace, calls
 
 
 def _run(coroutine):
     return asyncio.run(coroutine)
+
+
+def _text(result) -> str:
+    """The text a client reads: a plain string, or the one text block of a structured answer."""
+    if isinstance(result, str):
+        return result
+    assert len(result.content) == 1
+    return result.content[0].text
 
 
 # ── plot: per-geom routes ─────────────────────────────────────────────────────
@@ -223,7 +242,7 @@ FACET_TESTS = {
 
 def test_get_facet_tests_summary_prints_up_and_down_counts():
     namespace, _ = _load({'/databases/G24/MMG/facet-tests': FACET_TESTS})
-    text = _run(namespace['get_facet_tests']('G24/MMG'))
+    text = _text(_run(namespace['get_facet_tests']('G24/MMG')))
     assert 'genes q<0.05: 9 of 4000 (7 up, 2 down)' in text
     assert 'pseudobulk/gene_list 2|1 of 101, 2 by the replication rule (1 up, 1 down)' in text
     assert 'cell_mean/ucell 0|0 of 101;' not in text and 'cell_mean/ucell 0|0 of 101' in text
@@ -494,7 +513,7 @@ def test_help_page_lists_the_new_mcp_tools():
 @pytest.mark.parametrize('topic', ['facet-overview', 'facet-replication', 'r-value', 'k-of-m', 'fdr', 'per-cell-per-donor',
                                    'differential-expression', 'rank-among-gene-sets', 'module-replication', 'donor-plots',
                                    'donor-variability', 'facet-replicate-unit', 'facet-tested', 'module-scores',
-                                   'facet-effects', 'facet-scopes', 'artefacts'])
+                                   'facet-effects', 'facet-scopes', 'artefacts', 'facet-contrasts'])
 def test_every_explain_target_named_in_the_mcp_exists(topic):
     import sys  # noqa: PLC0415
     sys.path.insert(0, str(REPO_ROOT / 'lib'))
@@ -576,7 +595,8 @@ def test_facet_effects_reports_a_warming_facet_and_keeps_the_others():
             raise StatusError(500, 'boom')
         return card
     namespace['_get'] = fake_get
-    text = _run(namespace['facet_effects']('TREM2'))
+    result = _run(namespace['facet_effects']('TREM2'))
+    text = _text(result)
     assert 'TREM2 / sex: the server is still warming up' in text and 'try this facet again in a minute' in text
     assert 'disease: error 500' in text
     for name in ('graft_sex', 'host_sex', 'apoe4_carrier', 'braak', 'age', 'app_nlgf'):
@@ -599,3 +619,119 @@ def test_instructions_mention_warm_up_and_internal_datasets():
     instructions = MCP_SOURCE[MCP_SOURCE.index("instructions=("):MCP_SOURCE.index("This MCP server is reachable at")]
     assert 'warming up, try again in a' in instructions and 'minute' in instructions
     assert 'access=internal' in instructions and 'signed-in' in instructions
+
+
+# ── GitLab #121: structured output and shorter descriptions of the facet tools ──
+
+FACET_TOOLS = ('get_facet_tests', 'facet_effects', 'facet_top_genes')
+
+
+def _facet_server(namespace: Dict[str, Any]):
+    """A FastMCP server with the three facet tools as ant-mcp registers them."""
+    from mcp.server.fastmcp import FastMCP  # noqa: PLC0415
+    server = FastMCP('facet-test')
+    for name in FACET_TOOLS:
+        server.add_tool(namespace[name])
+    return server
+
+
+def test_facet_tools_declare_an_output_schema():
+    namespace, _ = _load({})
+    tools = {tool.name: tool for tool in _run(_facet_server(namespace).list_tools())}
+    expected = {'get_facet_tests': {'db_id', 'level', 'status', 'units', 'rows', 'n_matching'},
+                'facet_effects': {'gene', 'facets'},
+                'facet_top_genes': {'facet', 'scope', 'rows', 'n_replicated', 'has_more'}}
+    for name, fields in expected.items():
+        schema = tools[name].outputSchema
+        assert schema and fields <= set(schema['properties']), name
+        assert 'result' not in schema['properties'], name
+
+
+def test_get_facet_tests_structured_summary_rows_and_refusals():
+    rows = {'n_returned': 1, 'n_matching': 3, 'rows': [{'facet': 'sex', 'cell_type': 'microglial cell', 'gene': 'XIST',
+                                                         'logFC': -5.0, 'q_value': 1e-9}]}
+    namespace, _ = _load({'/databases/G24/MMG/facet-tests': FACET_TESTS,
+                          '/databases/G24/MMG/facet-tests/genes': rows,
+                          '/databases/G24/NONE/facet-tests': {'status': 'not_tested', 'reason': 'no donor column'},
+                          '/databases/G24/BAD/facet-tests': StatusError(500, 'boom')})
+    server = _facet_server(namespace)
+
+    summary = _run(server.call_tool('get_facet_tests', {'db_id': 'G24/MMG'}))
+    assert summary.structuredContent['status'] == 'tested'
+    assert summary.structuredContent['n_units_tested'] == 1
+    assert summary.structuredContent['units'] == FACET_TESTS['units']
+    assert 'genes q<0.05: 9 of 4000 (7 up, 2 down)' in summary.content[0].text
+    filtered = _run(server.call_tool('get_facet_tests', {'db_id': 'G24/MMG', 'facet': 'braak'}))
+    assert filtered.structuredContent['units'] == []
+
+    genes = _run(server.call_tool('get_facet_tests', {'db_id': 'G24/MMG', 'level': 'genes'}))
+    assert genes.structuredContent['rows'] == rows['rows']
+    assert genes.structuredContent['n_matching'] == 3 and genes.structuredContent['q'] == 0.05
+    assert 'XIST' in genes.content[0].text
+
+    untested = _run(server.call_tool('get_facet_tests', {'db_id': 'G24/NONE'}))
+    assert untested.structuredContent['status'] == 'not_tested'
+    assert untested.structuredContent['reason'] == 'no donor column'
+    missing = _run(server.call_tool('get_facet_tests', {'db_id': 'G24/GONE'}))
+    assert missing.structuredContent['status'] == 'not_found'
+
+    for arguments in ({'db_id': 'G24/BAD'}, {'db_id': 'G24/MMG', 'level': 'cells'}):
+        with pytest.raises(ToolError):
+            _run(server.call_tool('get_facet_tests', arguments))
+
+
+def test_facet_effects_structured_entries_per_facet():
+    namespace, _ = _load({})
+    card = {'facet': {'contrast': 'm vs f', 'effect_unit': 'log2FC'}, 'scope': 'human_postmortem',
+            'scopes': ['human_postmortem', 'xenograft_human_in_mouse'], 'gene_flags': ['long_gene'],
+            'notes': ['exploratory'],
+            'replication': [{'cell_type': 'microglia', 'badge': 'replicated (r = 0.01)', 'labels': [], 'forest': []}],
+            'units': [{'db_id': 'G1/D1', 'cell_type': 'microglia', 'logFC': 0.5, 'counted': True, 'model': 'expr ~ sex'}]}
+
+    async def fake_get(path: str, **params):
+        if path == '/facets/sex/effects':
+            raise namespace['ServerWarmingUp'](namespace['WARMING_UP_MESSAGE'])
+        if path == '/facets/disease/effects':
+            raise StatusError(500, 'boom')
+        if path == '/facets/braak/effects':
+            return dict(card, units=[], replication=[])
+        return card
+    namespace['_get'] = fake_get
+    result = _run(_facet_server(namespace).call_tool('facet_effects', {'gene': 'PTPRG'}))
+    data = result.structuredContent
+    assert data['gene'] == 'PTPRG' and data['exclude_secondary'] is True
+    by_facet = {entry['facet']: entry for entry in data['facets']}
+    assert by_facet['sex']['status'] == 'warming_up'
+    assert by_facet['disease']['status'] == 'error' and by_facet['disease']['error'] == '500: boom'
+    assert by_facet['braak']['status'] == 'not_tested'
+    age = by_facet['age']
+    assert age['status'] == 'ok' and age['units'] == card['units'] and age['replication'] == card['replication']
+    assert age['contrast'] == 'm vs f' and age['scopes'] == card['scopes'] and age['gene_flags'] == ['long_gene']
+    assert '## PTPRG / age [human_postmortem]' in result.content[0].text
+
+
+def test_facet_top_genes_structured_rows_and_refusal():
+    top = {'scope': 'human_postmortem', 'scopes': ['human_postmortem'], 'cell_type': 'microglia',
+           'cohorts_in_cell_type': 5, 'cell_types': [{'cell_type': 'astrocyte', 'n_cohorts': 3}], 'labels': ['Mic'],
+           'n_replicated': 12, 'n_effect_gate': 4, 'n_replicated_effect': 2, 'n_genes_in_family': 9000,
+           'n_returned': 1, 'n_matching': 12, 'offset': 0, 'has_more': True, 'headline': {},
+           'rows': [{'gene': 'PTPRG', 'r_value': 1e-6, 'k': 4, 'm': 5, 'agreement': 1.0, 'direction': 'up',
+                     'r_cohorts': ['A', 'B'], 'effect_gate_passed': True, 'cohorts': ['A', 'B', 'C', 'D']}]}
+    namespace, _ = _load({'/facets/braak/effects/top': top, '/facets/sex/effects/top': StatusError(422, 'bad scope')})
+    server = _facet_server(namespace)
+    result = _run(server.call_tool('facet_top_genes', {'facet': 'braak'}))
+    data = result.structuredContent
+    assert data['rows'] == top['rows'] and data['n_replicated'] == 12 and data['has_more'] is True
+    assert data['cell_types'] == top['cell_types'] and data['labels'] == ['Mic']
+    assert 'PTPRG | ' in result.content[0].text and '12 genes replicate' in result.content[0].text
+    with pytest.raises(ToolError):
+        _run(server.call_tool('facet_top_genes', {'facet': 'sex'}))
+
+
+def test_the_longest_facet_tool_descriptions_were_shortened():
+    """get_facet_tests was 4.6k and facet_effects 3.5k characters; the rules live in explain() and in the answer."""
+    docs = _tool_docs()
+    assert len(docs['get_facet_tests']) < 2800
+    assert len(docs['facet_effects']) < 2800
+    for name in ('get_facet_tests', 'facet_effects'):
+        assert "explain('facet-contrasts')" in docs[name], name

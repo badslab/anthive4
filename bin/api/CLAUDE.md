@@ -396,6 +396,13 @@ and `lib/config.py` (anthive.yaml loader).
   `rescan_databases`, `upload_paper` (destructive: `update` replaces a record) and `journal_add`. A new
   tool that writes gets a writing annotation and an entry in `WRITERS` of
   `tests/test_mcp_tool_annotations.py`; clients skip the approval prompt for read-only tools.
+- Structured output (GitLab #121): `get_facet_tests`, `facet_effects` and `facet_top_genes` return
+  `Annotated[CallToolResult, <Model>]` built by `_structured_answer(text, model)`: the text as before plus
+  `structuredContent` from the module-level pydantic models (`FacetTestsOutput`, `FacetEffectsOutput`,
+  `FacetTopGenesOutput`), whose schema is the tool's `outputSchema`. Such a tool raises `ToolError` for a
+  refusal (`_raise_on_error_text` does not look inside a `CallToolResult`). Keep descriptions short: rules
+  belong in `lib/help_content/` (reached through `explain`) or in the answer, not in the docstring. Tests:
+  the #121 section of `tests/test_mcp_api_245.py`.
 - OAuth-discovery probes (`/.well-known/oauth-*`, `/register`) are
   short-circuited by Caddy with valid JSON 404s (see `config/Caddyfile`).
 - Plot output saved to `webapp/plots/` for URL-based serving; falls back to

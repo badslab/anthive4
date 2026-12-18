@@ -29,6 +29,21 @@ the spec drifting away from the running code.
 
 ---
 
+## 2.50.1 (unreleased)
+
+No REST route changes. MCP only.
+
+**Structured output of three facet tools (GitLab #121).** `get_facet_tests`, `facet_effects` and
+`facet_top_genes` now declare an `outputSchema` and answer with `structuredContent` next to the same text as
+before, so a client can read the numbers without parsing the text. `get_facet_tests` gives `status` (tested,
+not_tested, not_found), the summary `units` (after the facet and cell type filters) or the gene and module
+`rows`; `facet_effects` one entry per facet with `status` (ok, not_tested, warming_up, error), `replication`
+and `units`; `facet_top_genes` the counts and the ranked `rows`. The nested objects are the REST answers,
+unchanged. An unknown `level` of `get_facet_tests` is now a failed call (`isError`) instead of a text answer;
+an API refusal was already one. The descriptions of `get_facet_tests` and `facet_effects` are about 40
+percent shorter: the contrasts and flags moved to `explain('facet-contrasts')`, the replication rules are in
+every `facet_effects` answer as before.
+
 ## 2.50.0 (2026-12-17)
 
 The in-app chat assistant is removed. AI use goes through the MCP server and the personal MCP links
