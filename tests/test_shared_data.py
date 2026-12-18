@@ -284,6 +284,30 @@ def test_drop_own_copy_refuses_while_a_pending_deposit_reuses_the_h5ad(tmp_path,
     assert s3.keys('siteA/Sun2026/ds.h5ad')
 
 
+def test_pending_reuse_reads_the_deposits_db_without_the_ingest_imports():
+    """`ant shared` carries only boto3 and pyyaml (found on the 2.52.0 scratch check: drop-own-copy failed on
+    a host with `No module named 'numpy'`, because pending_reuse imported dataset_deposit)."""
+    import ast
+    from dataset_deposit import DB_FILE
+    assert shared_data.DEPOSITS_DB_FILE == DB_FILE
+    tree = ast.parse((Path(shared_data.__file__)).read_text())
+    imported = {alias.name.split('.')[0] for node in ast.walk(tree) if isinstance(node, ast.Import)
+                for alias in node.names}
+    imported |= {node.module.split('.')[0] for node in ast.walk(tree)
+                 if isinstance(node, ast.ImportFrom) and node.module}
+    assert not imported & {'dataset_deposit', 'ingest_pipeline', 'ingest_md_fill', 'numpy', 'pandas'}
+
+
+def test_pending_reuse_fails_closed_on_an_unreadable_deposits_db(tmp_path, monkeypatch):
+    import config as config_module
+    state = tmp_path / 'state'
+    state.mkdir()
+    (state / 'deposits.sqlite').write_bytes(b'not a database')
+    monkeypatch.setattr(config_module, 'get_ingest_state_dir', lambda cfg=None, create=True: state)
+    with pytest.raises(shared_data.SharedError, match='cannot read'):
+        shared_data.pending_reuse({}, ['siteA/Sun2026/ds.h5ad'])
+
+
 def test_drop_own_copy_needs_a_live_pointer(tmp_path):
     s3 = SharedFakeS3()
     md = _make_store(tmp_path / 'siteA')

@@ -61,6 +61,8 @@ RELEASED_KEEP_DAYS = 365
 MANIFEST_FORMAT = 'anthive.shared_folder/1'
 REFS_NAME = 'shared_refs.json'
 REFS_FORMAT = 'anthive.shared_refs/1'
+#: The API deposits database (dataset_deposit.DB_FILE; tests/test_shared_data.py keeps the two equal).
+DEPOSITS_DB_FILE = 'deposits.sqlite'
 FOLDER_RE = re.compile(r'^(?P<basename>[^/@]+)@(?P<sha12>[0-9a-f]{12})-(?P<digest>[0-9a-f]{8})$')
 LAYER_RE = re.compile(r'^\.layer\.[A-Za-z0-9_][A-Za-z0-9_.\-]*\.(?:by_gene|by_cell)\.parquet$')
 #: per-dataset files that travel with a shared dataset (never the .md, .h5ad.mus, locks, WAL or sentinels)
@@ -611,24 +613,32 @@ class DropResult:
 def pending_reuse(cfg: Optional[Dict[str, Any]], keys: Iterable[str]) -> List[Tuple[str, str]]:
     """``[(deposit id, key)]`` of the pending deposits (still uploading, or uploaded and not yet live or
     rejected) that copy one of ``keys`` in as a reused published file (``method: reuse``)."""
+    # Read deposits.sqlite directly, read-only: importing dataset_deposit pulls in numpy and the ingest
+    # pipeline, which the ant-shared script header does not carry (a host run then fails on the import).
+    import sqlite3  # noqa: PLC0415
+
     import config as config_module  # noqa: PLC0415
-    from dataset_deposit import DepositStore  # noqa: PLC0415
     keys = sorted(set(keys))
     if not keys:
         return []
-    store = DepositStore.open_if_exists(config_module.get_ingest_state_dir(cfg, create=False))
-    if store is None:
+    db_path = Path(config_module.get_ingest_state_dir(cfg, create=False)) / DEPOSITS_DB_FILE
+    if not db_path.exists():
         return []
+    placeholders = ', '.join('?' * len(keys))
+    sql = (f"SELECT f.deposit_id, f.staging_key FROM files f JOIN deposits d ON d.id = f.deposit_id "
+           f"WHERE f.method = 'reuse' AND f.staging_key IN ({placeholders}) AND (d.state IN "
+           f"('uploading', 'completing') OR (d.state = 'uploaded' AND COALESCE(d.watch_state, '') NOT IN "
+           f"('live', 'rejected')))")
     try:
-        placeholders = ', '.join('?' * len(keys))
-        rows = store._rows(
-            f"SELECT f.deposit_id, f.staging_key FROM files f JOIN deposits d ON d.id = f.deposit_id "
-            f"WHERE f.method = 'reuse' AND f.staging_key IN ({placeholders}) AND (d.state IN "
-            f"('uploading', 'completing') OR (d.state = 'uploaded' AND COALESCE(d.watch_state, '') NOT IN "
-            f"('live', 'rejected')))", keys)
-    finally:
-        store.close()
-    return sorted((str(row['deposit_id']), str(row['staging_key'])) for row in rows)
+        conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=30)
+        try:
+            rows = conn.execute(sql, keys).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        # Fail closed: a deposits database we cannot read may hold a pending reuse.
+        raise SharedError(f'cannot read {db_path} to check for pending deposits that reuse these keys: {exc}') from exc
+    return sorted((str(deposit_id), str(staging_key)) for deposit_id, staging_key in rows)
 
 
 def drop_own_copy(md_path: Path, store_root: Path, s3: Any, bucket: str, cfg: Optional[Dict[str, Any]] = None,
