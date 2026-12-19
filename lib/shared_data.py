@@ -724,6 +724,7 @@ class Detachment:
     own_prefix: str
     copied: List[str] = field(default_factory=list)
     present: List[str] = field(default_factory=list)   # already below the own prefix with the same content
+    kept: List[str] = field(default_factory=list)      # own objects newer than the folder's file, left alone
 
 
 def _own_copy_matches(head: Optional[Dict[str, Any]], entry: Dict[str, Any]) -> bool:
@@ -760,7 +761,8 @@ def prepare_detach(md_path: Path, store_root: Path, s3: Any, bucket: str, own_pr
     file names the caller is about to push) does not name is copied server side to
     ``<own_prefix><rel_dir>/<name>`` (pinned to the shared object's ETag, metadata carried, checked by HEAD);
     a target that already holds the same size and sha256 is left alone, so a retried push copies nothing
-    twice. A stale pointer (the ``.md`` sha256 moved on) copies the same way only with ``copy_stale``: a
+    twice, and so is a target stored after the folder's file (LastModified): a newer file of this site, which
+    the folder's older one must not replace. A stale pointer (the ``.md`` sha256 moved on) copies the same way only with ``copy_stale``: a
     caller whose new h5ad keeps the matrix (the h5ad merge, an ingest ``update_patch``) passes it, since the
     layer, score and DE files of the folder still fit; any other caller copies nothing (those files belong to
     the old h5ad). An invalid pointer copies nothing. The ``.md`` is not touched here: :func:`finish_detach`
@@ -787,12 +789,32 @@ def prepare_detach(md_path: Path, store_root: Path, s3: Any, bucket: str, own_pr
         if dry_run:
             log(f'  would copy {source} -> {target}')
             continue
-        if _own_copy_matches(_head_or_none(s3, bucket, target), entry):
+        own_head = _head_or_none(s3, bucket, target)
+        if _own_copy_matches(own_head, entry):
             detachment.present.append(target)
+            continue
+        if _written_after(own_head, _head_or_none(s3, bucket, source)):
+            # written below the own prefix after the folder was: a newer file of this site (a pusher that
+            # ran while the pointer was live, a data update whose pointer went stale before the merge), never
+            # replaced by the folder's older one
+            log(f'  kept {target}: newer than {source}')
+            detachment.kept.append(target)
             continue
         _copy_to_own(s3, bucket, source, target, entry)
         detachment.copied.append(target)
     return detachment
+
+
+def _written_after(own_head: Optional[Dict[str, Any]], shared_head: Optional[Dict[str, Any]]) -> bool:
+    """The own object was stored after the shared one (both LastModified known; the same store's clock)."""
+    own_time = (own_head or {}).get('LastModified')
+    shared_time = (shared_head or {}).get('LastModified')
+    if own_time is None or shared_time is None:
+        return False
+    try:
+        return own_time > shared_time
+    except TypeError:
+        return False
 
 
 def _raw_pointer(md_path: Path) -> Optional[str]:

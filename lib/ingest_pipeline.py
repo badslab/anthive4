@@ -1874,6 +1874,8 @@ class Pipeline:
         kwargs: Dict[str, Any] = {'ExtraArgs': {'Metadata': metadata}}
         if config is not None:
             kwargs['Config'] = config
+        import s3_gate  # noqa: PLC0415
+        s3_gate.check_write(self.s3, self.config.bucket, key)      # never below _shared/ or another site's prefix
         self.s3.upload_file(str(path), self.config.bucket, key, **kwargs)
 
     def _verify_catalog(self, item: Item, store_h5ad: Path, sha: str, outcome: Outcome) -> bool:
@@ -2114,8 +2116,9 @@ class Pipeline:
         try:
             from catalog_manifest import write_manifest  # noqa: PLC0415
 
-            write_manifest(self.config.store_root, self.s3, self.config.bucket, prefix=self.config.catalog_prefix)
-        except Exception as exc:  # noqa: BLE001
+            write_manifest(self.config.store_root, self.s3, self.config.bucket, prefix=self.config.catalog_prefix,
+                           strict_records=True)
+        except Exception as exc:  # noqa: BLE001 - a failed site registration lands here too (shared bucket)
             outcome.warnings.append(f'catalog manifest refresh failed: {exc}')
 
     def _ingest_de(self, item: Item, outcome: Outcome, store_dir: Path, work: Path) -> None:

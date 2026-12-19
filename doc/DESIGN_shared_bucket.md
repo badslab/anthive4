@@ -58,6 +58,18 @@ takes the caller's roots as they are; the foreign prefixes and `_shared/` are re
 Without a caller's roots, such a gate counts only the deposit roots (incoming and its staging folder) as its
 own, never the bucket root.
 
+The catalog prefix counts as the site's own only while no other registry object names it, or a folder above
+it, as its `s3.prefix` (`own_prefixes`, `claimed_by_another_site`). A catalog prefix copied from another site's
+config therefore never makes that site's keys deletable, and the site's registration fails on it (`ant
+write-manifest` exits 1, `ant-stack check` fails `shared_catalog_prefix_taken`).
+
+`check_write(key)` is the gate's rule for plain writes (uploads, puts, copy targets): it refuses a malformed key,
+a key below `_shared/` and a key below another registered site's prefix (the longer prefix owns a key, as for
+deletes). An unreadable registry does not stop a write; it is logged. The dataset pushers call it before every
+upload: `ant sync push` (prints `[REFUSED]` and goes on), the ingest pipeline's catalog push and the h5ad merge.
+Other writers (artefacts, library, deposits, manifests) build their keys from the site's own prefixes and do
+not call it.
+
 `GateRefused` is a `PermissionError` with `code = 'S3GateRefused'` and a botocore-style `response`, so the
 callers' existing error-code helpers log it like an S3 error and go on. Batch deletes check every key before
 the first call, so one refused key deletes nothing.
@@ -184,7 +196,10 @@ The detach has two phases, so a failed or killed push never leaves a `.md` that 
    `<own prefix><rel_dir>/<name>`: server side, pinned to the shared object's ETag, with the object's metadata
    given explicitly and `MetadataDirective: REPLACE` (a managed multipart copy above 5 GiB does not carry
    metadata with `COPY`), checked by HEAD for size and sha256. A target that already holds the same size and
-   sha256 is left alone, so a retry copies nothing twice. The `.md` is not touched.
+   sha256 is left alone, so a retry copies nothing twice. So is a target stored after the folder's file
+   (LastModified of both, the same store's clock): a newer file of the site, for example a DE sidecar pushed
+   while the pointer was live, or the layer files of a data update whose pointer went stale before a merge
+   with `copy_stale`; the folder's older file never replaces it (QA 2026-12-19). The `.md` is not touched.
 2. `shared_data.finish_detach(detachment, ...)` runs after the pusher uploaded and verified the files it
    replaces. It removes `shared_folder` from the `.md`, only when the `.md` still names the folder the first
    phase saw, and restamps the `.h5ad.mus` s3 block when the pusher has not.
@@ -256,7 +271,8 @@ single site with no shared datasets writes only its registry record.
 - Sweep. A folder whose mark is at least `gc_grace_days` old (default 30) is deleted, manifest first. The
   registry and every list are read again right before the deletes; a folder named again, or released again
   within the grace period, is kept. The folder is listed again for the delete, so a key written since the
-  first listing goes too.
+  first listing goes too. Only the folder's own objects go: a deeper folder below it (a store folder named like a shared
+  folder) is judged on its own.
 - Fail closed. Nothing is marked or swept when the registry cannot be read, when no site is registered, or
   when a registered site's list is missing, names another site, or is older than `refs_max_age_days`
   (default 7). A malformed pending file stops the gc until someone looks.

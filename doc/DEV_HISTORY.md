@@ -388,6 +388,28 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
   `publish` keeps the own copies; `ant shared drop-own-copy` removes them. ant-sync sees inactive shared
   datasets. The gc moves a mark to a site's latest `released` time and lists a folder again before the sweep.
   The manifest holds only content (names, sizes, sha256s); per-site data moved to `_publisher.<site_id>.json`.
+- QA of the shared bucket after 2.52.2 (2026-12-19, not yet released): three sites (prefixes `a/`, `b/` and the
+  root) on a local MinIO ran publish, adopt (hard links and download), drop-own-copy, an annotation on an adopted
+  duckdb, the push that detaches, pull, evict, a gc through its grace period with a site adopting between mark
+  and sweep, forget-site, an unreadable registry, a taken site id, `ant ingest prune --include-catalog-orphans`
+  on a prefixed and a root site, `delete_consumed` with another site's incoming prefix, two sites publishing one
+  folder at once through a client that drops `IfNoneMatch` (Hetzner), a publish failing at the manifest and at
+  the reference list, a push killed in the middle of the detach and racing adopt / drop-own-copy / push / detach;
+  after every step the other sites' objects were listed and compared (ETag, size, LastModified). The run is
+  `tests/test_shared_bucket_minio.py` (skips without a MinIO binary, `ANTHIVE_MINIO_BIN`). Fixed, each with a
+  regression test: the orphan scan of `ant ingest prune --include-catalog-orphans` counted every artefact file
+  (S3 only) and the S3 files of catalogued datasets that are not local (evicted, never pulled in priority mode, a
+  dangling overflow symlink) as orphans and deleted them, and with that flag the prune ledger was never cleared,
+  so later prunes deleted newer uploads to the same incoming keys (`bin/ingest/ant-ingest`); the copy phase of
+  the detach overwrote own files newer than the folder's with the folder's older ones (`prepare_detach` keeps an
+  own object stored after the folder's); a catalog prefix equal to another site's prefix made that site's keys
+  deletable (`S3Gate.own_prefixes`, registration refused, `check` problem `shared_catalog_prefix_taken`); the
+  dataset pushers wrote below another site's prefix when a root site's store had a folder of that name
+  (`S3Gate.check_write` in ant-sync push, the pipeline's catalog push and the h5ad merge); the gc sweep deleted
+  a deeper shared folder below the swept one; `ant_s3` took `ANT_S3_PREFIX` or the credentials file's prefix
+  for a root site; the watcher only printed a refused site registration (now an item warning,
+  `write_manifest(strict_records=True)`). `tests/test_s3_gate.py` scans the syntax tree as well: the regex
+  missed `delete_object(Key=..., Bucket=...)`, aliases, `getattr` and the resource API.
 
 ## ant-serve (from bin/api/CLAUDE.md)
 

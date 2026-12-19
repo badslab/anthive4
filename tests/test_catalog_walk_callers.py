@@ -4,8 +4,8 @@
 skipped datasets with generated ids, so fleet tools saw another set of datasets than ant-serve serves (on the
 store of 2026-12-18: 16 inactive datasets plus ``_XX/PFC`` from ``_synapse_raw``). Every tool now uses
 ``h5adstore.iter_catalog_entries``: served datasets by default, inactive ones only where a tool edits or names
-them on purpose (``ant-set-replicate``, ``ant-priority``, ``ant-sync`` priorities, ``ant-migrate-to-parquet``, an
-explicit ``--db-id`` / ``--only``).
+them on purpose (``ant-set-replicate``, ``ant-priority``, ``ant-sync`` priorities, ``ant-migrate-to-parquet``,
+the prune orphan scan of ``ant-ingest``, an explicit ``--db-id`` / ``--only``).
 """
 from __future__ import annotations
 
@@ -23,7 +23,8 @@ import facet_data  # noqa: E402
 #: Callers that keep inactive datasets on purpose (see the module docstring).
 KEEP_INACTIVE = {'bin/meta/ant-set-replicate', 'bin/ops/ant-priority', 'bin/ops/ant-sync',
                  'bin/ingest/ant-migrate-to-parquet', 'bin/annot/ant-derive-disease', 'bin/annot/ant-score-fleet',
-                 'bin/ingest/ant-merge-h5ad'}   # resolves a dataset the caller names
+                 'bin/ingest/ant-merge-h5ad',   # resolves a dataset the caller names
+                 'bin/ingest/ant-ingest'}   # prune's orphan scan: an inactive dataset's files are not orphans
 
 
 def _tools():

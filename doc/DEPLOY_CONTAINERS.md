@@ -1141,9 +1141,15 @@ as foreign, and it refuses every delete while it cannot read that registry or wh
 usable prefix (a prefixed site still deletes below its own prefix then). A site it has never heard of is not
 protected: run `ant-stack ingest -- ant write-manifest` once on every site of the bucket before the first
 delete. Two sites with one `site.name` cannot both register: `ant write-manifest` exits 1 and `check` reports
-`[shared_site_id_taken]`. `check` reads the registry on every S3 site and warns
-(`[shared_registry_unreadable]`) when it cannot. A refused delete is logged with the code `S3GateRefused` and
-the key stays. The sites trust each other's key pairs: the gate stops mistakes in Anthive's own tools, not a
+`[shared_site_id_taken]`. A `datasets.catalog_prefix` that lies below another registered site's prefix (a line
+copied from the other site's file) stops `ant write-manifest` as well and fails `check`
+(`[shared_catalog_prefix_taken]`); the gate never treats that prefix as this site's own. `check` reads the
+registry on every S3 site and warns (`[shared_registry_unreadable]`) when it cannot. A refused delete is logged
+with the code `S3GateRefused` and the key stays. The dataset pushers (`ant sync push`, the watcher's and
+`ant ingest`'s publication, the h5ad merge) also refuse to write a key below `_shared/` or below another
+registered site's prefix (`ant sync push` prints `[REFUSED]` and goes on), so a store folder of a root site that
+is named like another site's prefix cannot write over that site's objects; name no group folder of a root site
+after another site's prefix. The sites trust each other's key pairs: the gate stops mistakes in Anthive's own tools, not a
 person with the keys and the aws command.
 
 #### Setting up several sites on one server and one bucket

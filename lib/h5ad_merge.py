@@ -628,6 +628,8 @@ class H5adMerger:
                                                              'original-mtime': str(int(path.stat().st_mtime))}}}
         if transfer is not None:
             kwargs['Config'] = transfer
+        import s3_gate  # noqa: PLC0415
+        s3_gate.check_write(self.s3, self.bucket, key)      # never below _shared/ or another site's prefix
         self.s3.upload_file(str(path), self.bucket, key, **kwargs)
 
     def _git(self, paths: Sequence[Path], message: str, warnings: List[str]) -> None:

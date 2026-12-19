@@ -302,3 +302,20 @@ def test_tool_header_and_dispatcher():
     text = (REPO / 'bin' / 'ops' / 'ant-shared').read_text()
     assert text.startswith('#!/usr/bin/env -S uv run --quiet --script')
     assert 'dependencies = ["boto3", "pyyaml"]' in text
+
+
+def test_the_sweep_leaves_a_deeper_folder_below_the_swept_one_alone():
+    """QA 2026-12-19: the sweep listed ``<folder>/`` and deleted every key below it, so a referenced folder
+    whose store folder is named like a shared folder (rel_dir ``Lee2025/x@<sha12>-<digest8>``) went too."""
+    s3 = _bucket()
+    nested = FOLDER_B + '/y@' + 'c' * 12 + '-33333333'
+    _folder(s3, nested)
+    _refs(s3, 'sitea', 'siteA/', [FOLDER_A, nested], T0)
+    _run(s3, T0)
+    due = T0 + timedelta(days=31)
+    _refs(s3, 'sitea', 'siteA/', [FOLDER_A, nested], due)
+    _refs(s3, 'siteb', 'siteB/', [], due)
+    swept = _run(s3, due)
+    assert swept.swept == [FOLDER_B]
+    assert not s3.keys(FOLDER_B + '/x.')
+    assert len(s3.keys(nested + '/')) == 3

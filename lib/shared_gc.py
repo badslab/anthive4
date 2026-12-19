@@ -247,8 +247,11 @@ def run(s3: Any, bucket: str, cfg: Optional[Dict[str, Any]] = None, *, apply: bo
         # listed again now: a key written since the first listing (a publisher record, a file of a racing
         # publish) goes too, and the manifest still goes first
         try:
+            # only the folder's own objects: a store folder may itself be named like a shared folder
+            # (``_shared/G/x@<12 hex>-<8 hex>/y@...``), and that deeper folder is judged on its own
             keys = sorted(str(obj['Key']) for page in s3.get_paginator('list_objects_v2').paginate(
-                Bucket=bucket, Prefix=folder + '/') for obj in page.get('Contents') or [])
+                Bucket=bucket, Prefix=folder + '/') for obj in page.get('Contents') or []
+                if '/' not in str(obj['Key'])[len(folder) + 1:])
         except Exception as exc:  # noqa: BLE001
             report.errors.append(f'{folder}: cannot list it again ({exc})')
             continue
