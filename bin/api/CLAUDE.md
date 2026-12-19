@@ -322,6 +322,11 @@ and `lib/config.py` (anthive.yaml loader).
   `ant-stack check` counts with: store-root documents, `static/` documents, `index.md`/`README.md`,
   `_` folders and inactive datasets are never datasets.
 
+- **Dataset status** (2.53, `doc/DESIGN_dataset_status.md`, `lib/dataset_status.py`): read `dataset_agreements` and
+  `dataset_owners` only through `_dataset_status_lists()`. A malformed value is logged once and read as empty lists
+  (every agreement restricted), so a bad config never drops datasets from a metadata load or fails `/stats`.
+  Status is curation only; `access` stays the one enforced switch. Tests: `tests/test_dataset_status*.py`.
+
 - **Facet engine v2**: dataset metadata (`/databases`, info) also carries
   `replicate_unit`, `replicate_column`, `replicate_basis`, `disease_basis` (`_lineage_fields`); the
   facet results serve `r_value`, `k`, `m`, `anchors`, `analysis_level` (see `doc/API_CHANGELOG.md`);

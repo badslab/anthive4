@@ -74,6 +74,7 @@ _SERVE_WANTED = {
     '_IDENTITY_GUARD', '_identity_guard_settings', '_IdentityVoucherGuard',
     # dataset status (doc/DESIGN_dataset_status.md): list filters, collection mix, admin counts
     '_STATUS_FILTER_DESC', '_status_filters', '_collection_status_mix', '_dataset_status_counts',
+    '_DATASET_STATUS_CONFIG_WARNED', '_dataset_status_lists',
 }
 
 
@@ -151,6 +152,7 @@ def _serve(tmp_path: Path, auth_mode: str = 'authelia', requires_auth: bool = Tr
         'get_auth_settings': lambda cfg_arg=None: {'mode': auth_mode, 'admins': set()},
         'get_internal_requires_auth': lambda cfg_arg=None: requires_auth,
         'dataset_access': dataset_access, 'dataset_status_lib': dataset_status, 'parse_md_file': parse_md_file,
+        '_anthive_config_module': config,
         'connection_pool': _FakePool(), 'AnthiveDB': _FakeDb, 'EvictedDatabaseError': RuntimeError,
         'lib_de_storage': _FakeDe, 'time': __import__('time'), 'copy': __import__('copy'), 'ConnectionPool': _FakePool,
         'help_content': help_content, 'get_ui_settings': lambda cfg_arg=None: {},

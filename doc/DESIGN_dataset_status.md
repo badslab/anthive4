@@ -67,19 +67,27 @@ Mark: warn when Synapse (or any restricted) data is put on a public website.
   datasets are visible to anonymous visitors: `auth.mode: none`, or
   `internal_requires_auth: false`, or a restricted dataset with
   `access: public` (the latter is the error above).
-* `ant-stack check` gives the same as a problem for `auth.mode: none` /
-  `internal_requires_auth: false` when the store holds restricted datasets,
-  and as advice on `auth.mode: basic` (shared logins: everyone who has the
-  password sees the data, so the agreement must cover all of them).
+* `ant-stack check` gives the same as a problem
+  (`restricted_data_anonymous`) for `internal_requires_auth: false` when the
+  store holds restricted datasets, and as advice on `auth.mode: none` with
+  private datasets hidden (decision of 2026-12-18: the data stay out of sight,
+  but they sit on a public website) and on `auth.mode: basic` (shared logins:
+  everyone who has the password sees the data, so the agreement must cover
+  all of them). A `dataset_agreements` that is not a mapping or a
+  `dataset_owners` that is not a list fails `check`
+  (`dataset_status_config`); ant-serve logs it and reads the list as empty,
+  so every agreement counts as restricted.
 * `GET /databases` and `/databases/{id}/info` carry the fields; admins see
-  the counts in `GET /catalog/status` (or the existing admin status route).
+  the counts in `GET /stats` (`dataset_status`).
 
 ## Surfaces (AA)
 
 * REST: `/databases` and `/databases/{id}/info` add `visibility`
   (`private`/`public`, derived from `access`), `agreement`,
   `agreement_class`, `agreement_ref`, `owner`. List filters `owner=`,
-  `agreement=`, `visibility=` wherever `access=` is accepted. Collection
+  `agreement=`, `visibility=` on `GET /databases` and `GET /gene_stats_all`
+  (`none` matches a missing owner or agreement; visibility is never missing,
+  so `visibility=none`, like any value but `private` or `public`, is a 422). Collection
   payloads add `owners`, `agreements`, `visibilities` (sorted sets).
   `_METADATA_CACHE_VERSION` bumps.
 * Deposit vocabulary (`/datasets/deposit/vocab`) lists the known agreement
@@ -100,7 +108,7 @@ Mark: warn when Synapse (or any restricted) data is put on a public website.
 
 `ant-status-backfill` (bin/meta) drafts a TSV from the store with the
 evidence per row; Mark reviews it; the same tool then writes the sidecars
-(`.h5ad.mus`, or the group `.env` when the whole group agrees), bumps each
+(each dataset's `.h5ad.mus`; it never writes a group `.env` or `index.md`), bumps each
 `.md` PATCH version with a changelog entry and a caveat stating the status
 decision and its evidence. Also fixes the off-vocabulary `source` values
 (`public` and `CellxGene` become `external`) and the six Wachter2024

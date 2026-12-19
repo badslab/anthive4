@@ -39,8 +39,9 @@ fields and filters; older clients keep working and simply ignore them.
   `_`), `agreement_class` (`open` or `restricted`; an agreement the site does not list is `restricted`, no
   agreement is `null`), `agreement_ref` (free text) and `owner` (normalised lab id), plus `data_use`.
 * New list filters `owner=`, `agreement=`, `visibility=` (comma separated, OR within a filter, AND across;
-  `none` matches a missing value) on `GET /databases` and `GET /gene_stats_all` (which echoes them under
-  `filters`). A visibility other than `private` or `public` is a 422.
+  for `owner` and `agreement`, `none` matches a missing value) on `GET /databases` and `GET /gene_stats_all`
+  (which echoes them under `filters`). A visibility is never missing: any value other than `private` or
+  `public`, `none` included, is a 422.
 * `GET /collections` rows and `GET /groups/{id}` add `owners`, `agreements`, `visibilities`: the sorted
   distinct values of the collection's datasets the caller sees.
 * `GET /stats` adds `dataset_status` for admins: counts by visibility, agreement, agreement_class and owner,
@@ -51,7 +52,9 @@ fields and filters; older clients keep working and simply ignore them.
   keys join `access` and `license` as keys an update never changes without an admin. New check
   `access.agreement` in `ant ingest-check`.
 * MCP: `search_datasets` takes `owner`, `agreement`, `visibility` and prints a status line per dataset;
-  `get_dataset_info` prints it too.
+  `get_dataset_info` prints it too. `list_collections` and `get_collection` show each collection's status mix
+  (visibilities, agreements, owners of the datasets the caller sees); `catalog_stats` shows admins the
+  `dataset_status` block of `GET /stats`.
 * ant-serve logs a warning at start and rescan when restricted datasets sit on a site without login or with
   `internal_requires_auth: false`, and an error per `access: public` dataset with a restricted agreement.
 * Config: `dataset_agreements` (agreement to class) and `dataset_owners`; env `ANTHIVE_DATASET_AGREEMENTS`,

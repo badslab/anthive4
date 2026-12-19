@@ -1761,8 +1761,12 @@ datasets without a login (`auth.internal_requires_auth: false`), and fails
 `auth.mode: none` with internal datasets hidden, the same id is advice: the
 data stay out of sight, but they sit on a public website. On `auth.mode: basic`
 it warns (`restricted_data_shared_logins`): everyone with a shared password
-sees the data, so the agreement must cover all of them. The
-api logs the same at every start and rescan.
+sees the data, so the agreement must cover all of them. A `dataset_agreements`
+that is not a mapping or a `dataset_owners` that is not a list fails `check`
+(`dataset_status_config`). At every start and rescan the api logs a warning
+when restricted datasets sit on a site without login or with
+`internal_requires_auth: false`, and an error for each restricted dataset with
+`access: public`.
 
 ### Cache warm-up after a start
 

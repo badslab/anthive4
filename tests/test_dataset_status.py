@@ -237,7 +237,7 @@ def test_scan_logs_restricted_data_visible_without_login(serve, caplog, auth_mod
 def test_cache_version_bumped_and_metadata_keys_present():
     source = (REPO_ROOT / 'bin' / 'api' / 'ant-serve').read_text()
     assert '_METADATA_CACHE_VERSION = 10' in source
-    assert "**dataset_status_lib.status_summary(ann, get_config())" in source
+    assert "**dataset_status_lib.status_summary(ann, agreements=_dataset_status_lists()[0])" in source
 
 
 # ── MCP ──────────────────────────────────────────────────────────────────────
@@ -355,12 +355,12 @@ def test_deposit_vocab_lists_the_status_values():
 def test_deposit_sidecar_status_findings():
     import dataset_deposit
     check = dataset_deposit._sidecar_status_findings
-    errors, warnings = check({'access': 'public', 'agreement': 'synapse', 'owner': 'holstege'}, update=False)
+    errors, warnings = check({'access': 'public', 'agreement': 'synapse', 'owner': 'holstege'})
     assert len(errors) == 1 and 'synapse' in errors[0] and warnings == []
-    errors, warnings = check({'access': 'internal', 'agreement': 'ukdri', 'owner': 'de_jager'}, update=False)
+    errors, warnings = check({'access': 'internal', 'agreement': 'ukdri', 'owner': 'de_jager'})
     assert errors == [] and len(warnings) == 2
-    assert check({}, update=False) == ([], [])                    # missing values are holds, said elsewhere
-    assert check({'agreement': 'synapse'}, update=True) == ([], [])   # an update without access keeps the store's
+    assert check({}) == ([], [])                                  # missing values are holds, said elsewhere
+    assert check({'agreement': 'synapse'}) == ([], [])            # an update without access keeps the store's
 
 
 def test_guarded_sidecar_keys_stop_an_update():

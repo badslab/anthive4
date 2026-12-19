@@ -465,6 +465,31 @@ def test_gene_stats_all_excludes_secondaries(serve):
     assert everything['results'][0]['stats'][0]['cross_db_cv'] != cv_primary
 
 
+def test_gene_stats_all_status_filters(serve):
+    """Dataset status filters (2.53.0): normalised, OR within, ``none`` for a missing value, echoed under
+    ``filters``; a visibility other than private or public is a 422."""
+    client, namespace = serve
+    cache = namespace['registry'].metadata_cache
+    cache['G1/PRI'].update(owner='de_strooper', agreement='synapse', visibility='private')
+    cache['G2/ONE'].update(owner=None, agreement=None, visibility='public')
+
+    def answer(**params):
+        response = client.get('/gene_stats_all', params={'genes': 'APOE', **params})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    data = answer(owner='De Strooper')
+    assert {r['db_id'] for r in data['results']} == {'G1/PRI'}
+    assert data['filters']['owner'] == ['de_strooper'] and data['filters']['agreement'] is None
+    assert {r['db_id'] for r in answer(agreement='none')['results']} == {'G2/ONE'}
+    assert {r['db_id'] for r in answer(visibility='PUBLIC')['results']} == {'G2/ONE'}
+    assert answer(visibility='public,private')['filters']['visibility'] == ['private', 'public']
+    assert answer(agreement='mta')['results'] == []
+    for bad in ('none', 'internal'):
+        response = client.get('/gene_stats_all', params={'genes': 'APOE', 'visibility': bad})
+        assert response.status_code == 422 and 'private or public' in response.json()['detail']
+
+
 def test_serve_registers_donor_groups_and_lineage():
     source = SERVE_PATH.read_text()
     assert '@app.get("/donor-groups"' in source

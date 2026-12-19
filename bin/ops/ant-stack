@@ -3125,8 +3125,30 @@ def restricted_data_problems(site: dict, restricted: list[str] | None, public: l
     return out
 
 
+def dataset_status_config_problems(site: dict) -> list[str]:
+    """A ``dataset_agreements`` (a mapping) or ``dataset_owners`` (a list) of the wrong type under ``anthive:``
+    in site.yaml. The api would treat it as empty lists (every agreement restricted), the deposit route would
+    refuse deposits with it: stop it at `check`."""
+    if str(REPO / 'lib') not in sys.path:
+        sys.path.insert(0, str(REPO / 'lib'))
+    import config as anthive_config  # noqa: PLC0415  (pure python, yaml only)
+    out: list[str] = []
+    block = site.get('anthive') or {}
+    for reader in (anthive_config.get_dataset_agreements, anthive_config.get_dataset_owners):
+        try:
+            reader(block)
+        except anthive_config.ConfigError as exc:
+            out.append(Problem(f"anthive: {str(exc).replace('ERROR: [Config] ', '')} (site.yaml)",
+                               id='dataset_status_config'))
+    return out
+
+
 def _check_dataset_status(site: dict) -> list[str]:
-    """restricted_data_problems for the site's store (doc/DESIGN_dataset_status.md)."""
+    """restricted_data_problems for the site's store (doc/DESIGN_dataset_status.md), after the type check of the
+    two config keys (``dataset_status_config_problems``; with a bad key the store is not read)."""
+    config_problems = dataset_status_config_problems(site)
+    if config_problems:
+        return config_problems
     store = site['_h5adstore']
     if not store or not store.is_dir():
         return restricted_data_problems(site, None, None)

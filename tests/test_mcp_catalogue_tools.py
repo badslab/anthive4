@@ -43,7 +43,7 @@ def _load(responses: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Tuple[str, Di
         if isinstance(node, ast.AsyncFunctionDef) and node.name in TOOLS:
             node.decorator_list = []
             body.append(node)
-        elif isinstance(node, ast.FunctionDef) and node.name == '_q':
+        elif isinstance(node, ast.FunctionDef) and node.name in ('_q', '_collection_status_text'):
             body.insert(0, node)
         elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '_ARTEFACT_KINDS'
                                                   for t in node.targets):

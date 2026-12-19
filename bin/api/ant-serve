@@ -1454,7 +1454,7 @@ class DatabaseRegistry:
         ``internal_requires_auth: false``, one error per ``access: public`` dataset with a restricted
         agreement. Never fails the scan."""
         try:
-            agreements = dataset_status_lib.known_agreements(get_config())
+            agreements, _owners = _dataset_status_lists()
             for meta in cache.values():
                 if isinstance(meta, dict):
                     meta['visibility'] = dataset_status_lib.visibility(meta)
@@ -1764,7 +1764,7 @@ class DatabaseRegistry:
             # Dataset status (doc/DESIGN_dataset_status.md): visibility private | public (from access),
             # agreement + agreement_ref + owner normalised, agreement_class from the site's
             # dataset_agreements (set again at every scan by _apply_dataset_status, cached entries included).
-            **dataset_status_lib.status_summary(ann, get_config()),
+            **dataset_status_lib.status_summary(ann, agreements=_dataset_status_lists()[0]),
             'top_genes':        file_metadata.get('top_genes'),
             'top_cat':          file_metadata.get('top_cat'),
             'top_num':          file_metadata.get('top_num'),
@@ -2676,6 +2676,30 @@ def _access_settings() -> Dict[str, Any]:
             auth_mode = 'none'
         _ACCESS_SETTINGS.update(requires_auth=get_internal_requires_auth(), auth_mode=auth_mode)
     return _ACCESS_SETTINGS
+
+
+_DATASET_STATUS_CONFIG_WARNED: set = set()
+
+
+def _dataset_status_lists() -> Tuple[Dict[str, str], List[str]]:
+    """(known agreements with their class, known owners) of the site (doc/DESIGN_dataset_status.md).
+
+    A malformed ``dataset_agreements`` or ``dataset_owners`` is logged once and read as empty lists: every
+    stated agreement then counts as restricted (fail closed). The status is curation: a config mistake there
+    must never make the metadata loads fail and empty the catalogue."""
+    lists: List[Any] = []
+    cfg = get_config()
+    for reader, empty in ((dataset_status_lib.known_agreements, {}), (dataset_status_lib.known_owners, [])):
+        try:
+            lists.append(reader(cfg))
+        except _anthive_config_module.ConfigError as exc:
+            message = str(exc)
+            if message not in _DATASET_STATUS_CONFIG_WARNED:
+                _DATASET_STATUS_CONFIG_WARNED.add(message)
+                log.error("dataset status: %s; treating the list as empty (every agreement counts as "
+                          "restricted)", message)
+            lists.append(empty)
+    return lists[0], lists[1]
 
 
 def _caller_sees_internal(request: Request) -> bool:
@@ -18938,9 +18962,7 @@ _CATALOG_STATS_CACHE: Dict[Tuple, Tuple[float, Dict[str, Any]]] = {}
 def _dataset_status_counts(databases: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Admin view of the dataset status: counts by visibility, agreement, agreement class and owner, the
     number of datasets per finding code, and the db_ids with the error ``public_restricted``."""
-    cfg = get_config()
-    agreements = dataset_status_lib.known_agreements(cfg)
-    owners = dataset_status_lib.known_owners(cfg)
+    agreements, owners = _dataset_status_lists()
     findings: Dict[str, int] = {}
     public_restricted: List[str] = []
     for db in databases:

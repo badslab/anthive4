@@ -104,6 +104,14 @@ def test_agreement_class_falls_back_and_unknown_is_restricted():
     assert browser.dataset_status({})['agreement_class'] == ''
 
 
+def test_list_valued_status_fields_are_joined():
+    """A sidecar list (two refs, two owners) reads as one line; blank items drop out."""
+    status = browser.dataset_status({'agreement': 'synapse', 'agreement_ref': ['syn1', ' ', 'syn2'],
+                                     'owner': ['voet', None]})
+    assert status['agreement_ref'] == 'syn1, syn2' and status['owner'] == 'voet'
+    assert browser.owner_label(['de_strooper', '']) == 'De Strooper'
+
+
 def test_collection_status_counts_with_not_set_last():
     mix = browser.collection_status([{'access': 'internal', 'owner': 'holstege'}, {'access': 'public'},
                                      {'access': 'internal', 'owner': 'holstege', 'agreement': 'vib'}])

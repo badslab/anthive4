@@ -806,18 +806,16 @@ def dataset_status_for_vocab() -> Dict[str, Any]:
     }
 
 
-def _sidecar_status_findings(sidecar: Mapping[str, Any], update: bool) -> Tuple[List[str], List[str]]:
+def _sidecar_status_findings(sidecar: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
     """(errors, warnings) of a deposited sidecar's status keys. ``access=public`` with a restricted or unlisted
-    agreement is an error (refused at complete). The missing agreement and owner are reported as holds by the
-    caller; an update only checks the keys its sidecar states (the store's values stay)."""
+    agreement is an error (refused at complete); it needs ``access=public`` in the sidecar itself. The missing
+    agreement and owner are reported as holds by the caller (a new dataset) or kept from the store (an update,
+    whose changed status keys the watcher stops for an admin: ``GUARDED_SIDECAR_KEYS``)."""
     errors: List[str] = []
     warnings: List[str] = []
     for finding in dataset_status.findings(sidecar):
-        code = finding['code']
-        if code in ('agreement_missing', 'owner_missing', 'open_without_license'):
+        if finding['code'] in ('agreement_missing', 'owner_missing', 'open_without_license'):
             continue        # said by the holds (agreement_unknown, owner_unknown, licence_unknown) or kept by an update
-        if update and code == 'public_restricted' and not sidecar.get('access'):
-            continue
         (errors if finding['level'] == dataset_status.ERROR else warnings).append(finding['message'])
     return errors, warnings
 
@@ -2079,7 +2077,7 @@ class DepositService:
                                 + ', '.join(found['missing_required']))
             for message in found.get('invalid_controlled') or []:
                 warnings.append(f'outside the vocabulary: {message}')
-        status_errors, status_warnings = _sidecar_status_findings(sidecar, update=bool(record.get('update_of')))
+        status_errors, status_warnings = _sidecar_status_findings(sidecar)
         return errors + status_errors, warnings + status_warnings
 
     def complete(self, identity: Identity, deposit_id: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
