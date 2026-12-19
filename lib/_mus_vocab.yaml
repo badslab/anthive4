@@ -162,6 +162,7 @@ vocabulary:
     - 10x_chromium_3p_v3
     - 10x_chromium_5p
     - 10x_chromium             # use only when chemistry/version unknown
+    - 10x_flex                 # Fixed RNA Profiling (Flex): probe-based, fixed cells or nuclei
     - 10x_multiome             # joint RNA + ATAC
     - 10x_visium               # spatial — gene expression
     - 10x_xenium               # spatial — imaging
