@@ -292,6 +292,25 @@
 {%- if is_secondary -%}<span class="badge-secondary" title="Secondary dataset. Contains cells that also appear in other deposits (re-aggregated collection). Do not double-count if pooling with other datasets.">(2)</span>{%- endif -%}
 {%- endmacro %}
 
+{# Access tier badge and PI chip (since 2.54.0, doc/DESIGN_dataset_status.md "Access tier"): the one badge
+   component for every place a dataset or collection appears. The text label is always shown (never colour
+   alone); a click, tap or Enter opens the one-line meaning with a link to the help topic (base.html bubble,
+   SELECTOR includes .tier-badge and .pi-chip). The JS twin for script-built rows is window.antTier in base.html.
+   tier_badge(tier, n=None, small=False, id=None): n prefixes a count ("3 Private") on collection mixes.
+   pi_chip(label, n=None, small=False, id=None): "PI: De Strooper"; an empty label reads "PI: unknown" as a warning. #}
+{% macro tier_badge(tier, n=None, small=False, id=None) -%}
+{%- set _t = tier if tier in tier_labels else 'private' -%}
+<span class="tier-badge tier-{{ _t }}{{ ' tier-sm' if small }}"{% if id %} id="{{ id }}"{% endif %} data-tier="{{ _t }}" title="{{ tier_tips[_t] }}{% if n %} {{ n }} dataset{{ '' if n == 1 else 's' }}.{% endif %}" data-help-topic="dataset-status">{% if n %}<span class="tier-n">{{ n }}</span> {% endif %}{{ tier_labels[_t] }}</span>
+{%- endmacro %}
+
+{% macro pi_chip(label, n=None, small=False, id=None) -%}
+{%- if label -%}
+<span class="pi-chip{{ ' pi-sm' if small }}"{% if id %} id="{{ id }}"{% endif %} title="{{ pi_tip }}{% if n %} {{ n }} dataset{{ '' if n == 1 else 's' }}.{% endif %}" data-glossary="pi"><span class="pi-k">PI:</span> {{ label }}{% if n %} <span class="pi-n">({{ n }})</span>{% endif %}</span>
+{%- else -%}
+<span class="pi-chip pi-unknown{{ ' pi-sm' if small }}"{% if id %} id="{{ id }}"{% endif %} title="{{ pi_unknown_tip }}{% if n %} {{ n }} dataset{{ '' if n == 1 else 's' }}.{% endif %}" data-glossary="pi"><span class="pi-k">PI:</span> unknown{% if n %} <span class="pi-n">({{ n }})</span>{% endif %}</span>
+{%- endif -%}
+{%- endmacro %}
+
 {# col_label(name): display transform for obs column names.
 
    facet (ant_*) columns render as a bold stripped label plus a subdued

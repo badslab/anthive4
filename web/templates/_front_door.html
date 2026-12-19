@@ -1,6 +1,7 @@
 {# Shared pieces of the front door, the search results and the browse pages (2026-10-26; preview views
    search, browse-disease, browse-celltype; front-door approved 2026-10-27). The look follows the collection list (index.html):
    one wide rounded search box, plain rows, muted metadata. #}
+{% from "_macros.html" import tier_badge, pi_chip %}
 
 {% macro fd_styles() -%}
 <style>
@@ -50,6 +51,7 @@
   .fd-list .m { font-size: 12.5px; color: var(--text-muted); margin-top: 2px; line-height: 1.5; }
   .fd-list .m .sep { margin: 0 6px; color: #c4c9cf; }
   .fd-list .why { font-size: 11.5px; color: #8a929b; }
+  .fd-list .fd-status { margin-top: 3px; }
   .fd-passages { list-style: none; margin: 5px 0 2px; padding: 0 0 0 10px; border-left: 2px solid var(--border-light); }
   .fd-passages li { padding: 2px 0; border: 0; font-size: 12.5px; line-height: 1.5; color: #374151; }
   .fd-list .fd-passages li:hover { background: transparent; }
@@ -100,6 +102,8 @@
     {%- if row.n_cells %}<span class="sep">·</span><span>{{ format_count(row.n_cells) }} {{ 'cells' }}</span>{% endif -%}
     {%- if row.designation == 'reanalysis' %}<span class="sep">·</span><span title="These cells are also served by another dataset">reanalysis</span>{% endif -%}
   </div>
+  {#- access tier badge + PI chip (API 2.54: access_tier, owner); nothing from an older API #}
+  {%- if row.access_tier %}<div class="fd-status tier-row">{{ tier_badge(row.access_tier, small=True) }}{{ pi_chip(row.owner|owner_label, small=True) }}</div>{% endif %}
   {%- if row.matched %}<div class="why">found in {{ row.matched|join(', ') }}</div>{% endif %}
 </li>
 {%- endmacro %}

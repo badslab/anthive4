@@ -210,4 +210,24 @@ terms:
 - slug: dataset-status
   term: Dataset status
   definition_html: |
-    Three facts shown at the top of every dataset page. Private or public says who may see the dataset on this site (private data is for the people who sign in; public data may be shared). The agreement names the terms the data is held under: open licence, CellxGene, Synapse DUA, VIB owned, KU Leuven (KU Leuven owned data) or MTA; all but the first two are restricted. The owner is the lab that answers for the data on this site. "not set" means a part is not recorded yet. More in <a href="#dataset-status">Dataset status</a>.
+    The facts shown at the top of every dataset page: the access tier badge (Public, Internal or Private), the PI whose lab owns the data, and the agreement, the terms the data is held under (open licence, CellxGene, Synapse DUA, VIB owned, KU Leuven or MTA; all but the first two are restricted). "not set" means the agreement is not recorded yet. More in <a href="#dataset-status">Public, Internal, Private and the PI</a>.
+- slug: access-tier
+  term: Access tier
+  definition_html: |
+    The badge on every dataset and collection that says how freely you may share the data: <a href="#glossary-tier-public">Public</a>, <a href="#glossary-tier-internal">Internal</a> or <a href="#glossary-tier-private">Private</a>. It follows from who may see the dataset and the agreement it is held under; it is never set by hand. It describes the terms and does not decide who sees what. More in <a href="#dataset-status">Public, Internal, Private and the PI</a>.
+- slug: tier-public
+  term: Public (access tier)
+  definition_html: |
+    Open to anyone, also to visitors who do not sign in. You may show and share the data outside the lab. The green badge.
+- slug: tier-internal
+  term: Internal (access tier)
+  definition_html: |
+    The lab's own data, or openly licensed data that the site keeps to the people who sign in. Fine to discuss inside the lab; often unpublished, so keep the data and results inside the lab until publication. The amber badge.
+- slug: tier-private
+  term: Private (access tier)
+  definition_html: |
+    Data from other groups held under an agreement, such as a Synapse data use agreement or a material transfer agreement, or data whose terms are not recorded yet. Do not share it outside this site, and read the agreement before you show results from it. The red badge.
+- slug: pi
+  term: PI (data owner)
+  definition_html: |
+    The principal investigator whose lab owns the data and answers for it on this site, shown as "PI: De Strooper" next to the access tier badge. Ask that lab about the data and about sharing it. For data from other groups it is the lab that brought it in. "PI: unknown" means no PI is recorded yet.

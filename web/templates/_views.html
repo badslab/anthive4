@@ -774,8 +774,9 @@ window.antViews = window.antViews || (function () {
     var card = db.card || {};
     var cat = CATEGORIES[db.category];
     var details = [cat && db.category !== 'unclassified' ? cat.label : '', db.modality, card.organism, card.tissue, card.region, card.disease, card.technology,
-                   db.n_cells != null ? compact(db.n_cells) + (db.category === 'bulk' ? ' samples' : ' cells') : '', card.access && card.access !== 'public' ? 'private' : ''].filter(Boolean);
-    return '<div class="vx-card-title">' + esc(db.title || dbId) + '</div>' +
+                   db.n_cells != null ? compact(db.n_cells) + (db.category === 'bulk' ? ' samples' : ' cells') : ''].filter(Boolean);
+    var tierLine = (db.tier && window.antTier) ? '<div class="vx-card-line tier-row">' + window.antTier.badge(db.tier, { small: true }) + window.antTier.pi(db.pi, { small: true }) + '</div>' : '';
+    return '<div class="vx-card-title">' + esc(db.title || dbId) + '</div>' + tierLine +
       (card.basename ? '<div class="vx-card-line">' + esc(card.basename) + '</div>' : '') +
       '<div class="vx-card-line">' + esc([card.collection, dbId].filter(Boolean).join(' / ')) + '</div>' +
       (card.authors ? '<div class="vx-card-line">' + esc(card.authors + (card.year ? ', ' + card.year : '')) + '</div>' : '') +
@@ -785,7 +786,10 @@ window.antViews = window.antViews || (function () {
     var shown = maxLength && text.length > maxLength ? text.slice(0, maxLength - 2) + '...' : text;
     if (String(dbId).indexOf('pool:') === 0) return '<span class="vx-ds-name">' + esc(shown) + ' <span class="muted">' + esc(dbId) + '</span></span>';
     // the whole label (name and muted id) is one link; the card opens on hover or focus of the link or of the (i) glyph
-    return '<span class="vx-ds-name" data-card="' + esc(dbId) + '"><a href="' + dbLink(dbId) + '"><span class="vx-ds-text">' + esc(shown) + '</span> <span class="vx-ds-id">' + esc(dbId) + '</span></a><span class="vx-ds-i" tabindex="0" role="button" aria-label="Details of ' + esc(text) + '">&#9432;</span></span>';
+    // the access tier badge sits after the link (never inside it: a click on it opens its meaning, not the dataset)
+    var db = DATASETS[dbId];
+    var tier = db && db.tier && window.antTier ? ' ' + window.antTier.badge(db.tier, { small: true }) : '';
+    return '<span class="vx-ds-name" data-card="' + esc(dbId) + '"><a href="' + dbLink(dbId) + '"><span class="vx-ds-text">' + esc(shown) + '</span> <span class="vx-ds-id">' + esc(dbId) + '</span></a><span class="vx-ds-i" tabindex="0" role="button" aria-label="Details of ' + esc(text) + '">&#9432;</span>' + tier + '</span>';
   }
   var cardsReady = false;
   function initCards() {

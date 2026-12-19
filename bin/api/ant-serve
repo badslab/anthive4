@@ -638,7 +638,7 @@ class ConnectionPool:
         }
 
 
-_METADATA_CACHE_VERSION = 10      # bump when the cache format OR the cached metadata payload (keys derived in _load_database_metadata) changes
+_METADATA_CACHE_VERSION = 11     # bump when the cache format OR the cached metadata payload (keys derived in _load_database_metadata) changes
 _METADATA_CACHE_TTL_S3  = 86_400  # 24 h for S3 databases (no local mtime)
 
 
@@ -1448,17 +1448,20 @@ class DatabaseRegistry:
         print(f"Metadata ready: {status}")
 
     def _apply_dataset_status(self, cache: Dict[str, Dict[str, Any]]) -> None:
-        """Set ``agreement_class`` of every entry from the site's ``dataset_agreements`` (a config change
-        counts after a restart or rescan, cached entries included) and log restricted data that visitors
-        without a login can see (doc/DESIGN_dataset_status.md): one warning for a site without login or with
-        ``internal_requires_auth: false``, one error per ``access: public`` dataset with a restricted
-        agreement. Never fails the scan."""
+        """Set ``agreement_class`` and ``access_tier`` of every entry from the site's ``dataset_agreements``
+        and ``dataset_internal_agreements`` (a config change counts after a restart or rescan, cached entries
+        included) and log restricted data that visitors without a login can see (doc/DESIGN_dataset_status.md):
+        one warning for a site without login or with ``internal_requires_auth: false``, one error per
+        ``access: public`` dataset with a restricted agreement. Never fails the scan."""
         try:
-            agreements = dataset_status_lib.known_agreements(get_config())
+            cfg = get_config()
+            agreements = dataset_status_lib.known_agreements(cfg)
+            internal_agreements = dataset_status_lib.known_internal_agreements(cfg)
             for meta in cache.values():
                 if isinstance(meta, dict):
                     meta['visibility'] = dataset_status_lib.visibility(meta)
                     meta['agreement_class'] = dataset_status_lib.agreement_class(meta.get('agreement'), agreements)
+                    meta['access_tier'] = dataset_status_lib.access_tier(meta, agreements, internal_agreements)
             settings = _access_settings()
             report = dataset_status_lib.exposure(cache, settings['auth_mode'], settings['requires_auth'])
         except Exception as exc:  # noqa: BLE001 - status is curation, never a reason to fail a scan
@@ -1762,8 +1765,9 @@ class DatabaseRegistry:
             'access':           ann.get('access'),            # internal | public
             'data_use':         ann.get('data_use'),          # open | controlled
             # Dataset status (doc/DESIGN_dataset_status.md): visibility private | public (from access),
-            # agreement + agreement_ref + owner normalised, agreement_class from the site's
-            # dataset_agreements (set again at every scan by _apply_dataset_status, cached entries included).
+            # access_tier public | internal | private, agreement + agreement_ref + owner normalised,
+            # agreement_class from the site's dataset_agreements (class and tier are set again at every scan
+            # by _apply_dataset_status, cached entries included).
             **dataset_status_lib.status_summary(ann, get_config()),
             'top_genes':        file_metadata.get('top_genes'),
             'top_cat':          file_metadata.get('top_cat'),
@@ -3325,18 +3329,20 @@ def _resolve_collection_dir(group_id: str) -> Tuple[Optional[Path], Optional[str
 
 
 def _collection_status_mix(datasets: List[Dict[str, Any]]) -> Dict[str, List[str]]:
-    """``{owners, agreements, visibilities}`` of a collection: the sorted distinct values of the datasets the
-    caller sees (doc/DESIGN_dataset_status.md); a dataset without an owner or agreement adds nothing."""
+    """``{owners, agreements, visibilities, access_tiers}`` of a collection: the sorted distinct values of the
+    datasets the caller sees (doc/DESIGN_dataset_status.md); a dataset without an owner or agreement adds
+    nothing."""
     def values(key: str) -> List[str]:
         return sorted({str(d.get(key)) for d in datasets if d and d.get(key)})
-    return {'owners': values('owner'), 'agreements': values('agreement'), 'visibilities': values('visibility')}
+    return {'owners': values('owner'), 'agreements': values('agreement'), 'visibilities': values('visibility'),
+            'access_tiers': values('access_tier')}
 
 
 @app.get("/collections", tags=["collections"])
 def list_collections(request: Request,
                      kind: Optional[str] = Query(None, description="datasets or analysis")):
     """Every collection the caller may see: ``{collections: [{group_id, group, title, collection_kind, access,
-    n_datasets, artefacts_count, authors, year, owners, agreements, visibilities}], n_collections}``, ordered by
+    n_datasets, artefacts_count, authors, year, owners, agreements, visibilities, access_tiers}], n_collections}``, ordered by
     group id (REST 2.47; the status lists are the sorted distinct values of the visible datasets).
 
     A dataset collection is listed when the caller sees at least one of its datasets (``n_datasets`` counts
@@ -4088,17 +4094,21 @@ _STATUS_FILTER_DESC = {
              "hyphens are ignored.",
     'agreement': "Comma-separated agreements (e.g. 'synapse,vib'; 'none' = no agreement).",
     'visibility': "Comma-separated visibility: 'private' (access internal) or 'public'.",
+    'access_tier': "Comma-separated access tier: 'public' (open to anyone), 'internal' (the lab's own or openly "
+                   "licensed data kept to this site) or 'private' (third-party data under an agreement, or "
+                   "unknown terms).",
 }
 
 
-def _status_filters(owner: Optional[str], agreement: Optional[str],
-                    visibility: Optional[str]) -> Tuple[Optional[frozenset], Optional[frozenset], Optional[frozenset]]:
-    """The parsed dataset status list filters; 422 for a visibility other than private or public."""
-    filters = tuple(dataset_status_lib.parse_filter(raw) for raw in (owner, agreement, visibility))
-    problem = dataset_status_lib.filter_problem(filters[2])
+def _status_filters(owner: Optional[str], agreement: Optional[str], visibility: Optional[str],
+                    access_tier: Optional[str] = None) -> Tuple[Optional[frozenset], ...]:
+    """The parsed dataset status list filters ``(owner, agreement, visibility, access_tier)``; 422 for a
+    visibility other than private or public and an access tier other than public, internal or private."""
+    filters = tuple(dataset_status_lib.parse_filter(raw) for raw in (owner, agreement, visibility, access_tier))
+    problem = dataset_status_lib.filter_problem(filters[2]) or dataset_status_lib.tier_filter_problem(filters[3])
     if problem:
         raise HTTPException(status_code=422, detail=problem)
-    return filters  # type: ignore[return-value]
+    return filters
 
 
 @app.get("/databases", tags=["databases"])
@@ -4107,6 +4117,7 @@ def list_databases(
     owner: Optional[str] = Query(None, description=_STATUS_FILTER_DESC['owner']),
     agreement: Optional[str] = Query(None, description=_STATUS_FILTER_DESC['agreement']),
     visibility: Optional[str] = Query(None, description=_STATUS_FILTER_DESC['visibility']),
+    access_tier: Optional[str] = Query(None, description=_STATUS_FILTER_DESC['access_tier']),
 ):
     """
     List all available databases with metadata
@@ -4117,18 +4128,19 @@ def list_databases(
     - Cell and gene counts
     - Available layers and embeddings
     - Collection metadata (group, experiment, authors)
-    - Status: `visibility` (private / public, from `access`), `agreement`,
-      `agreement_class` (open / restricted), `agreement_ref`, `owner`
+    - Status: `visibility` (private / public, from `access`), `access_tier`
+      (public / internal / private), `agreement`, `agreement_class`
+      (open / restricted), `agreement_ref`, `owner`
 
-    Use `?refresh=true` to force reload from disk. `owner`, `agreement` and
-    `visibility` filter the list (comma separated, OR within a filter, AND
-    across filters).
+    Use `?refresh=true` to force reload from disk. `owner`, `agreement`,
+    `visibility` and `access_tier` filter the list (comma separated, OR
+    within a filter, AND across filters).
     """
-    owner_f, agreement_f, visibility_f = _status_filters(owner, agreement, visibility)
+    owner_f, agreement_f, visibility_f, tier_f = _status_filters(owner, agreement, visibility, access_tier)
     databases = registry.list_databases(force_refresh=refresh)
-    if owner_f or agreement_f or visibility_f:
+    if owner_f or agreement_f or visibility_f or tier_f:
         databases = [db for db in databases
-                     if dataset_status_lib.matches(db, owner_f, agreement_f, visibility_f)]
+                     if dataset_status_lib.matches(db, owner_f, agreement_f, visibility_f, tier_f)]
     return {
         "databases": databases,
         "total": len(databases)
@@ -4337,7 +4349,7 @@ def get_group_info(request: Request, group_id: str):
     - description: Prose body of index.md (markdown, unrendered)
     - datasets: List of {db_id, title, id} for every dataset in the group
 
-    - owners, agreements, visibilities: sorted distinct status values of the
+    - owners, agreements, visibilities, access_tiers: sorted distinct status values of the
       collection's visible datasets (doc/DESIGN_dataset_status.md)
     - collection_kind: ``datasets`` or ``analysis`` (REST 2.47)
     - artefacts_count: artefacts of the collection (all scopes) the caller sees (REST 2.47)
@@ -5722,6 +5734,7 @@ async def get_gene_stats_all(
     owner: Optional[str] = Query(None, description=_STATUS_FILTER_DESC['owner']),
     agreement: Optional[str] = Query(None, description=_STATUS_FILTER_DESC['agreement']),
     visibility: Optional[str] = Query(None, description=_STATUS_FILTER_DESC['visibility']),
+    access_tier: Optional[str] = Query(None, description=_STATUS_FILTER_DESC['access_tier']),
     include_remote: bool = Query(False, description="Include S3-remote duckdbs (slow). Default false — only locally-resident datasets are queried."),
     refresh: bool = Query(False, description="Bypass the cache; recompute and overwrite cached entries"),
     exclude_secondary: bool = Query(True, description="Leave out secondary datasets (is_secondary: true, reanalyses of cells served elsewhere) so a cell is not counted twice in the cross-dataset numbers. false lists them too, flagged is_secondary."),
@@ -5739,7 +5752,8 @@ async def get_gene_stats_all(
     - `source`: internal, external
     - `access`: internal, public
     - `tissue`: free text, UBERON-aligned where available (e.g. brain)
-    - `owner`, `agreement`, `visibility`: dataset status (private, public), as on `GET /databases`
+    - `owner`, `agreement`, `visibility`, `access_tier`: dataset status (visibility private, public; access
+      tier public, internal, private), as on `GET /databases`
     - `include_remote`: include S3-remote-only datasets (slow). Default off.
     - `exclude_secondary` (default true): secondary datasets (reanalyses of
       cells another dataset serves) are left out of `results` and of
@@ -5786,7 +5800,7 @@ async def get_gene_stats_all(
     source_f = _csv_set(source)
     access_f = _csv_set(access)
     tissue_f = _csv_set(tissue)
-    owner_f, agreement_f, visibility_f = _status_filters(owner, agreement, visibility)
+    owner_f, agreement_f, visibility_f, tier_f = _status_filters(owner, agreement, visibility, access_tier)
 
     def _meta_matches(meta: Dict[str, Any]) -> bool:
         def _has(field, allowed):
@@ -5799,7 +5813,7 @@ async def get_gene_stats_all(
             and _has('source', source_f)
             and _has('access', access_f)
             and _has('tissue', tissue_f)
-            and dataset_status_lib.matches(meta, owner_f, agreement_f, visibility_f)
+            and dataset_status_lib.matches(meta, owner_f, agreement_f, visibility_f, tier_f)
         )
 
     # ── Build the work-list: dbs that survive filters and have a layer ────
@@ -6035,6 +6049,7 @@ async def get_gene_stats_all(
             'owner': sorted(owner_f) if owner_f else None,
             'agreement': sorted(agreement_f) if agreement_f else None,
             'visibility': sorted(visibility_f) if visibility_f else None,
+            'access_tier': sorted(tier_f) if tier_f else None,
             'include_remote': include_remote,
         },
         'cache': {
@@ -18961,7 +18976,7 @@ def catalog_stats(request: Request):
     ``n_genes`` (distinct gene names with precomputed expression statistics in a visible dataset; null without
     the index), ``n_genesets``, ``n_papers`` (null without a library), ``n_artefacts`` (as ``GET /artefacts``
     lists them) and ``recently_updated`` (5 datasets). Access rules of ``GET /databases`` and ``GET /artefacts``.
-    Admins also get ``dataset_status`` (counts by visibility, agreement, agreement_class and owner, datasets per
+    Admins also get ``dataset_status`` (counts by visibility, access_tier, agreement, agreement_class and owner, datasets per
     finding code, the ``public_restricted`` db_ids; doc/DESIGN_dataset_status.md).
     Cached for 5 minutes per access level (internal visible or not, admin or not, hidden datasets).
     Donors are not counted: no reliable cross-dataset donor count exists."""

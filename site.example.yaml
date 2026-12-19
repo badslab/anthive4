@@ -346,4 +346,7 @@ resources:
 #     dataset_agreements: {open: open, cellxgene: open, synapse: restricted, vib: restricted,
 #                          kuleuven: restricted, mta: restricted}
 #     dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit, voet]
+#     # since 2.54.0: the lab's own in-house agreements; private datasets under
+#     # them read Internal, other private datasets read Private
+#     dataset_internal_agreements: [vib, kuleuven]
 anthive: {}

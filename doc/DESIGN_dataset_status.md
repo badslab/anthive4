@@ -43,6 +43,43 @@ A site extends the lists in `site.yaml` under `anthive:` (free-form
 passthrough). The YAML lists replace the defaults, so a site lists the
 full set. An unknown agreement value counts as `restricted` (fail closed).
 
+### Access tier (since 2.54.0)
+
+Agreed with Mark on 2026-12-19 ("go for the 3 badge interface"): the
+interface must make plain what is public, internal and private, and name the
+PI who owns the data. The tier is derived, with no new sidecar key, by
+`lib/dataset_status.access_tier` (the one definition; ant-serve serves it as
+`access_tier`, the web UI and ant-mcp only read that field):
+
+| Tier | Rule | Meaning shown to users |
+| --- | --- | --- |
+| `public` | `access: public`, whatever the agreement | Open to anyone. |
+| `internal` | private, and the agreement is in `dataset_internal_agreements` or its class is `open` | The lab's own or openly licensed data, kept to this site's users. Fine to discuss inside the lab; unpublished. |
+| `private` | private, and the agreement is restricted and not in-house (`synapse`, `mta`, an unlisted value), or there is no agreement | Third-party data under an agreement (a Synapse DUA, an MTA) or of unknown terms. Do not share outside this site; check the agreement before showing results. |
+
+```yaml
+# anthive.default.yaml; env ANTHIVE_DATASET_INTERNAL_AGREEMENTS (comma separated)
+dataset_internal_agreements: [vib, kuleuven]
+```
+
+A missing agreement reads Private on purpose: unknown terms get the careful
+tier. A public dataset with a restricted agreement reads Public, because
+that is what it is; the `public_restricted` error says it is wrong. The
+tier is a label, never a gate: `access` still decides who sees a dataset.
+Values are compared after `normalise`, and the list replaces the default
+(`[]` = no in-house agreements). The PI is the `owner` lab
+(`owner_label` in the web UI: "PI: De Strooper"); a dataset without an
+owner shows "PI: unknown" as a warning.
+
+Surfaces: `access_tier` on `/databases` rows and `/databases/{id}/info`,
+`access_tiers` on collections, the filter `access_tier=` on `/databases`
+and `/gene_stats_all` (422 for other values), counts in the admin
+`/stats`, `search_datasets(access_tier=)` and the status line in ant-mcp
+(tier and PI first). The web UI shows one badge component everywhere a
+dataset or collection appears, and the `/collections` chips Public,
+Internal and Private replace the visibility chips (old `vis=public` maps
+to Public, `vis=private` to Internal and Private).
+
 ## Rules
 
 These are curation checks, not access gates. Everyone with access to a

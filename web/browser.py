@@ -1248,6 +1248,20 @@ _VISIBILITY_TIPS = {
     'private': 'A private dataset is for the people who sign in to this site. Do not pass the data on.',
     'public': 'A public dataset may be shown to anyone and shared outside the lab.',
 }
+# Access tier (since 2.54.0, doc/DESIGN_dataset_status.md "Access tier"): the API's `access_tier`, derived once in
+# lib/dataset_status.access_tier. The web UI only reads it. An older API without the field: public datasets read
+# Public and every other dataset reads Private, the careful tier (never guessed as Internal here).
+ACCESS_TIERS = ('public', 'internal', 'private')
+TIER_LABELS = {'public': 'Public', 'internal': 'Internal', 'private': 'Private'}
+TIER_TIPS = {
+    'public': 'Public. Open to anyone; may be shared outside the lab.',
+    'internal': "Internal. The lab's own or openly licensed data, kept to the people who sign in to this site. "
+                'Fine to discuss inside the lab; unpublished.',
+    'private': 'Private. Third-party data under an agreement (for example a Synapse DUA or an MTA) or of unknown '
+               'terms. Do not share outside this site; check the agreement before you show results.',
+}
+PI_TIP = 'The PI whose lab owns this data and answers for it on this site.'
+PI_UNKNOWN_TIP = ('No PI is recorded for this data yet. Ask the site admin before you use it outside this site.')
 
 
 def _status_text(value: Any) -> str:
@@ -1266,6 +1280,14 @@ def dataset_visibility(db: Dict[str, Any]) -> str:
     """The API's `visibility` when it sends one, else derived from `access`."""
     value = _status_text(db.get('visibility')).lower()
     return value if value in ('private', 'public') else visibility_word(db.get('access'))
+
+
+def dataset_tier(db: Dict[str, Any]) -> str:
+    """The access tier of one dataset: the API's `access_tier`, else public / private from the visibility."""
+    value = _status_text(db.get('access_tier')).lower()
+    if value in ACCESS_TIERS:
+        return value
+    return 'public' if dataset_visibility(db) == 'public' else 'private'
 
 
 def agreement_label(value: Any) -> str:
@@ -1297,7 +1319,11 @@ def dataset_status(db: Dict[str, Any]) -> Dict[str, Any]:
             agreement_tip += f' Its reference is {agreement_ref}.'
     else:
         agreement_tip = 'The terms this dataset is held under are not recorded yet.'
+    tier = dataset_tier(db)
     return {
+        'tier': tier,
+        'tier_label': TIER_LABELS[tier],
+        'tier_tip': TIER_TIPS[tier],
         'visibility': visibility,
         'visibility_label': visibility.capitalize(),
         'visibility_tip': _VISIBILITY_TIPS[visibility],
@@ -1322,14 +1348,28 @@ def _count_labels(labels: List[str]) -> List[Dict[str, Any]]:
                   key=lambda item: (item['label'] == STATUS_NOT_SET, -item['n'], item['label'].lower()))
 
 
+def tier_counts(tiers: List[str]) -> List[Dict[str, Any]]:
+    """[{tier, label, tip, n}] of the tiers present, in the fixed order Public, Internal, Private."""
+    counts: Dict[str, int] = defaultdict(int)
+    for tier in tiers:
+        counts[tier if tier in ACCESS_TIERS else 'private'] += 1
+    return [{'tier': tier, 'label': TIER_LABELS[tier], 'tip': TIER_TIPS[tier], 'n': counts[tier]}
+            for tier in ACCESS_TIERS if counts.get(tier)]
+
+
 def collection_status(dbs: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """The mix of visibility, agreements and owners over a collection's datasets, with counts."""
+    """The mix of access tiers, visibility, agreements and owners over a collection's datasets, with counts.
+    ``tiers`` in the fixed tier order; ``pis`` the owner labs most common first, a missing one as ''."""
     statuses = [dataset_status(db) for db in dbs]
+    owners = _count_labels([s['owner_label'] for s in statuses])
     return {
         'n': len(statuses),
+        'tiers': tier_counts([s['tier'] for s in statuses]),
         'visibility': _count_labels([s['visibility'] for s in statuses]),
         'agreements': _count_labels([s['agreement_label'] for s in statuses]),
-        'owners': _count_labels([s['owner_label'] for s in statuses]),
+        'owners': owners,
+        'pis': [{'label': '' if item['label'] == STATUS_NOT_SET else item['label'], 'n': item['n']}
+                for item in owners],
     }
 
 
@@ -1337,6 +1377,10 @@ templates.env.filters['agreement_label'] = agreement_label
 templates.env.filters['owner_label'] = owner_label
 templates.env.filters['visibility_word'] = visibility_word
 templates.env.globals['visibility_tips'] = _VISIBILITY_TIPS
+templates.env.globals['tier_labels'] = TIER_LABELS
+templates.env.globals['tier_tips'] = TIER_TIPS
+templates.env.globals['pi_tip'] = PI_TIP
+templates.env.globals['pi_unknown_tip'] = PI_UNKNOWN_TIP
 
 
 # ── unified access + publication-status icon ─────────────────────────────────
@@ -1423,7 +1467,9 @@ def _access_pub_icon(access: Optional[str], publication_status: Optional[str]) -
         'color': color,
         'access': access_word,
         'publication': pub_word,
-        'tooltip': f'{access_word} · {pub_word}',
+        # 'not public' rather than 'private': since 2.54.0 Private is one of the two non-public access tiers
+        # (the tier badge next to the name says which); the icon only knows public or not.
+        'tooltip': f"{'public' if access_word == 'public' else 'not public'} · {pub_word}",
     }
 
 
@@ -2261,7 +2307,10 @@ _CONTROL_VALUES = {'normal', 'control', 'healthy', 'none', 'not applicable'}
 _TAG_GROUP_WORD = {'organism': 'species', 'method': 'methods', 'tissue': 'regions',
                    'celltype': 'cell types', 'disease': 'conditions'}
 # Dataset status facets of the collection list (doc/DESIGN_dataset_status.md): never tags, filter chips only.
-STATUS_FACETS = ('visibility', 'agreement', 'owner')
+# `tier` (access tier, values public / internal / private, URL `tier=`) replaced `visibility` (URL `vis=`) in
+# 2.54.0; old `vis=` links are mapped in index.html (public to public, private to internal and private).
+STATUS_FACETS = ('tier', 'agreement', 'owner')
+_STATUS_FACET_KEYS = {'tier': 'tier', 'agreement': 'agreement_label', 'owner': 'owner_label'}
 _TECH_PLAIN = {
     'sc/sn RNA': 'single-cell RNA', 'bulk RNA': 'bulk RNA', 'spatial': 'spatial',
     'proteomics': 'proteomics', 'other': 'other method',
@@ -2293,7 +2342,11 @@ def _collection_facets(dbs: List[Dict]) -> Dict[str, List[str]]:
     out: Dict[str, List[str]] = {}
     statuses = [dataset_status(db) for db in dbs]
     for field in STATUS_FACETS:
-        key = {'visibility': 'visibility', 'agreement': 'agreement_label', 'owner': 'owner_label'}[field]
+        key = _STATUS_FACET_KEYS[field]
+        if field == 'tier':
+            present = {status['tier'] for status in statuses}
+            out[field] = [tier for tier in ACCESS_TIERS if tier in present]
+            continue
         out[field] = sorted({status[key] or STATUS_NOT_SET for status in statuses},
                             key=lambda value: (value == STATUS_NOT_SET, value.lower()))
     for field in LANDING_FACETS:
@@ -2349,7 +2402,7 @@ def _collection_search_text(name: str, group_id: str, paper: Dict, collection_me
                     'contributor', 'access', 'source', 'year', 'agreement', 'agreement_ref', 'owner'):
             parts += [str(v) for v in _as_list(db.get(key))]
         status = dataset_status(db)
-        parts += [status['visibility'], status['agreement_label'], status['owner_label']]
+        parts += [status['visibility'], status['tier'], status['agreement_label'], status['owner_label']]
         parts.append((db.get('markdown') or '')[:600])
     return _fold_text(' '.join(p for p in parts if p))
 
@@ -2757,9 +2810,10 @@ def get_collection_datasets(api_url: str, group_id: str) -> tuple:
                 var_fields.append(field)
             continue
         if field == 'access':
-            # Visibility is part of the collection status line (#coll-status), never a pill; a mix gets a column.
-            if len({dataset_visibility(db) for db in group_dbs}) > 1:
-                var_fields.append('visibility')
+            # The access tier is part of the collection status line (#coll-status), never a pill; a mix of
+            # tiers gets an Access column with the badge per dataset (and its filter).
+            if len({dataset_tier(db) for db in group_dbs}) > 1:
+                var_fields.append('tier')
             continue
         if abbrev and abbrev != 'mix':
             # single shared value across the whole collection → header pill
@@ -2852,6 +2906,10 @@ def index(request: Request):
         "tissue_tree": tissue_tree,
         "facet_defaults": {k: sorted(v) for k, v in facet_defaults.items()},
         "landing_facets": LANDING_FACETS,
+        # Access tier chips only when the visitor sees more than one tier: a visitor without a login sees
+        # public data only, where the Internal and Private chips would always be empty.
+        "show_tier_filter": len({tier for coll in collections
+                                 for tier in (coll.get('facets') or {}).get('tier') or []}) > 1,
     })
 
 
@@ -2865,7 +2923,7 @@ def index(request: Request):
 # visitor may see. Rules: lib/catalog_search.py.
 
 # Query parameters of the old landing page (the collection list); a link that carries one goes there.
-_COLLECTION_LIST_PARAMS = ('q', 'org', 'cell', 'tissue', 'method', 'disease', 'vis', 'agreement', 'owner',
+_COLLECTION_LIST_PARAMS = ('q', 'org', 'cell', 'tissue', 'method', 'disease', 'vis', 'tier', 'agreement', 'owner',
                            'sort', 'view', 'search')
 
 # Two example questions under the search box. Each runs as a search; checked on the dev catalogue
@@ -3025,6 +3083,21 @@ def _page_range(start: Any, end: Any) -> str:
     return f"p. {start}" if not end or end == start else f"pp. {start}-{end}"
 
 
+def _search_status(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The tier badges and PI chips of a dataset or collection search result (API 2.54: `access_tier` + `owner`
+    on datasets, `access_tiers` + `owners` on collections). Empty for an older API, which sends neither: a
+    guessed tier would be wrong for most rows."""
+    if 'access_tier' in row:
+        tiers = [dataset_tier(row)]
+        owners = [row.get('owner')]
+    elif 'access_tiers' in row:
+        tiers = [tier for tier in ACCESS_TIERS if tier in (row.get('access_tiers') or [])]
+        owners = list(row.get('owners') or [])
+    else:
+        return {'tiers': [], 'pis': []}
+    return {'tiers': tiers, 'pis': [owner_label(owner) for owner in owners] or ([''] if tiers else [])}
+
+
 def _search_rows(kind: str, result: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Result rows of one group in one shape: title, href, meta (short strings), note, mark."""
     rows: List[Dict[str, Any]] = []
@@ -3040,7 +3113,8 @@ def _search_rows(kind: str, result: Dict[str, Any]) -> List[Dict[str, Any]]:
             matched = [_MATCHED_IN_WORDS.get(m, m) for m in row.get('matched_in') or []]
             rows.append({'title': row.get('title') or row.get('db_id'), 'href': _search_dataset_href(row),
                          'meta': [m for m in meta if m], 'note': ('found in ' + ', '.join(matched)) if matched else '',
-                         'mark': 'reanalysis' if row.get('designation') == 'reanalysis' else ''})
+                         'mark': 'reanalysis' if row.get('designation') == 'reanalysis' else '',
+                         **_search_status(row)})
         elif kind == 'collections':
             n, hit = row.get('n_datasets') or 0, row.get('n_matching') or 0
             meta = ['analysis collection' if row.get('kind') == 'analysis' else f"{n} dataset{'' if n == 1 else 's'}",
@@ -3049,7 +3123,7 @@ def _search_rows(kind: str, result: Dict[str, Any]) -> List[Dict[str, Any]]:
                          'href': '/browse/' + url_quote(str(row.get('group_id') or ''), safe=''),
                          'meta': [m for m in meta if m],
                          'note': (f"{hit} matching dataset{'' if hit == 1 else 's'}" if hit else 'found in the collection'),
-                         'mark': ''})
+                         'mark': '', **_search_status(row)})
         elif kind == 'genesets':
             meta = [f"{row.get('study')}, {row.get('experiment')}",
                     f"{row.get('n_genes')} genes" if row.get('n_genes') else '', row.get('description') or '']
@@ -5493,6 +5567,9 @@ def _view_db_map(api_url: str) -> Dict[str, Dict[str, Any]]:
             'default_embedding': _default_embedding(db) or '',
             'n_cells': db.get('n_cells'),
             'card': _view_card(db),
+            # access tier badge and PI of the dataset rows (antViews.dsName, window.antTier)
+            'tier': dataset_tier(db),
+            'pi': owner_label(db.get('owner')),
         }
     return result
 

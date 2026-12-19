@@ -1,15 +1,23 @@
 id: dataset-status
-title: Dataset status
-summary: Every dataset shows who may see it on this site (private or public), the terms the data is held under (the agreement) and the lab that answers for it (the owner).
+title: Public, Internal, Private and the PI
+summary: Every dataset and collection carries one of three badges, Public, Internal or Private, saying how freely you may share it, and names the PI whose lab owns the data.
 related:
 - pages
 - what
 terms:
+- access-tier
+- tier-public
+- tier-internal
+- tier-private
+- pi
 - dataset-status
 aliases:
 - status
+- access tier
+- tier
 - private
 - public
+- internal
 - visibility
 - access
 - agreement
@@ -18,11 +26,16 @@ aliases:
 - licence
 - license
 - owner
+- PI
+- principal investigator
 body_html: |
-  <p>Each dataset page has a status line under the title with three parts. A collection page shows the mix over its datasets, and the collection list can filter on all three (Status, Agreement and Owner under Filters).</p>
+  <p>The badge sits at the top of every dataset and collection page, in the collection list, in search results and next to each dataset on the gene and gene set pages. Its word is always written out; the colour only repeats it. Click or tap a badge for its meaning.</p>
   <ul>
-  <li><strong>Private or public.</strong> A private dataset is for the people who sign in to this site; do not pass the data on. A public dataset may be shown to anyone and shared outside the lab. Older pages and files call private data "internal"; it is the same thing.</li>
-  <li><strong>Agreement.</strong> The terms we hold the data under. <em>open licence</em> means published under an open licence (the dataset page names the licence), <em>CellxGene</em> means downloaded from CellxGene Discover, <em>Synapse DUA</em> means the data use agreement of Synapse and the AD Knowledge Portal (ROSMAP and anything joined with it), <em>VIB owned</em> and <em>KU Leuven</em> mean data owned by VIB or by KU Leuven, and <em>MTA</em> means another material transfer or data sharing agreement, named in small text after it. Open licence and CellxGene are open terms; the others are restricted, so read them before you share data or results, also when the dataset is visible to you here.</li>
-  <li><strong>Owner.</strong> The lab that answers for the data on this site, for questions about the data and about sharing it. For data from other groups it is the lab that brought it in.</li>
+  <li><strong>Public</strong> (green). Open to anyone, also to visitors who do not sign in. You may show and share it outside the lab.</li>
+  <li><strong>Internal</strong> (amber). The lab's own data, or openly licensed data that this site keeps to the people who sign in. Fine to discuss inside the lab. Often unpublished, so do not pass the data or results on outside the lab before publication.</li>
+  <li><strong>Private</strong> (red). Data from other groups held under an agreement, such as the Synapse data use agreement (ROSMAP and anything joined with it) or a material transfer agreement, or data whose terms are not recorded yet. Do not share it outside this site, and read the agreement before you show results from it, also inside the lab.</li>
   </ul>
-  <p>"not set" means the curators have not recorded that part yet. It says nothing about what is allowed; ask the owner or the site admin before you share such data.</p>
+  <p>Next to the badge, <strong>PI: De Strooper</strong> names the PI whose lab owns the data and answers for it on this site. Ask that lab about the data and about sharing it. For data from other groups it is the lab that brought it in. <strong>PI: unknown</strong> means no PI is recorded yet; ask the site admin before you use such data outside this site.</p>
+  <p>A collection whose datasets differ shows every badge that occurs, with the number of datasets, and every PI. The collection list can filter on Access, Agreement and PI (under Filters). Visitors who do not sign in only see Public data, so they get no Access filter.</p>
+children:
+- dataset-status-agreement

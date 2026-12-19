@@ -1,4 +1,4 @@
-"""Dataset status: visibility, agreement and owner (doc/DESIGN_dataset_status.md).
+"""Dataset status: visibility, agreement, owner and access tier (doc/DESIGN_dataset_status.md).
 
 Every dataset carries three parts of status, all read from its resolved
 annotation (``.h5ad.mus`` + ``.env`` cascade, ``mus.resolve_annotation``):
@@ -12,6 +12,13 @@ annotation (``.h5ad.mus`` + ``.env`` cascade, ``mus.resolve_annotation``):
   agreement has no class.
 * ``owner``, the lab that answers for the data on this site, checked against
   ``config.get_dataset_owners``.
+
+From the first two follows the ``access_tier`` that the web UI, the API and
+the MCP server show (``access_tier``, the one definition): ``public`` (access
+public), ``internal`` (private, and the agreement is the lab's own in-house
+data from ``config.get_dataset_internal_agreements`` or of class open),
+``private`` (private, and a restricted agreement that is not in-house, or no
+agreement at all).
 
 Values are normalised before they are compared or served: lower case, runs of
 spaces and hyphens become ``_``. Nothing here gates access: the findings are
@@ -35,6 +42,12 @@ VISIBILITIES = (VISIBILITY_PRIVATE, VISIBILITY_PUBLIC)
 CLASS_OPEN = 'open'
 CLASS_RESTRICTED = 'restricted'
 AGREEMENT_CLASSES = (CLASS_OPEN, CLASS_RESTRICTED)
+
+TIER_PUBLIC = 'public'
+TIER_INTERNAL = 'internal'
+TIER_PRIVATE = 'private'
+#: The access tiers from the most to the least open (the order the web UI and the help use).
+ACCESS_TIERS = (TIER_PUBLIC, TIER_INTERNAL, TIER_PRIVATE)
 
 ERROR = 'error'
 WARNING = 'warning'
@@ -101,6 +114,14 @@ def known_owners(cfg: Optional[Mapping[str, Any]] = None) -> List[str]:
     return owners
 
 
+def known_internal_agreements(cfg: Optional[Mapping[str, Any]] = None) -> frozenset:
+    """The normalised in-house agreements from the config (``config.get_dataset_internal_agreements``)."""
+    values = {normalise(name) for name in config.get_dataset_internal_agreements(
+        dict(cfg) if cfg is not None else None)}
+    values.discard(None)
+    return frozenset(values)
+
+
 def agreement_class(agreement: Any, agreements: Mapping[str, str]) -> Optional[str]:
     """The class of an agreement: its listed class, ``restricted`` when unlisted, None when there is none."""
     key = normalise(agreement)
@@ -114,25 +135,57 @@ def visibility(annotation: Optional[Mapping[str, Any]]) -> str:
     return VISIBILITY_PUBLIC if dataset_access.is_public(annotation) else VISIBILITY_PRIVATE
 
 
+def access_tier(annotation: Optional[Mapping[str, Any]], agreements: Mapping[str, str],
+                internal_agreements: Iterable[str]) -> str:
+    """The access tier of one dataset: ``public``, ``internal`` or ``private``.
+
+    * ``public``: ``access: public``, whatever the agreement. A restricted one is the ``public_restricted``
+      finding, but the data are served to anyone, so the tier says so.
+    * ``internal``: private, and the agreement is one of the in-house agreements (``internal_agreements``,
+      the lab's own data) or its class is ``open`` (openly licensed data kept to this site's users).
+    * ``private``: private, and the agreement is restricted and not in-house (synapse, mta, an agreement the
+      site does not list), or there is no agreement (unknown terms get the most careful tier).
+
+    Args:
+        annotation: The resolved annotation or a dataset's metadata (``access`` and ``agreement`` are read).
+        agreements: Known agreements and their class (``known_agreements``).
+        internal_agreements: Normalised in-house agreements (``known_internal_agreements``).
+    """
+    annotation = annotation or {}
+    if visibility(annotation) == VISIBILITY_PUBLIC:
+        return TIER_PUBLIC
+    agreement = normalise(annotation.get('agreement'))
+    if agreement is None:
+        return TIER_PRIVATE
+    if agreement in set(internal_agreements) or agreement_class(agreement, agreements) == CLASS_OPEN:
+        return TIER_INTERNAL
+    return TIER_PRIVATE
+
+
 def status_summary(annotation: Optional[Mapping[str, Any]], cfg: Optional[Mapping[str, Any]] = None,
-                   agreements: Optional[Mapping[str, str]] = None) -> Dict[str, Optional[str]]:
+                   agreements: Optional[Mapping[str, str]] = None,
+                   internal_agreements: Optional[Iterable[str]] = None) -> Dict[str, Optional[str]]:
     """The served status of one dataset.
 
     Args:
         annotation: The resolved annotation (or a dataset's metadata, which carries the same keys).
-        cfg: Config to read the known agreements from (default: the loaded config).
+        cfg: Config to read the known and in-house agreements from (default: the loaded config).
         agreements: Known agreements (``known_agreements``); pass them when summarising many datasets.
+        internal_agreements: In-house agreements (``known_internal_agreements``); likewise.
 
     Returns:
-        ``{visibility, agreement, agreement_class, agreement_ref, owner}``; agreement and owner normalised,
-        missing values None.
+        ``{visibility, access_tier, agreement, agreement_class, agreement_ref, owner}``; agreement and owner
+        normalised, missing values None.
     """
     annotation = annotation or {}
     if agreements is None:
         agreements = known_agreements(cfg)
+    if internal_agreements is None:
+        internal_agreements = known_internal_agreements(cfg)
     agreement = normalise(annotation.get('agreement'))
     return {
         'visibility': visibility(annotation),
+        'access_tier': access_tier(annotation, agreements, internal_agreements),
         'agreement': agreement,
         'agreement_class': agreement_class(agreement, agreements),
         'agreement_ref': _plain(annotation.get('agreement_ref')),
@@ -223,9 +276,10 @@ def exposure(statuses: Mapping[str, Mapping[str, Any]], auth_mode: Optional[str]
 
 
 def counts(statuses: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str, int]]:
-    """Counts of datasets by ``visibility``, ``agreement``, ``agreement_class`` and ``owner`` (missing values
-    under ``none``), for the admin view of ``GET /stats``."""
-    result: Dict[str, Dict[str, int]] = {key: {} for key in ('visibility', 'agreement', 'agreement_class', 'owner')}
+    """Counts of datasets by ``visibility``, ``access_tier``, ``agreement``, ``agreement_class`` and ``owner``
+    (missing values under ``none``), for the admin view of ``GET /stats``."""
+    result: Dict[str, Dict[str, int]] = {key: {} for key in ('visibility', 'access_tier', 'agreement',
+                                                             'agreement_class', 'owner')}
     for status in statuses:
         for key, bucket in result.items():
             value = (status or {}).get(key) or 'none'
@@ -244,19 +298,27 @@ def parse_filter(raw: Optional[str]) -> Optional[frozenset]:
 
 
 def matches(status: Mapping[str, Any], owner: Optional[frozenset] = None,
-            agreement: Optional[frozenset] = None, visibility_filter: Optional[frozenset] = None) -> bool:
+            agreement: Optional[frozenset] = None, visibility_filter: Optional[frozenset] = None,
+            tier: Optional[frozenset] = None) -> bool:
     """True when a dataset's status passes the list filters (``parse_filter`` values; None = no filter)."""
     def ok(key: str, wanted: Optional[frozenset]) -> bool:
         if not wanted:
             return True
         return (normalise((status or {}).get(key)) or 'none') in wanted
-    return ok('owner', owner) and ok('agreement', agreement) and ok('visibility', visibility_filter)
+    return (ok('owner', owner) and ok('agreement', agreement) and ok('visibility', visibility_filter)
+            and ok('access_tier', tier))
 
 
 def filter_problem(visibility_filter: Optional[frozenset]) -> Optional[str]:
     """An error text for a visibility filter with a value other than private / public, else None."""
     unknown = sorted(set(visibility_filter or ()) - set(VISIBILITIES))
     return f'visibility is private or public, not {", ".join(unknown)}' if unknown else None
+
+
+def tier_filter_problem(tier: Optional[frozenset]) -> Optional[str]:
+    """An error text for an access_tier filter with a value other than public / internal / private, else None."""
+    unknown = sorted(set(tier or ()) - set(ACCESS_TIERS))
+    return f'access_tier is public, internal or private, not {", ".join(unknown)}' if unknown else None
 
 
 def deposit_holds(annotation: Mapping[str, Any]) -> List[Tuple[str, str]]:
