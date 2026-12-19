@@ -1,4 +1,4 @@
-# Several buckets, sites that link each other's datasets
+# Several buckets, datasets shared by copying their metadata
 
 A proposal, not built. Written 2026-12-19 from Mark's model of that day. It replaces two earlier designs:
 
@@ -11,16 +11,20 @@ A proposal, not built. Written 2026-12-19 from Mark's model of that day. It repl
 ## Decisions (Mark, 2026-12-19)
 
 1. Several buckets, so datasets, projects and hosts can be kept apart.
-2. What a site shows depends on the h5adstore git repo it links to.
+2. What a site shows depends on its own h5adstore git repo, and only on that.
 3. Per data group (collection) we decide which bucket holds its files.
 4. One copy of the data in one bucket can be shown by several sites.
 5. Every site has a default bucket that ingest writes to (anthive.bdslab.org into one bucket, intern into
    another).
-6. Sharing is per dataset, not per repo.
-7. A site that only shows another site's dataset cannot annotate or rescore it. That work runs on the site that
-   owns the dataset.
-8. The 2.52 shared-folder mechanism is retired, not fixed. 2.53.0 is released without the DE copy-on-write fix.
-9. Simplicity of maintenance comes first.
+6. Sharing is per dataset. To share, the dataset's current metadata is copied into the other site's repo, with
+   the bucket it is in. From then on the two copies of the metadata may differ.
+7. A site that shows a copied dataset cannot change its data (annotate, rescore, merge). That work runs on the
+   site that owns the data.
+8. A read key reaches every object in a bucket, also datasets that are not shared. This is accepted for now.
+   Where it is not acceptable, the data go into separate buckets. Hetzner key pairs are per project, so a
+   separate key scope means a separate Hetzner project.
+9. The 2.52 shared-folder mechanism is retired, not fixed. 2.53.0 is released without the DE copy-on-write fix.
+10. Simplicity of maintenance comes first.
 
 ## The model
 
@@ -29,56 +33,88 @@ A proposal, not built. Written 2026-12-19 from Mark's model of that day. It repl
    buckets side by side (this is how the current data migrate without a copy, see "Migration").
 2. **Each collection says where its files are**: `bucket: bds1` in its `index.md`. A key is
    `<bucket prefix><Group>/<file>`, exactly the key of today when the bucket prefix equals today's `s3.prefix`.
-3. **Each dataset has one owning site**, the site whose h5adstore repo holds its `.md`. A repo is written by
-   its own site only.
-4. **Each bucket has one writer site.** Other sites may hold a read-only key pair for it.
-5. **Every site has a default bucket.** Ingest, deposits and new collections go there, and the watcher stamps
+3. **Each bucket has one writer site**, named in the bucket's marker object. Other sites may hold a read-only key
+   pair for it.
+4. **Every site has a default bucket.** Ingest, deposits and new collections go there, and the watcher stamps
    `bucket:` into the new collection's `index.md`.
-6. **Sharing is per dataset, decided by the owner.** A dataset's `.md` (or its collection's `index.md`, for all
-   its datasets) lists the sites that may show it: `share_with: [anthive]`. A site that links the owner's repo
-   shows exactly the datasets that name it.
+5. **A site shows its own repo.** Nothing else decides what it shows. There are no links between repos.
+6. **Sharing copies metadata, never data.** `ant share copy` puts the owner's `.md`, `.h5ad.mus` and collection
+   `index.md` into the reader's repo at the same store path, with a `source:` block that names the owner site,
+   the dataset id, the bucket and the sha256 of the files at copy time. The reader then serves the dataset from
+   the owner's bucket with a read key.
 
-Rules 3 and 4 are what keep it simple. Every object has exactly one site that may write or delete it, so there is
+Rule 3 is what keeps it simple. Every object has exactly one site that may write or delete it, so there is
 nothing to coordinate between sites: no registry, no reference lists, no garbage collector, no copy-on-write, and
-no site ever has to know which other sites exist.
+no site has to know which other sites exist.
 
 ## What a site sees
 
 ```
 site anthive (anthive.bdslab.org)          site intern (intern.bdslab.org)
-  own repo  h5adstore         rw             own repo  h5adstore-intern   rw
-  linked    h5adstore-intern  ro             linked    h5adstore          ro
-  default bucket  bds2        rw             default bucket  bds1         rw
-  also reads      bds1        ro             also reads      bds2         ro
+  repo  h5adstore                            repo  h5adstore-intern
+  default bucket  bds2   rw                  default bucket  bds1   rw
+  also reads      bds1   ro                  also reads      bds2   ro
 ```
 
-The anthive site shows all datasets of its own repo, plus the datasets of the intern repo whose `share_with`
-names `anthive`. Their files are read from `bds1` with a read-only key. Nothing is copied.
+The anthive site shows every dataset in its own repo. Some of them were copied from intern; their `index.md` says
+`bucket: bds1` and their `.md` has a `source:` block. Their files are read from `bds1` with a read-only key.
 
-`access` and login work on every dataset as today, linked ones included: a linked `access: internal` dataset is
-visible only to the reader site's users who may see internal data.
+`access` and login work on copied datasets as on any other.
 
-### Why the selection lives in the owner's repo
+### What may differ between the two copies, and what may not
 
-Three places were possible for the per-dataset choice: the owner's `.md`, a list in the reader's repo, or the
-reader's `site.yaml`. The owner's `.md` wins because the owner holds the data and the agreement, it is one field
-next to `access` and `agreement` where `ant-stack check` and the dataset status already look, and it needs no
-second list that drifts. The reader's `site.yaml` only says which repos it links. A reader that wants fewer
-datasets than it is offered can hide them as today (`.inactive` is the owner's; a reader uses
-`linked_stores.<name>.exclude`, a list of dataset ids).
+| Part | After the copy |
+| --- | --- |
+| presentation in the `.md`: title, description, caveats, facet mapping (`api:`), `top_cat`, default views, `.inactive` | the reader's own; may differ freely |
+| `access` | the reader may make it stricter than the owner's, never more open (`check` compares with `source.access`) |
+| `agreement`, `agreement_ref`, `owner`, `license` | the owner's; taken from the owner's `.h5ad.mus` at every refresh, never edited on the reader |
+| experimental annotation in the `.h5ad.mus` (organism, tissue, cell type, ...) | the owner's, like the legal fields; refresh replaces the reader's copy |
+| the data: h5ad, duckdb, obs columns, scores, DE tables, versions | the owner's bucket only; the reader cannot write them |
 
-### Why the reader reads the owner's repo, not a copy
+Annotation that lives in the data (new obs columns, module scores) is made on the owner's site and reaches the
+reader with the bytes. Annotation the reader wants of its own is limited to the `.md`.
 
-The `.md` carries the version and the sha256 of the files. A copy in the reader's repo goes stale the moment the
-owner re-merges or rescores, and the reader then serves metadata that does not match the bytes. A read-only
-clone of the owner's repo, pulled every few minutes, is always in step.
+### When the owner changes the data
+
+The owner re-merges, rescores or ingests a new version, which replaces the objects at the same keys (the old
+version goes to `_versions/`). The reader's `.md` then names a sha256 the bucket no longer has.
+
+- At each scan the reader compares the object's `x-amz-meta-sha256` (every catalogue push writes it; `ant sync stamp-sha256` adds it to older objects, and an
+  object without it falls back to the ETag recorded at copy time) with
+  `source.sha256`. On a mismatch the dataset stays served and is marked `source_changed`: a line for admins on the
+  dataset page, a `check` warning and a row in `ant share status`.
+- `ant share refresh <db_id>` (or `--all`) takes the data-bound fields from the bucket: the sha256 and size from
+  the object metadata, `n_obs` and the column lists from the duckdb, the `.h5ad.mus` from the owner's bundle
+  file in the bucket. It shows the diff, keeps the reader's presentation fields, bumps the reader's version and
+  commits. It needs no access to the owner's repo.
+- A facet mapping of the reader that names a column the new data lack is reported by `ant md-check` as today.
+
+Run `ant share refresh --all` from cron if copies should follow the owner without a person in between.
+
+### Who may copy
+
+`share_with: [anthive]` in the owner's `.md` (or its collection's `index.md`, for all its datasets) lists the
+sites that may copy a dataset. `ant share copy` refuses a dataset that does not name the reader. It is also how
+the owner knows who depends on a dataset: the owner's `ant ingest-versions purge`, `ant storage move` and
+withdrawal of a dataset warn and ask for `--force` while `share_with` is not empty, because they break the
+readers.
+
+`ant share copy` reads the owner's files from a local checkout of the owner's repo (`--from <path>`), once. On our
+own host both repos are there; for another host a shallow clone of the owner's repo is enough, deleted after the
+copy. Only the copied dataset's files enter the reader's repo, so the reader holds no metadata of datasets that
+were not shared with it.
+
+A collection is either the reader's own or copied: its `bucket:` decides, and a copied collection carries the
+owner's bucket. The reader cannot add its own datasets to a copied collection (its writes to that bucket are
+refused). Group folder names and `group_id`s must be unique within the reader's repo, as now; `ant share copy`
+refuses a clash.
 
 ## Configuration
 
 ```yaml
 # site.yaml of the anthive site
 site:
-  name: anthive                       # exists today; the name used in share_with
+  name: anthive                       # exists today; the name used in share_with and in bucket markers
 storage:
   default_bucket: bds2
   buckets:
@@ -95,13 +131,6 @@ storage:
       bucket: anthive4a
       prefix: intern/
       mode: ro
-data:
-  h5adstore: /srv/anthive/h5adstore   # own repo, unchanged
-  linked_stores:
-    intern:
-      repo: git@gitlab.kuleuven.be:bdslab/anthive/h5adstore-intern.git
-      path: /srv/anthive/linked/intern
-      exclude: []                     # dataset ids this site does not show although offered
 ```
 
 - Keys go in `secrets/s3_<bucket>_access_key_id` and `s3_<bucket>_secret_access_key`, read-only pairs in
@@ -109,8 +138,8 @@ data:
   (ingest and watcher get the rw pairs, the api the pair its `api_access` names, web and mcp none).
 - A site without `storage:` keeps working: its `s3:` block is one bucket named `home`, rw, default, with
   `s3.prefix` as its prefix, and every collection without `bucket:` is in `home`. Every key stays what it is.
-- Linked clones are mounted read-only into api, web and mcp (like `data.extra_mounts`). The deploy key for a
-  linked repo is read-only.
+- `check` reports a collection whose `bucket:` the config does not name (`bucket_not_configured`): its datasets
+  are listed but unavailable.
 
 ### The bucket marker
 
@@ -127,15 +156,18 @@ registry of the shared-bucket design with one object that never changes.
 One rule set in `lib/s3_gate.py`, replacing the registry, foreign-prefix and `_shared/` logic:
 
 - a write or a delete goes only to a bucket with `mode: rw` in this site's config whose marker names this site;
-- below that bucket, dataset keys only for collections of this site's own repo whose `bucket:` is that bucket;
+- below that bucket, dataset keys only for collections whose `bucket:` is that bucket and whose datasets have no
+  `source:` block;
 - site-level folders (`_catalog/`, `_library/`, `_library_index/`, `_facet_tests/`, the gene and module caches)
   only in the default bucket;
 - deposit staging and incoming stay as today (the ingestion bucket).
 
-Every tool that writes the store (ant-sync push, the pipeline, merge-pending, ant-score, ant-starcat,
-ant-annotate, artefacts, `ant-md`) refuses a path below a linked store before it opens a file
-(`storage.is_linked(path)`). The N-bucket client router refuses every write call on a read-only bucket before a
-request is sent, as a second layer. The static test that every S3 delete passes the gate stays.
+Every tool that changes a dataset's data (ant-sync push, the pipeline, merge-pending, ant-score, ant-starcat,
+ant-annotate, obs-column and DE deposits, artefacts on a dataset) refuses a dataset with a `source:` block before
+it opens a file, with the reason "copied from site intern; change it there". `ant-md` may edit the presentation
+fields and refuses the owner's fields of the table above. The N-bucket client router refuses every write call on a
+read-only bucket before a request is sent, as a second layer. The static test that every S3 delete passes the
+gate stays.
 
 Nested prefixes become harmless: a site deletes only below its own collections, so `intern/` inside the root of
 `anthive4a` is never touched by the root site, whatever its gate knows.
@@ -144,27 +176,20 @@ Nested prefixes become harmless: a site deletes only below its own collections, 
 
 | Layer | Decides | Set by |
 | --- | --- | --- |
-| repos and `share_with` | which datasets a site's users can find | the owner's repo |
-| `access` and login | which users of a site see a dataset | the owner's repo, the reader's auth |
+| the site's repo (copies made with `share_with`) | which datasets a site's users can find | the reader's repo, with the owner's consent |
+| `access` and login | which users of a site see a dataset | the reader's repo (never more open than the owner), the reader's auth |
 | bucket keys | what a broken-into site could read | which buckets a site holds keys for |
 
 Per-dataset sharing is a layer-1 choice. At layer 3 a site that holds a read key for a bucket can read every
-object in it, also the datasets not shared with it. So split buckets by who may hold the data: a bucket must hold
-nothing that a site with a key to it may not have. In the example above, anthive can read all of intern's data in
-`bds1`. If that is not acceptable, intern keeps the datasets it shares in a third bucket (`bds3`, intern writes,
-anthive reads) and `bds1` stays intern's alone. Moving a collection is `ant storage move` (below).
-
-Whether that separation is real depends on the provider. To my knowledge (medium confidence, to check before
-relying on it) a Hetzner Object Storage key pair belongs to a project and reaches every bucket of that project;
-then separate key scopes need separate Hetzner projects or bucket policies. A named bucket that shares a physical
-bucket with another (the migration below) is never separated at layer 3.
+object in it, also the datasets not shared with it (decision 8). In the example above, anthive can read all of
+intern's data in `bds1`. Where that matters, intern keeps the datasets it shares in a separate bucket in a
+separate Hetzner project (`bds3`, intern writes, anthive reads) and `bds1` stays intern's alone. Moving a
+collection is `ant storage move` (below). Named buckets that share a physical bucket, or physical buckets in one
+Hetzner project, are never separated at layer 3.
 
 The optional `holds:` attribute lets `ant-stack check` warn when a dataset's agreement class does not fit its
 bucket (a restricted agreement in a bucket marked `open`, a public dataset in one marked `restricted`). It is a
 check, not a placement rule: the curator decides the bucket per collection.
-
-The linked clone holds the owner's whole repo, so a reader site has the titles and descriptions of every dataset
-of the owner, also unshared ones (open question 2).
 
 ## Reading and writing
 
@@ -174,48 +199,45 @@ of the owner, also unshared ones (open question 2).
 buckets(cfg) -> dict[str, Bucket]                  # name -> endpoint, bucket, prefix, mode, holds, keys
 bucket_of(group_dir) -> str                         # index.md bucket:, 'home' on a legacy site
 locate(store_rel_path, store) -> ObjectLocation     # bucket name, physical bucket, key
-is_linked(path, cfg) -> bool
-stores(cfg) -> list[Store]                          # own store first, then the linked ones
+is_copy(md_path) -> bool                            # a source: block
+may_write(md_path, cfg) -> bool
 ```
 
-The bucket name is a single value today in about a dozen places (listed in the parked proposal, now in git history):
-`PipelineConfig.bucket`, `H5adMerger.bucket`, `ArtefactPublisher.bucket`, `DepositSettings.bucket` and
-`catalog_bucket`, `DatabaseRegistry._s3_config`, `ConnectionPool.s3_config`, `analytics.execute_query(s3_config=)`,
-`ant-sync cmd_push`, `cmd_pull` and `cmd_status`, `ant-stack _s3_block`. Each becomes `storage.locate` for the
-dataset at hand. In more detail:
+The bucket name is a single value today in about a dozen places: `PipelineConfig.bucket`, `H5adMerger.bucket`,
+`ArtefactPublisher.bucket`, `DepositSettings.bucket` and `catalog_bucket`, `DatabaseRegistry._s3_config`,
+`ConnectionPool.s3_config`, `analytics.execute_query(s3_config=)`, `ant-sync cmd_push`, `cmd_pull` and
+`cmd_status`, `ant-stack _s3_block`. Each becomes `storage.locate` for the dataset at hand. In more detail:
 
 | Code | Change |
 | --- | --- |
-| ant-serve catalogue scan | walks the own store and each linked store (shared datasets only); the dataset list comes from the `.md` files, keys from `locate`. No bucket listing is needed to find datasets, which also takes the slow S3 listing out of start-up |
+| ant-serve catalogue scan | the dataset list comes from the repo's `.md` files, keys from `locate`. No bucket listing is needed to find datasets, which also takes the slow S3 listing out of start-up |
 | ant-serve `ConnectionPool._configure_s3`, presigning, `analytics` | one DuckDB secret per bucket, scoped to `s3://<bucket>/<prefix>`, holding the read pair of that bucket only |
-| `ant sync push` | own store only, each file to the bucket of its collection |
-| `ant sync pull` | own store and linked stores (into the linked clone's ignored files), each from its collection's bucket |
-| pipeline, merge-pending, artefacts, DE sidecars, version archive | the dataset's collection bucket; a new collection gets the default bucket |
+| `ant sync push` | own datasets only (no `source:`), each file to the bucket of its collection |
+| `ant sync pull` | every dataset, each from its collection's bucket |
+| pipeline, merge-pending, artefacts, DE sidecars, version archive | the dataset's collection bucket; a new collection gets the default bucket; copies refused |
 | `catalog_manifest.write_manifest` | the default bucket, own datasets only |
 | central watcher (`remote_deposits`) | unchanged: it publishes into its own repo and default bucket |
-| `ant links pull` (new) | `git pull --ff-only` in every linked clone, then a rescan; run by the supervisor every `linked_stores_pull_minutes` (default 5) |
-| `ant storage move <group> --to <bucket>` (new) | streamed copy, sha256 verified, then the `index.md` line changes and is committed. The old copy is removed only by `ant storage drop-old --approved-by` after the readers have pulled |
-| `ant storage stamp` (new) | writes `bucket: <name>` into every collection of the own store that has none, one commit |
+| `ant share copy <db_id> --from <owner store>` (new) | checks `share_with`, copies `.md`, `.h5ad.mus` and (for a new collection) `index.md` with `bucket:`, writes `source:`, HEADs the objects with the read key, commits |
+| `ant share refresh [<db_id>\|--all]`, `ant share status` (new) | see "When the owner changes the data" |
+| `ant storage move <group> --to <bucket>` (new) | streamed copy, sha256 verified, then the `index.md` line changes and is committed. The old copy is removed only by `ant storage drop-old --approved-by` after the readers that copied it have moved too (the owner warns while `share_with` lists them; readers follow with `ant share copy --update`, which takes the new `bucket:` from the owner's repo and keeps the reader's presentation fields) |
+| `ant storage stamp` (new) | writes `bucket: <name>` into every collection that has none, one commit |
 
-Group folder names and `group_id`s must be unique over the own store and all linked stores. A clash is a
-`check` problem and the linked collection is not shown (the own one wins).
-
-### A linked dataset that cannot be read
+### A copied dataset that cannot be read
 
 Unreachable endpoint, revoked key, a missing object: the dataset stays in the list from its `.md`, marked
-unavailable with the reason, and data routes answer 503. It comes back at the next scan. A dataset the owner
-unshares (removes the site from `share_with`) disappears at the next `ant links pull`.
+unavailable with the reason, and data routes answer 503. It comes back at the next scan. The owner withdrawing a
+dataset does not remove the reader's copy; the reader sees it unavailable (`missing`) and retires it.
 
 ## What users, admins and clients see (AA)
 
 | Channel | Change |
 | --- | --- |
-| REST | `/databases` and `/databases/{id}/info` add `served_from` (`{site: "intern", label}` for linked datasets, absent for own ones), `available` and `unavailable_reason`. Admins get `data_location` (`bucket`, `mode`). No endpoint, physical bucket or prefix for non-admins |
-| Web | a "from intern" badge on linked datasets next to the owner chip, an "unavailable" badge; the annotate and rescore controls are hidden on linked datasets. Help page topic in the same round |
-| MCP | `get_dataset_info` and `search_datasets` say "shown from site intern"; tools that write refuse linked datasets with that reason |
-| vark, pyvark | readers need nothing (new fields are optional); writes to a linked dataset get 409 `linked_dataset` |
-| skills | `anthive-server-setup`: buckets, linked stores, `share_with`; `anthive-dataset-deposit`: the dataset goes to the site's default bucket |
-| docs | `doc/DEPLOY_CONTAINERS.md` replaces "Two sites, one bucket", "Sharing a dataset between sites" and "Cleaning up shared folders" with "Buckets" and "Showing another site's datasets"; `site.example.yaml`; `doc/API_CHANGELOG.md`; `lib/CLAUDE.md`; `bin/ops/CLAUDE.md` |
+| REST | `/databases` and `/databases/{id}/info` add `served_from` (`{site: "intern"}` for copied datasets, absent for own ones), `available` and `unavailable_reason`. Admins get `data_location` (`bucket`, `mode`, `source_changed`). No endpoint, physical bucket or prefix for non-admins |
+| Web | a "from intern" badge on copied datasets next to the owner chip, an "unavailable" badge; annotate and rescore controls hidden on copied datasets. Help page topic in the same round |
+| MCP | `get_dataset_info` and `search_datasets` say "data held by site intern"; tools that change data refuse copied datasets with that reason |
+| vark, pyvark | readers need nothing (new fields are optional); writes to a copied dataset get 409 `copied_dataset` |
+| skills | `anthive-server-setup`: buckets, `share_with`, `ant share`; `anthive-dataset-deposit`: the dataset goes to the site's default bucket |
+| docs | `doc/DEPLOY_CONTAINERS.md` replaces "Two sites, one bucket", "Sharing a dataset between sites" and "Cleaning up shared folders" with "Buckets" and "Sharing a dataset with another site"; `site.example.yaml`; `doc/API_CHANGELOG.md`; `lib/CLAUDE.md`; `bin/ops/CLAUDE.md` |
 
 ## What is retired
 
@@ -223,8 +245,9 @@ After phase 2, once every bucket is checked to hold nothing below `_shared/` and
 (never delete objects without asking Mark): `lib/shared_data.py`, `lib/shared_gc.py`, `bin/ops/ant-shared`, the
 `_shared/` code in `ant-sync` (`_push_shared`, `_finish_detachments`, `_apply_shared_overlay`), the `_shared/`
 listing in ant-serve, the `shared_folder` handling in `h5ad_merge`, `ingest_pipeline` and `artefact_pipeline`,
-`catalog_manifest.write_shared_records`, and the registry and foreign-prefix parts of `s3_gate`. With them go
-the open calls on the DE copy-on-write fix and on gc, renamed sites, nested prefixes and an unreadable registry.
+`catalog_manifest.write_shared_records`, the registry and foreign-prefix parts of `s3_gate`, and the hard-link
+breaking that only adopted shared datasets need. With them go the open calls on the DE copy-on-write fix and on
+gc, renamed sites, nested prefixes and an unreadable registry.
 
 ## Migration (no data move)
 
@@ -234,8 +257,8 @@ Today one physical bucket, `anthive4a`, holds the dev site at its root and the i
    values, so every key stays the same.
 2. `ant storage init-bucket` on each writer site writes the marker.
 3. `ant storage stamp` on each site writes `bucket:` into its collections. Commit.
-4. Add `share_with` to the datasets one site should show of the other, and `linked_stores` to the reader.
-5. Later, where layer-3 separation matters, create real separate buckets (separate key scopes) and
+4. Set `share_with` on the owner's datasets and run `ant share copy` on the reader.
+5. Later, where layer-3 separation matters, create separate buckets in separate Hetzner projects and
    `ant storage move` collections into them.
 
 ## Phases
@@ -243,32 +266,30 @@ Today one physical bucket, `anthive4a`, holds the dev site at its root and the i
 | Phase | Content |
 | --- | --- |
 | 0 | `storage:` config, `lib/storage.py`, the marker, the N-bucket router with read-only refusal, the new gate rules, `bucket:` read by every reader and writer, `ant storage stamp` and `init-bucket`. A single-bucket site behaves exactly as today |
-| 1 | `linked_stores`, `share_with`, `ant links pull`, the catalogue scan over linked stores, read-only enforcement in every writing tool, unavailable state, AA, docs; set up the anthive and intern pair |
+| 1 | `share_with`, `source:`, `ant share copy / refresh / status`, refusals in every tool that changes data, `source_changed` and unavailable states, AA, docs; share between the anthive and intern sites |
 | 2 | `ant storage move` and `drop-old`, `holds:` checks; retire the shared-folder code |
 
 ## Tests
 
 - Unit: `buckets` (legacy config gives `home`), `locate` for every path kind, the marker checks (wrong name,
-  other writer), the gate rules, `is_linked` refusals in every writing tool, `share_with` resolution (dataset
-  over collection, `exclude`), group and id clashes between stores, `ant-stack` rendering and `check`.
+  other writer), the gate rules, refusals for copied datasets in every tool that changes data, `ant-md` on owner
+  fields, `share_with` (dataset over collection), `access` never more open than the source, clash refusals,
+  `refresh` keeping presentation fields, `ant-stack` rendering and `check`.
 - Regression: the whole suite unchanged on single-bucket configs, plus a key-for-key comparison of old and new
   key builders.
 - End to end on MinIO (after `tests/test_shared_bucket_minio.py`): two sites, two named buckets in one physical
-  bucket and one separate bucket; ingest on each lands in its default bucket; a shared dataset is served by the
-  reader and every write path there is refused with the objects unchanged (ETags); the owner rescores, the
-  reader shows the new version after `ant links pull`; unsharing removes it; a revoked read key gives
+  bucket and one separate bucket; ingest on each lands in its default bucket; a copied dataset is served by the
+  reader and every write path there is refused with the objects unchanged (ETags); the owner rescores, the reader
+  shows `source_changed` and `refresh` brings the new sha256 and annotation; a revoked read key gives
   unavailable; `move` and `drop-old`.
 
 ## Open questions for Mark
 
-1. Does adding or removing a site in `share_with` need a version bump and a caveat (the house rule for curation
-   decisions)? Proposed: no, it changes who sees the data, not the data; the reader shows "from intern".
-2. A reader's clone holds the owner's whole repo (titles and descriptions of unshared datasets too). Acceptable
-   between our own sites? The alternative is a partial clone with sparse checkout of the shared collections
-   only; file names of the other collections still arrive.
-3. In the example, anthive's read key to `bds1` reaches all of intern's data. Accept, or give intern a separate
-   bucket for what it shares?
-4. Bucket names: `bds1`, `bds2`, or descriptive (`bds-public`, `bds-intern`)? Names are hard to change once
+1. Does copying a dataset to another site need a version bump and a caveat on the owner's side (the house rule
+   for curation decisions)? Proposed: no on the owner's side (only `share_with` changes); the reader's copy gets
+   a caveat "data held by site intern, copied on <date>".
+2. Should `ant share refresh --all` run from cron by default, or only by hand?
+3. Bucket names: `bds1`, `bds2`, or descriptive (`bds-public`, `bds-intern`)? Names are hard to change once
    they are in every `index.md`.
-5. Fleet-wide summaries (gene stats, variance and module caches) a reader computes over linked restricted
+4. Fleet-wide summaries (gene stats, variance and module caches) a reader computes over copied restricted
    datasets go to the reader's default bucket. Allowed under the Synapse and VIB terms?
