@@ -4,7 +4,8 @@ Several sites can live off one bucket, each below its own ``s3.prefix``, with da
 site uses stored once under ``_shared/``. Nothing a site runs may delete or overwrite what another site uses.
 Every S3 delete in ``lib/`` and ``bin/`` goes through :func:`delete_object` / :func:`delete_objects` here
 (``tests/test_s3_gate.py`` fails on a raw ``delete_object`` / ``delete_objects`` call anywhere else), and
-every write below ``_shared/`` goes through :class:`S3Gate`.
+every write below ``_shared/`` goes through :class:`S3Gate`. The dataset pushers check every plain upload with
+:meth:`S3Gate.check_write` (never below ``_shared/`` or another registered site's prefix).
 
 What the gate refuses to delete:
 
@@ -231,6 +232,15 @@ def forget_cached_registry(s3: Any = None) -> None:
                 pass
 
 
+def claimed_by_another_site(view: RegistryView, catalog_prefix: str, own_prefix: str) -> List[str]:
+    """Registry keys of the other sites whose ``s3.prefix`` is ``catalog_prefix`` or lies above it (a site's
+    catalog prefix that another site owns). Empty for a catalog prefix equal to ``own_prefix`` or ''."""
+    if not catalog_prefix or catalog_prefix == own_prefix:
+        return []
+    return sorted(key for key, (prefix, _catalog) in view.prefixes.items()
+                  if prefix and prefix != own_prefix and catalog_prefix.startswith(prefix))
+
+
 # ── the site's own identity ─────────────────────────────────────────────────────
 
 
@@ -342,13 +352,24 @@ class S3Gate:
         object that names one, whatever its format) that is not this site's own prefix. The site id plays no
         part: sites on one host default to the same id, and a record is foreign by its prefix alone."""
         view = view or self.registry()
-        own = {self.identity.prefix, self.identity.catalog_prefix}
+        own = self.own_prefixes(view)
         foreign: List[Tuple[str, str]] = []
         for key, values in sorted(view.prefixes.items()):
             for value in sorted(set(values)):
                 if value and value not in own:
                     foreign.append((key, value))
         return foreign
+
+    def own_prefixes(self, view: Optional[RegistryView] = None) -> set:
+        """This site's prefixes in the foreign check: its ``s3.prefix``, and its catalog prefix unless another
+        registry object names that prefix (or one above it) as its own ``s3.prefix``. A catalog prefix set to
+        another site's prefix (a copied config line) must not make that site's keys this site's own."""
+        view = view or self.registry()
+        own = {self.identity.prefix}
+        catalog = self.identity.catalog_prefix
+        if catalog == self.identity.prefix or not claimed_by_another_site(view, catalog, self.identity.prefix):
+            own.add(catalog)
+        return own
 
     # deletes --------------------------------------------------------------------
 
@@ -377,8 +398,7 @@ class S3Gate:
             log.warning('s3_gate: registry objects without a usable prefix: %s', ', '.join(view.unusable))
         # a site nested below another site's prefix (``anthive/inner/`` below ``anthive/``) owns its own keys:
         # the longer prefix wins, and only the config's own prefixes count for that, never a caller's extra root
-        own_depth = max((len(own) for own in (self.identity.prefix, self.identity.catalog_prefix)
-                         if own and key.startswith(own)), default=0)
+        own_depth = max((len(own) for own in self.own_prefixes(view) if own and key.startswith(own)), default=0)
         for record_key, prefix in self.foreign_prefixes(view):
             if key.startswith(prefix) and len(prefix) > own_depth:
                 raise GateRefused(key, f'below the prefix {prefix!r} of the site registered in {record_key}')
@@ -386,6 +406,29 @@ class S3Gate:
             return
         if not any(key.startswith(root) for root in roots):
             raise GateRefused(key, f'outside this site\'s roots {list(roots)}')
+
+    def check_write(self, key: str) -> None:
+        """Raise :class:`GateRefused` for a plain write (upload, put, copy target) this site must never make: a
+        malformed key, a key below ``_shared/`` (written only through :meth:`put_shared` and friends) or a key
+        below another registered site's prefix (the longer of two nested prefixes owns a key, as for deletes).
+        Unlike a delete, an unreadable registry does not stop a write (it would stop every publication of a
+        root site); it is logged. The dataset pushers call it (ant-sync push, the ingest pipeline's catalog
+        push, the h5ad merge), so a store folder or a catalog prefix named like another site's prefix cannot
+        write over that site's objects."""
+        problem = key_problem(key)
+        if problem:
+            raise GateRefused(str(key), problem)
+        if key.startswith(SHARED_ROOT):
+            raise GateRefused(key, f'{SHARED_ROOT} is written only by `ant shared` (create-only, verified)')
+        view = self.registry()
+        if view.error is not None:
+            log.warning('s3_gate: %s; writing %s without the foreign-prefix check', view.error, key)
+            return
+        own_depth = max((len(own) for own in self.own_prefixes(view) if own and key.startswith(own)), default=0)
+        for record_key, prefix in self.foreign_prefixes(view):
+            if key.startswith(prefix) and len(prefix) > own_depth:
+                raise GateRefused(key, f'below the prefix {prefix!r} of the site registered in {record_key}: '
+                                       f'never written from here')
 
     def delete_object(self, key: str, **kwargs: Any) -> Any:
         """One ``DeleteObject`` after :meth:`check_delete` (extra arguments such as ``IfMatch`` pass through)."""
@@ -537,14 +580,23 @@ class S3Gate:
             if not _absent(exc):
                 raise
             existing = None
+        view = read_registry(self.s3, self.bucket)
+        if view.error is None:
+            claimed = claimed_by_another_site(view, record.catalog_prefix, record.prefix)
+            if claimed:
+                raise GateRefused(key, f'this site\'s catalog prefix {record.catalog_prefix!r} lies below the prefix of '
+                                       f'the site registered in {", ".join(claimed)}: fix ingest_watch.catalog_prefix '
+                                       f'(datasets.catalog_prefix in site.yaml), or this site writes into that '
+                                       f'site\'s keys')
         if existing is not None:
             old = record_prefixes(existing, key)
             if old is None:
                 raise GateRefused(key, f'{key} exists and names no usable prefix (another format?): not '
                                        f'overwritten; look at it, then remove it with `ant shared forget-site`')
             if old != (record.prefix, record.catalog_prefix):
-                raise GateRefused(key, f'site id {record.site_id!r} is registered with prefix {old[0]!r}; '
-                                       f'this site has {record.prefix!r}. Give each site its own site.name '
+                raise GateRefused(key, f'site id {record.site_id!r} is registered with prefix {old[0]!r} (catalog '
+                                       f'{old[1]!r}); this site has {record.prefix!r} (catalog '
+                                       f'{record.catalog_prefix!r}). Give each site its own site.name '
                                        f'(datasets.site_id), or remove the stale record with '
                                        f'`ant shared forget-site {record.site_id} --apply`')
         self.s3.put_object(Bucket=self.bucket, Key=key, Body=record.to_json(), ContentType='application/json',
@@ -591,6 +643,11 @@ def delete_objects(s3: Any, bucket: str, keys: Sequence[str], *, cfg: Optional[D
                    extra_roots: Iterable[str] = ()) -> Tuple[int, List[Tuple[str, str]]]:
     """Batch delete through the gate (every key checked before the first delete)."""
     return gate_for(s3, bucket, cfg, extra_roots).delete_objects(list(keys))
+
+
+def check_write(s3: Any, bucket: str, key: str, *, cfg: Optional[Dict[str, Any]] = None) -> None:
+    """:meth:`S3Gate.check_write` for this site (config from ``cfg`` or the loaded anthive config)."""
+    gate_for(s3, bucket, cfg).check_write(key)
 
 
 def register_site(s3: Any, bucket: str, cfg: Optional[Dict[str, Any]] = None) -> str:

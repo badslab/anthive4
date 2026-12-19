@@ -2219,6 +2219,13 @@ def shared_registry_advice(site: dict) -> list[str]:
             f"{mine[0]!r}: this site cannot register, so the other sites' delete gates do not know its prefix. "
             f"Give each site on the bucket its own site.name (or datasets.site_id); remove a stale record with "
             f"`ant-stack ingest -- ant shared forget-site {site_id} --apply`", id='shared_site_id_taken'))
+    claimed = s3_gate.claimed_by_another_site(view, mine[1], mine[0])
+    if claimed:
+        problems.append(Problem(
+            f"datasets.catalog_prefix {mine[1]!r} lies below the prefix of the site registered in "
+            f"{', '.join(claimed)}: this site would publish into that site's keys, and it cannot register. Remove "
+            f"datasets.catalog_prefix (it follows s3.prefix) or give it a prefix of this site's own",
+            id='shared_catalog_prefix_taken'))
     return problems
 
 

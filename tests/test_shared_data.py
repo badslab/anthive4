@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -579,3 +580,33 @@ def test_ant_serve_reads_a_shared_dataset_from_its_folder():
     s3.put(f'{folder}/ds.h5ad', b'x')
     s3.put('siteA/Sun2026/own.duckdb', b'x')
     assert registry._s3_shared_duckdb_keys(s3) == {f'{folder}/ds.duckdb'}
+
+
+class DatedFakeS3(SharedFakeS3):
+    """SharedFakeS3 whose HEAD reports LastModified (the time the object was stored), as S3 does."""
+
+    def head_object(self, Bucket: str, Key: str):  # noqa: N803
+        head = super().head_object(Bucket, Key)
+        head['LastModified'] = self.objects[Key]['mtime']
+        return head
+
+
+@pytest.mark.parametrize('stale', [False, True])
+def test_detach_never_replaces_a_newer_own_file_with_the_folders_older_one(tmp_path, monkeypatch, stale):
+    """QA 2026-12-19: the copy phase overwrote every own object that differed from the folder. An own file
+    written after the folder (a DE push while the pointer was live; a data update whose pointer went stale
+    before a merge with copy_stale) was replaced by the folder's older one."""
+    monkeypatch.setattr(shared_data, 'pending_reuse', lambda cfg, keys: [])
+    s3, md, result = _publish(tmp_path, s3=DatedFakeS3())
+    newer_layer = b'layer of the newer data'
+    s3.put('siteA/Sun2026/ds.layer.counts.by_gene.parquet', newer_layer, mtime=time.time() + 60)
+    s3.put('siteA/Sun2026/ds.duckdb', b'an own duckdb older than the folder', mtime=time.time() - 3600)
+    if stale:
+        md.write_text(SHA_LINE.sub('sha256: ' + 'e' * 64, md.read_text()))
+    detachment = shared_data.detach_for_push(md, tmp_path / 'siteA', s3, 'b', 'siteA/', [md.parent / 'ds.h5ad'],
+                                             copy_stale=stale, log=_quiet)
+    assert detachment.kept == ['siteA/Sun2026/ds.layer.counts.by_gene.parquet']
+    assert s3.objects['siteA/Sun2026/ds.layer.counts.by_gene.parquet']['body'] == newer_layer
+    # an own object stored before the folder is still replaced by the folder's file
+    assert detachment.copied == ['siteA/Sun2026/ds.duckdb']
+    assert s3.objects['siteA/Sun2026/ds.duckdb']['body'] == s3.objects[result.folder + '/ds.duckdb']['body']

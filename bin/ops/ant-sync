@@ -55,6 +55,7 @@ from config import get_config, is_slave, require_primary  # noqa: E402
 from h5adstore import catalog_dataset_mds, iter_catalog_entries  # noqa: E402
 from metadata import get_priority, parse_md_file, PRIORITY_DEFAULT  # noqa: E402
 from s3_etag import etag_matches_file, md5_file, sha256_file  # noqa: E402
+import s3_gate  # noqa: E402
 import shared_data  # noqa: E402
 
 # Only these extensions are ever pushed/pulled.
@@ -770,6 +771,7 @@ def cmd_push(args, s3_cfg: dict, data_folder: Path) -> None:
     local_files, shared_skipped, detachments = _push_shared(local_files, client, bucket, prefix, data_folder,
                                                             dry_run)
     s3_index = _s3_objects(client, bucket, prefix, local_root=data_folder)
+    write_gate = s3_gate.gate_for(client, bucket)
 
     uploaded = 0
     skipped = shared_skipped
@@ -797,9 +799,15 @@ def cmd_push(args, s3_cfg: dict, data_folder: Path) -> None:
             print(f'[would {action}] {rel}  ({_fmt_size(local_size)})')
             uploaded += 1
             continue
+        s3_key   = _s3_key(rel, prefix)
+        try:
+            write_gate.check_write(s3_key)
+        except s3_gate.GateRefused as exc:
+            # a store folder named like another site's prefix (on a root site): never written over
+            print(f'[REFUSED] {rel}: {exc.reason}')
+            continue
         print(f'[{action}] {rel}  ({_fmt_size(local_size)})')
 
-        s3_key   = _s3_key(rel, prefix)
         callback = _ProgressCallback(rel, local_size)
         client.upload_file(
             str(local_path),

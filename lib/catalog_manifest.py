@@ -196,14 +196,17 @@ def write_manifest(
     bucket: str,
     *,
     prefix: str,
+    strict_records: bool = False,
 ) -> Dict[str, Any]:
     """Convenience: build + upload in one call (below the site's ``prefix``). Returns the manifest dict.
 
     Also registers the site in ``_shared/_sites/`` and writes ``<prefix>_catalog/shared_refs.json`` when the
-    site takes part in a shared bucket (:func:`write_shared_records`)."""
+    site takes part in a shared bucket (:func:`write_shared_records`). With ``strict_records`` a failed
+    registration raises :class:`SiteRegistrationError` after the manifest is written (the watcher reports it as
+    a warning of the item instead of only printing it)."""
     manifest = build_manifest(data_folder)
     write_manifest_to_s3(manifest, s3_client, bucket, prefix=prefix)
-    write_shared_records(data_folder, s3_client, bucket)
+    write_shared_records(data_folder, s3_client, bucket, strict=strict_records)
     return manifest
 
 

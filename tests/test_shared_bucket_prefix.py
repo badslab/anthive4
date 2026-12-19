@@ -438,3 +438,103 @@ def test_site_id_registered_with_another_prefix_is_a_problem(ant_stack, tmp_path
     record.update(prefix='intern/', catalog_prefix='intern/')
     fake.put(f'_shared/_sites/{site_id}.json', json.dumps(record).encode())
     assert ant_stack.shared_registry_advice(site) == []
+
+
+def test_orphan_scan_keeps_artefacts_and_files_of_catalogued_datasets(ant_ingest, tmp_path):
+    """QA 2026-12-19: every artefact file (S3 only) and the S3 h5ad of a catalogued dataset whose local copy
+    is evicted, never pulled (priority mode) or a dangling symlink counted as an orphan and was deleted."""
+    store = _orphan_store(tmp_path)
+    group = store / 'G1'
+    (group / 'kept.md').write_text('---\nid: kept\nsha256: x\n---\n', encoding='utf-8')     # no local data files
+    (group / 'linked.md').write_text('---\nid: linked\nsha256: y\n---\n', encoding='utf-8')
+    (group / 'linked.h5ad').symlink_to(tmp_path / 'not-mounted' / 'linked.h5ad')
+    (group / 'dangling.h5ad').symlink_to(tmp_path / 'not-mounted' / 'dangling.h5ad')   # not catalogued
+    s3 = FakeS3()
+    for key in ('G1/a.h5ad', 'G1/kept.h5ad', 'G1/kept.duckdb', 'G1/kept.layer.counts.by_gene.parquet',
+                'G1/linked.h5ad', 'G1/dangling.h5ad', 'G1/static/artefacts/fig/v1/files/big.h5',
+                'G1/static/artefacts/fig/artefact.md', 'G1/retired.h5ad', 'G1/retired.duckdb'):
+        s3.put(key, b'x')
+    orphans = ant_ingest._catalog_orphans(s3, 'shared', store, '')
+    assert orphans == ['G1/retired.duckdb', 'G1/retired.h5ad']
+
+
+def test_prune_with_catalog_orphans_clears_the_ledger_entries_it_deleted(ant_ingest, tmp_path, monkeypatch):
+    """QA 2026-12-19: with --include-catalog-orphans the ledger was never cleared, so every later prune
+    deleted the same incoming keys again (a newer upload to the same key too)."""
+    class BatchS3(FakeS3):
+        def delete_objects(self, Bucket, Delete):  # noqa: N803
+            for item in Delete['Objects']:
+                self.objects.pop(item['Key'], None)
+            return {}
+
+    s3 = BatchS3()
+    s3.put('__incoming/G1/a.h5ad', b'x')
+    ledger = {'datasets': [{'db_id': 'G1/a', 's3_incoming_keys': ['__incoming/G1/a.h5ad']}]}
+    saved = {}
+    monkeypatch.setattr(ant_ingest, '_s3_client', lambda cfg: s3)
+    monkeypatch.setattr(ant_ingest, '_load_ledger', lambda folder: json.loads(json.dumps(ledger)))
+    monkeypatch.setattr(ant_ingest, '_save_ledger', lambda folder, value: saved.update(value))
+    monkeypatch.setattr(ant_ingest, '_work_root', lambda: tmp_path / 'work')
+    args = ant_ingest.argparse.Namespace(include_catalog_orphans=True, dry_run=False,
+                                         incoming_prefix='__incoming/', site_catalog_prefix='')
+    assert ant_ingest.cmd_prune(args, {'bucket': 'b'}, _orphan_store(tmp_path)) == 0
+    assert '__incoming/G1/a.h5ad' not in s3.objects
+    assert saved['datasets'] == []
+
+
+def test_catalog_prefix_of_another_site_is_a_problem(ant_stack, tmp_path, monkeypatch):
+    """QA 2026-12-19: a catalog prefix set to another site's prefix made that site's keys this site's own."""
+    site = _stack_site(ant_stack, tmp_path, s3={**S3_ON, 'prefix': 'intern'},
+                       datasets={'catalog_prefix': 'public'})
+    fake = FakeS3()
+    record = {'format': 'anthive.site/1', 'site_id': 'public-site', 'prefix': 'public/', 'catalog_prefix': 'public/'}
+    fake.put('_shared/_sites/public-site.json', json.dumps(record).encode())
+    monkeypatch.setattr(ant_stack, 'SHARED_PROBE_CLIENT', lambda _site: fake)
+    problems = ant_stack.shared_registry_advice(site)
+    assert [item.id for item in problems] == ['shared_catalog_prefix_taken']
+    assert ant_stack.failing_for_check(problems) == problems
+
+
+def _gate_cfg(prefix: str, site_id: str, catalog_prefix: str) -> dict:
+    return {'s3': {'bucket': 'b', 'prefix': prefix}, 'datasets_deposit_site_id': site_id,
+            'ingest_watch': {'catalog_prefix': catalog_prefix}}
+
+
+def test_gate_never_makes_another_sites_prefix_own_through_the_catalog_prefix():
+    """QA 2026-12-19: site a/ with catalog prefix b/ (a copied config line) could prune and purge site b/'s keys;
+    its registration now fails as well."""
+    s3 = FakeS3()
+    for site_id, prefix in (('site-b', 'b/'), ('site-a', 'a/')):
+        record = s3_gate.SiteRecord(site_id=site_id, prefix=prefix, catalog_prefix=prefix)
+        s3.put(f'{s3_gate.SITES_DIR}{site_id}.json', record.to_json())
+    s3_gate.forget_cached_registry()
+    misconfigured = s3_gate.S3Gate.for_config(s3, 'b', _gate_cfg('a', 'site-a', 'b/'))
+    for key in ('b/G1/x.h5ad', 'b/_catalog/manifest.json'):
+        with pytest.raises(s3_gate.GateRefused, match='site-b'):
+            misconfigured.check_delete(key)
+    misconfigured.check_delete('a/G1/x.h5ad')
+    with pytest.raises(s3_gate.GateRefused, match='catalog prefix'):
+        s3_gate.register_site(s3, 'b', _gate_cfg('a', 'site-a', 'b/'))
+    # site b keeps its own keys; an unclaimed catalog prefix outside the site prefix still counts as own
+    s3_gate.S3Gate.for_config(s3, 'b', _gate_cfg('b', 'site-b', 'b/')).check_delete('b/G1/x.h5ad')
+    legacy = s3_gate.S3Gate.for_config(s3, 'b', _gate_cfg('c', 'site-c', 'cat/'))
+    legacy.check_delete('cat/G1/x.h5ad')
+    s3_gate.register_site(s3, 'b', _gate_cfg('c', 'site-c', 'cat/'))
+
+
+def test_the_watcher_reports_a_failed_registration_as_a_warning(tmp_path, monkeypatch):
+    """QA 2026-12-19: the watcher's manifest write only printed a refused registration (site id taken), so a
+    watcher-only site stayed unregistered unnoticed; the pipeline now asks for it strictly and the item gets
+    a warning (the manifest itself is written first)."""
+    store = _tiny_store(tmp_path / 'store')
+    s3 = FakeS3()
+    cfg = {'s3': {'bucket': 'shared', 'prefix': 'intern'}, 'datasets_deposit_site_id': 'intern'}
+    monkeypatch.setattr(config, 'get_config', lambda: cfg)
+    record = s3_gate.SiteRecord(site_id='intern', prefix='public/', catalog_prefix='public/')
+    s3.put('_shared/_sites/intern.json', record.to_json())
+    with pytest.raises(catalog_manifest.SiteRegistrationError, match='registered with prefix'):
+        catalog_manifest.write_manifest(store, s3, 'shared', prefix='intern/', strict_records=True)
+    assert 'intern/_catalog/manifest.json' in s3.objects
+    catalog_manifest.write_manifest(store, s3, 'shared', prefix='intern/')        # lenient: printed only
+    source = (REPO / 'lib' / 'ingest_pipeline.py').read_text(encoding='utf-8')
+    assert 'strict_records=True' in source.split('def _manifest(', 1)[1].split('\n    def ', 1)[0]

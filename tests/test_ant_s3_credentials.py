@@ -96,3 +96,15 @@ def test_the_default_region_does_not_override_the_environment_or_saved_settings(
     assert ant_s3.load_config()['region'] == 'nbg1'
     _config(tmp_path, monkeypatch, {'bucket': 'sync-bucket', 'region': 'eu-central-1'})
     assert ant_s3.load_config()['region'] == 'eu-central-1'          # a region the site sets still wins
+
+
+def test_a_site_config_without_a_prefix_is_never_given_one_from_elsewhere(ant_s3, tmp_path, monkeypatch):
+    """QA 2026-12-19: a root site (bucket set, no prefix) took ANT_S3_PREFIX or the credentials file's prefix,
+    so its uploads went below another site's prefix of a shared bucket."""
+    _config(tmp_path, monkeypatch, {'bucket': 'shared', 'access_key_id': 'AK'})
+    monkeypatch.setenv('ANT_S3_PREFIX', 'other-site')
+    assert ant_s3.load_config()['prefix'] == ''
+    _config(tmp_path, monkeypatch, {'bucket': 'shared', 'prefix': 'mine'})
+    assert ant_s3.load_config()['prefix'] == 'mine'
+    _config(tmp_path, monkeypatch, None)            # no site config: the environment still decides
+    assert ant_s3.load_config()['prefix'] == 'other-site'

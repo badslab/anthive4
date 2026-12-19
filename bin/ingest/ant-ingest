@@ -446,7 +446,17 @@ def _catalog_orphans(client, bucket: str, data_folder: Path, catalog_prefix: str
     that intentionally have no local h5adstore counterpart: ``_catalog/manifest.json`` (written by every
     ingest for mus's sidecar validation, has no on-disk twin by design), and stray ``.staging/`` keys
     that may have leaked into the bucket.
+
+    Never an orphan (QA of the shared bucket, 2026-12-19): an artefact file (``<Group>/static/artefacts/``,
+    kept on S3 only; the store holds inline copies at most) and any file of a dataset this store
+    catalogues (its ``.md`` is here, inactive ones included), whether the local copy was evicted, never
+    pulled (``sync_policy.mode: priority`` pulls no h5ad) or is a symlink to a folder that is not mounted.
+    Only the files of datasets the store no longer has are orphans.
     """
+    from h5adstore import catalog_dataset_mds  # noqa: PLC0415
+    catalogued: Dict[str, List[str]] = {}
+    for _walked, _resolved, md_rel in catalog_dataset_mds(data_folder, include_inactive=True):
+        catalogued.setdefault(md_rel.parent.as_posix(), []).append(md_rel.stem + '.')
     paginator = client.get_paginator('list_objects_v2')
     orphans: List[str] = []
     prefix = (catalog_prefix.strip('/') + '/') if catalog_prefix.strip('/') else ''
@@ -469,8 +479,13 @@ def _catalog_orphans(client, bucket: str, data_folder: Path, catalog_prefix: str
                 if foreign is not None:
                     foreign.append(key)
                 continue            # not one of this store's folders: another site's, never touched
+            if 'static' in parts[:-1] and parts[parts.index('static') + 1:parts.index('static') + 2] == ['artefacts']:
+                continue            # artefact files live on S3 only (lib/artefacts.py)
+            folder = '/'.join(parts[:-1]) or '.'
+            if any(parts[-1].startswith(stem) for stem in catalogued.get(folder, ())):
+                continue            # a file of a catalogued dataset, not here locally (evicted, never pulled)
             local_path = data_folder / rel
-            if not local_path.exists():
+            if not os.path.lexists(local_path):
                 orphans.append(key)
     return orphans
 
@@ -1140,13 +1155,13 @@ def cmd_prune(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
     not_deleted = set(wanted) - deleted
 
     # Clear processed entries from the ledger: only those whose incoming keys are all gone (a refused key or a
-    # failed batch keeps its entry for the next prune).
-    if not args.include_catalog_orphans:
-        ledger['datasets'] = [entry for entry in datasets
-                              if not_deleted & set(entry.get('s3_incoming_keys') or [])]
-        if ledger['datasets']:
-            _warn(f'{len(ledger["datasets"])} ledger entr{"y" if len(ledger["datasets"]) == 1 else "ies"} kept: '
-                  f'some of their S3 keys were not deleted')
+    # failed batch keeps its entry for the next prune). Also with --include-catalog-orphans: an entry left in
+    # the ledger made every later prune delete its incoming keys again, a newer upload to the same key too.
+    ledger['datasets'] = [entry for entry in datasets
+                          if not_deleted & set(entry.get('s3_incoming_keys') or [])]
+    if ledger['datasets']:
+        _warn(f'{len(ledger["datasets"])} ledger entr{"y" if len(ledger["datasets"]) == 1 else "ies"} kept: '
+              f'some of their S3 keys were not deleted')
     _save_ledger(data_folder, ledger)
 
     _ok(f'removed {deleted_local} local file(s)')

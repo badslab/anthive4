@@ -137,7 +137,13 @@ def _find_anthive_yaml() -> dict:
     # Only what the site config itself sets: the merged config carries anthive.default.yaml's
     # region: us-east-1, which overrode ANT_S3_REGION and a region saved with `ant_s3 set region`
     # (GitLab #75). Without any region the client still uses us-east-1 (get_client).
-    return {key: block[key] for key in _CRED_KEYS if block.get(key) not in (None, '')}
+    found = {key: block[key] for key in _CRED_KEYS if block.get(key) not in (None, '')}
+    if 'bucket' in found and 'prefix' not in found:
+        # A site config that names its bucket also names its place in it: no prefix there means the bucket
+        # root, never a prefix from the environment or ~/.anthive/credentials.yaml (another site's prefix on
+        # a shared bucket would send this site's uploads into that site's keys; QA 2026-12-19).
+        found['prefix'] = ''
+    return found
 
 
 def _load_env_creds() -> dict:

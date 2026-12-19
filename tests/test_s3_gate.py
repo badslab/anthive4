@@ -105,6 +105,79 @@ def test_scan_catches_a_raw_delete():
     assert not RAW_DELETE.search("s3_gate.delete_object(s3, bucket, key)")
 
 
+#: boto3 calls that remove or expire stored objects (the resource API's ``.delete()`` is caught by
+#: ``RESOURCE_API`` below, a lifecycle rule would expire objects of every site)
+DELETE_METHODS = {'delete_object', 'delete_objects', 'delete_bucket', 'put_bucket_lifecycle_configuration',
+                  'put_bucket_lifecycle'}
+RESOURCE_API = re.compile(r"""\.resource\(\s*['"]s3['"]|\bServiceResource\b|\.Object\(|\.Bucket\(|\.objects\.""")
+
+
+def _raw_delete_offenders(name: str, text: str) -> list:
+    """AST scan: a raw boto3 call takes keyword arguments only, a gate call takes the key as a positional
+    argument. So every reference to a delete method is an offender unless it is called with at least one
+    positional argument and no ``Bucket=`` / ``Delete=`` keyword (``**kwargs`` passes only next to a positional
+    key); a bare reference (an alias such as
+    ``remove = s3.delete_object``) and a lookup by name (``getattr(s3, 'delete_object')``) always are."""
+    import ast
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return [f'{name}: does not parse']
+    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    offenders = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in DELETE_METHODS:
+            positional = [arg for arg in node.args if not isinstance(arg, ast.Starred)]
+            keywords = {keyword.arg for keyword in node.keywords}
+            if not positional or len(positional) != len(node.args) or keywords & {'Bucket', 'Delete'}:
+                offenders.append(f'{name}:{node.lineno}: call of .{node.func.attr} with boto3 arguments')
+        elif isinstance(node, ast.Attribute) and node.attr in DELETE_METHODS and id(node) not in called:
+            offenders.append(f'{name}:{node.lineno}: reference to .{node.attr} (an alias of a raw delete)')
+        elif isinstance(node, ast.Constant) and node.value in DELETE_METHODS:
+            offenders.append(f'{name}:{node.lineno}: the name {node.value!r} as a string')
+    for match in RESOURCE_API.finditer(_strip_comments(text)):
+        line = text.count('\n', 0, match.start()) + 1
+        offenders.append(f'{name}:{line}: the boto3 resource API (its .delete() bypasses the gate)')
+    return offenders
+
+
+def test_no_raw_s3_delete_outside_the_gate_by_syntax_tree():
+    """The regex above misses ``delete_object(Key=k, Bucket=b)``, aliases and the resource API; this scan
+    does not (a delete method may appear only as a gate call with a positional key)."""
+    offenders = []
+    for name, text in _sources():
+        if name == 'lib/s3_gate.py':
+            continue
+        offenders.extend(_raw_delete_offenders(name, text))
+    assert offenders == [], 'delete through lib/s3_gate.py:\n' + '\n'.join(offenders)
+
+
+@pytest.mark.parametrize('code', [
+    "client.delete_object(Key=key, Bucket=bucket)",
+    "client.delete_object(\n    Key=key,\n    Bucket=bucket)",
+    "remove = client.delete_object\nremove(Bucket=b, Key=k)",
+    "getattr(client, 'delete_objects')(Bucket=b, Delete={})",
+    "client.delete_objects(**kwargs)",
+    "client.delete_object(*args)",
+    "boto3.resource('s3').Bucket(b).objects.filter(Prefix=p).delete()",
+    "s3.Object(b, k).delete()",
+    "client.put_bucket_lifecycle_configuration(Bucket=b, LifecycleConfiguration={})",
+    "gate.delete_object(key, Bucket=b)",
+])
+def test_syntax_tree_scan_catches_every_bypass(code):
+    assert _raw_delete_offenders('sample.py', code), code
+
+
+@pytest.mark.parametrize('code', [
+    "s3_gate.delete_object(s3, bucket, key)",
+    "gate.delete_object(own_key)",
+    "gate.delete_objects(batch)",
+    "s3_gate.delete_object(s3, bucket, key, extra_roots=(prefix,), IfMatch=etag)",
+])
+def test_syntax_tree_scan_allows_gate_calls(code):
+    assert _raw_delete_offenders('sample.py', code) == []
+
+
 def test_only_the_shared_gc_holds_the_gc_capability():
     users = sorted(name for name, text in _sources()
                    if name != 'lib/s3_gate.py' and re.search(r'\bgc_capability\(|_GC_CAPABILITY', _strip_comments(text)))
@@ -388,3 +461,42 @@ def test_failed_registry_read_is_cached_briefly(monkeypatch):
     gate.check_delete('anthive/G1/d')
     assert len([call for call in s3.calls if call == ('list', s3_gate.SITES_DIR)]) == len(lists) + 1
     assert s3_gate.cached_registry(s3, 'b', 300).error is None
+
+
+# ── plain writes (QA 2026-12-19) ────────────────────────────────────────────────
+
+
+def test_check_write_refuses_shared_and_foreign_prefixes_only():
+    s3 = FakeS3()
+    _register(s3, 'intern', 'intern')
+    _register(s3, 'nested', 'anthive/inner')
+    root = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev'))
+    root.check_write('G1/a.h5ad')
+    root.check_write('_catalog/manifest.json')
+    for key in ('intern/G1/a.h5ad', '_shared/G1/a@0123456789ab-01234567/a.h5ad', '_shared/_sites/dev.json',
+                'G1/../intern/a.h5ad'):
+        with pytest.raises(s3_gate.GateRefused):
+            root.check_write(key)
+    outer = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive', 'anthive'))
+    outer.check_write('anthive/G1/a.h5ad')
+    with pytest.raises(s3_gate.GateRefused):
+        outer.check_write('anthive/inner/G1/a.h5ad')
+    s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive/inner', 'nested')).check_write('anthive/inner/G1/a.h5ad')
+
+
+def test_check_write_goes_on_without_the_registry():
+    s3 = FakeS3()
+    s3.list_error = RuntimeError('AccessDenied')
+    s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev')).check_write('G1/a.h5ad')
+    with pytest.raises(s3_gate.GateRefused):
+        s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev')).check_write('_shared/x/a.h5ad')
+
+
+@pytest.mark.parametrize('path, function', [('lib/ingest_pipeline.py', '_upload'), ('lib/h5ad_merge.py', '_upload'),
+                                            ('bin/ops/ant-sync', 'cmd_push')])
+def test_the_dataset_pushers_check_every_write(path, function):
+    """The catalog push of the ingest pipeline, the h5ad merge and ant-sync push pass each key through the
+    gate's write check before the upload."""
+    source = (REPO / path).read_text(encoding='utf-8')
+    body = source.split(f'def {function}(', 1)[1].split('\n    def ', 1)[0].split('\ndef ', 1)[0]
+    assert 'check_write(' in body and body.index('check_write(') < body.index('upload_file(')
