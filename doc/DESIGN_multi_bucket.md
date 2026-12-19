@@ -80,7 +80,11 @@ The metadata is copied once and never refreshed automatically (Mark, 2026-12-19)
 the reader warns when the parts that describe the data or its terms no longer match the owner's.
 
 This works although the two sites run on different servers, because both look at the same bucket. The owner
-pushes the dataset's files and its `.h5ad.mus` there (the `.h5ad.mus` is a bundle file, pushed with the h5ad).
+pushes the dataset's files there. Its `.h5ad.mus` reaches the bucket today only at ingest (`ingest_pipeline
+._push_catalog`); `ant sync push` never uploads it, so a later edit in git (such as the 2.53.0 status backfill)
+leaves a stale copy in the bucket. Phase 1 therefore makes `ant sync push` upload the `.h5ad.mus` of every own
+dataset whose `share_with` is not empty when its sha256 differs from the bucket's copy, so the bucket always
+holds the owner's current terms and annotation.
 The reader holds a read key, so at each catalogue scan (cheap HEADs and one small GET per copied dataset, cached
 by ETag) it compares:
 
@@ -274,7 +278,7 @@ Today one physical bucket, `anthive4a`, holds the dev site at its root and the i
 | Phase | Content |
 | --- | --- |
 | 0 | `storage:` config, `lib/storage.py`, the marker, the N-bucket router with read-only refusal, the new gate rules, `bucket:` read by every reader and writer, `ant storage stamp` and `init-bucket`. A single-bucket site behaves exactly as today |
-| 1 | `share_with`, `source:`, `ant share copy / status`, refusals in every tool that changes data, deviation warnings and unavailable states, AA, docs; share between the anthive and intern sites |
+| 1 | `share_with`, `source:`, `ant sync push` keeping the `.h5ad.mus` of shared datasets current in the bucket, `ant share copy / status`, refusals in every tool that changes data, deviation warnings and unavailable states, AA, docs; share between the anthive and intern sites |
 | 2 | `ant storage move` and `drop-old`, `holds:` checks; retire the shared-folder code |
 
 ## Tests
