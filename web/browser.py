@@ -187,7 +187,7 @@ def install_error_pages(app: Any) -> None:
 # Display labels for controlled vocabulary values (S9): raw tokens stay in tooltips and the id strip.
 _VALUE_LABELS = {
     '10x_chromium': '10x Chromium', '10x_chromium_3p_v2': '10x Chromium 3p v2', '10x_chromium_3p_v3': '10x Chromium 3p v3',
-    '10x_chromium_5p': '10x Chromium 5p', '10x_multiome': '10x Multiome', '10x_visium': '10x Visium', '10x_xenium': '10x Xenium',
+    '10x_chromium_5p': '10x Chromium 5p', '10x_flex': '10x Flex', '10x_multiome': '10x Multiome', '10x_visium': '10x Visium', '10x_xenium': '10x Xenium',
     '10x_scrna': '10x single cell', '10x_snrna': '10x single nucleus', 'smart-seq2': 'Smart-seq2', 'smart_seq2': 'Smart-seq2',
     'post_mortem_tissue': 'post-mortem tissue', 'in_vitro_2d': 'in vitro (2D)', 'in_vitro_3d': 'in vitro (3D)',
     'bulk_tissue': 'bulk tissue', 'human_postmortem': 'human post-mortem', 'xenograft_human_in_mouse': 'xenograft (human in mouse)',
@@ -1073,7 +1073,7 @@ _ORGANISM_ABBREV = {
 _TECHNOLOGY_ABBREV = {
     '10x_chromium': '10x', '10x': '10x', '10x chromium': '10x',
     '10x_chromium_3p_v2': '10x v2', '10x_chromium_3p_v3': '10x v3',
-    '10x_chromium_5p': '10x 5p', '10x_multiome': 'multi',
+    '10x_chromium_5p': '10x 5p', '10x_flex': 'Flex', '10x_multiome': 'multi',
     '10x_visium': 'vis', '10x_xenium': 'xen',
     '10x_scrna': '10x', '10x_snrna': '10x-sn',
     'smart-seq2': 'SS2', 'smartseq2': 'SS2', 'smart_seq2': 'SS2',
@@ -1319,6 +1319,7 @@ _TECH_CLASS_MAP: Dict[str, str] = {
     '10x_chromium_3p_v2': 'sc/sn RNA',
     '10x_chromium_3p_v3': 'sc/sn RNA',
     '10x_chromium_5p': 'sc/sn RNA',
+    '10x_flex': 'sc/sn RNA',
     '10x_multiome': 'sc/sn RNA',
     '10x_scrna': 'sc/sn RNA',
     '10x_snrna': 'sc/sn RNA',

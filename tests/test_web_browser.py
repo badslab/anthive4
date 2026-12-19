@@ -476,6 +476,7 @@ def test_tissue_sort_key_orders_expected_list():
 def test_tech_class_sc_sn_rna():
     assert browser._tech_class("10x_chromium") == "sc/sn RNA"
     assert browser._tech_class("10x_chromium_3p_v3") == "sc/sn RNA"
+    assert browser._tech_class("10x_flex") == "sc/sn RNA"
     assert browser._tech_class("Smart-seq2") == "sc/sn RNA"
     assert browser._tech_class("smart-seq2") == "sc/sn RNA"
     assert browser._tech_class("snRNA-seq") == "sc/sn RNA"
@@ -8681,6 +8682,7 @@ def test_install_error_pages_renders_html_for_pages_and_json_for_api():
 def test_labels_vocabulary_and_effect_colours_are_shared():
     assert browser.display_value("10x_chromium") == "10x Chromium" and browser.display_value("post_mortem_tissue") == "post-mortem tissue"
     assert browser.display_value(["a_b", "10x_multiome"]) == "a b, 10x Multiome"
+    assert browser.display_value("10x_flex") == "10x Flex" and browser._TECHNOLOGY_ABBREV["10x_flex"] == "Flex"
     base = (Path(browser.__file__).parent / "templates" / "base.html").read_text(encoding="utf-8", errors="replace")
     assert "--effect-up: #cf5a2e; --effect-down: #2c6fb0" in base
     bar = (Path(browser.__file__).parent / "templates" / "_effect_bar.html").read_text(encoding="utf-8")
