@@ -57,6 +57,7 @@ def _load_serve_parts(**extra_globals) -> types.SimpleNamespace:
         'Optional': Optional, 'Any': Any, 'log': logging.getLogger('test-ant-serve'),
         '_plot_os': os, '_plot_hashlib': __import__('hashlib'),
         'dataset_access': __import__('dataset_access'), 'dataset_status_lib': __import__('dataset_status'), 'sql_str': __import__('sql_quote').sql_str,
+        'storage_lib': __import__('storage'), 'analytics': __import__('analytics'),
     }
     namespace.update(extra_globals)
     exec(compile(module, str(SERVE_PATH), 'exec'), namespace)
@@ -358,6 +359,43 @@ def test_s3_duckdb_keys_uses_one_paginated_listing():
     registry._s3_config = {'bucket': 'bkt', 'prefix': '/store/'}
     assert registry._s3_duckdb_keys(Client()) == {'G/a.duckdb', 'H/b.duckdb'}
     assert calls == [('bkt', 'store/')]
+
+
+def test_s3_duckdb_keys_per_named_bucket_leaves_out_nested_and_foreign_keys(tmp_path):
+    """Named buckets (doc/DESIGN_multi_bucket.md): ``home`` at the root of ``bkt`` and ``part`` below ``part/``
+    in the same physical bucket. The listing of ``home`` must not count ``part``'s keys."""
+    storage = __import__('storage')
+    listed = {'bkt': ['G/a.duckdb', 'part/P/b.duckdb', 'G/a.h5ad']}
+
+    class Paginator:
+        def paginate(self, Bucket, Prefix):
+            yield {'Contents': [{'Key': key} for key in listed[Bucket] if key.startswith(Prefix)]}
+
+    class Client:
+        def get_paginator(self, name):
+            return Paginator()
+
+    buckets = {'home': storage.Bucket(name='home', bucket='bkt', prefix=''),
+               'part': storage.Bucket(name='part', bucket='bkt', prefix='part/', mode='ro')}
+    registry = serve.DatabaseRegistry.__new__(serve.DatabaseRegistry)
+    registry._storage = storage.Storage(buckets=buckets, default_name='home', legacy=False, site='s', store=tmp_path)
+    assert registry._s3_duckdb_keys(Client(), 'home') == {'G/a.duckdb'}
+    assert registry._s3_duckdb_keys(Client(), 'part') == {'P/b.duckdb'}
+
+
+def test_registry_locates_a_collection_in_its_named_bucket(tmp_path):
+    storage = __import__('storage')
+    (tmp_path / 'G').mkdir()
+    (tmp_path / 'P').mkdir()
+    (tmp_path / 'P' / 'index.md').write_text('---\ngroup: P\nbucket: part\n---\n')
+    buckets = {'home': storage.Bucket(name='home', bucket='bkt', prefix='site/'),
+               'part': storage.Bucket(name='part', bucket='other', prefix='', mode='ro')}
+    registry = serve.DatabaseRegistry.__new__(serve.DatabaseRegistry)
+    registry._storage = storage.Storage(buckets=buckets, default_name='home', legacy=False, site='s', store=tmp_path)
+    assert registry._build_s3_url(Path('G/a.duckdb')) == 's3://bkt/site/G/a.duckdb'
+    assert registry._build_s3_url(Path('P/b.duckdb')) == 's3://other/P/b.duckdb'
+    scoped = registry._s3_read_configs()
+    assert {block['scope'] for block in scoped} == {'s3://bkt/site/', 's3://other/'}
 
 
 # ── plot cache ──────────────────────────────────────────────────────────────

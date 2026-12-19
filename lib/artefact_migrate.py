@@ -333,6 +333,12 @@ def apply(store_root: Path, items: Sequence[Item], s3: Any, bucket: str, catalog
         table_name = f'{folder}/{item.table.name}' if artefacts.valid_segment(folder) else item.table.name
         files = [(table_name, item.table.read_bytes()), (table_name + '.mus', cleaned.encode('utf-8'))]
         path, manifest = _manifest(store_root, item, files, meta, site_id, server_version)
+        import s3_gate  # noqa: PLC0415
+        for rel in [path.head_rel, path.manifest_rel(1)] + [path.file_rel(1, name) for name, _data in files]:
+            try:   # the write gate (lib/s3_gate.py): a collection of a read-only or another bucket stops here
+                s3_gate.check_write(s3, bucket, artefacts.s3_key(catalog_prefix, rel), store=store_root)
+            except s3_gate.GateRefused as exc:
+                raise RuntimeError(f'{item.ref()}: not written ({exc.reason})') from exc
         if (store_root / str(path.head_rel)).exists() \
                 or _absent(s3, bucket, artefacts.s3_key(catalog_prefix, path.head_rel)) is not None:
             raise RuntimeError(f'{item.ref()} exists already (head record); not migrated again')

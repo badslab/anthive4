@@ -40,4 +40,4 @@ def test_scripts_that_import_boto3_declare_it():
 
 def test_the_check_finds_ant_stack():
     names = {path.name for path, _text in _uv_scripts()}
-    assert {'ant-stack', 'ant-shared', 'ant-sync'} <= names
+    assert {'ant-stack', 'ant-storage', 'ant-sync'} <= names

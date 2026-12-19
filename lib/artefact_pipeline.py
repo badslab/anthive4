@@ -474,12 +474,15 @@ class ArtefactPublisher:
                  stop_requested: Callable[[], bool] = lambda: False, server_version: str = '',
                  site_id: str = '', run: Optional[Callable[..., Any]] = None, de_runner: Any = None,
                  dataset_catalog_prefix: Optional[str] = None, update_policy: str = 'own',
-                 incoming_bucket: Optional[str] = None, git_push: bool = False):
+                 incoming_bucket: Optional[str] = None, git_push: bool = False, storage: Any = None):
         self.store_root = Path(store_root)
         self.state_dir = Path(state_dir)
         self.work_root = Path(work_root)
         self.s3 = s3
         self.bucket = bucket                       # the catalog (published artefacts)
+        #: the site's named buckets (lib/storage.py): the files of a dataset or collection go to the bucket of
+        #: its collection. None or a legacy config: every key in ``bucket`` (as before named buckets)
+        self.storage = storage
         #: where deposits arrive (the ingestion bucket of a central watcher, section 24); default the catalog's
         self.incoming_bucket = incoming_bucket or bucket
         self.prefix = incoming_prefix
@@ -1256,7 +1259,7 @@ class ArtefactPublisher:
                record: Dict[str, Any], ref: str) -> None:
         """Copy one incoming object to its version key (HEAD first: an existing key is reused only when it is
         exactly this file; any other bytes stop the item, a version is never overwritten)."""
-        key = artefacts.s3_key(self.catalog_prefix, path.file_rel(number, name))
+        key = self._key(path.file_rel(number, name))
         existing = self._head_or_none(key)
         if existing is not None:
             existing_meta = _meta_of(existing)
@@ -1271,11 +1274,11 @@ class ArtefactPublisher:
         content_type, disposition = stored_type(name)
         try:
             if obj.size <= dataset_deposit.SINGLE_PUT_HARD_MAX:
-                self.s3.copy_object(Bucket=self.bucket, Key=key, CopySource=source, Metadata=metadata,
+                self.s3.copy_object(Bucket=self._bucket_for(key), Key=key, CopySource=source, Metadata=metadata,
                                     MetadataDirective='REPLACE', CopySourceIfMatch=condition, ContentType=content_type,
                                     ContentDisposition=disposition)
             else:
-                self.s3.copy(source, self.bucket, key, ExtraArgs={'Metadata': metadata, 'MetadataDirective': 'REPLACE',
+                self.s3.copy(source, self._bucket_for(key), key, ExtraArgs={'Metadata': metadata, 'MetadataDirective': 'REPLACE',
                                                                   'CopySourceIfMatch': condition,
                                                                   'ContentType': content_type,
                                                                   'ContentDisposition': disposition})
@@ -1297,9 +1300,50 @@ class ArtefactPublisher:
             if source_now is None or str(source_now.get('ETag', '')).strip('"') != obj.etag:
                 raise Stop('needs_decision', f'{name} changed in incoming during the copy')
 
+    # named buckets (doc/DESIGN_multi_bucket.md) ---------------------------------------------------------
+
+    def _multi(self) -> bool:
+        return self.storage is not None and self.storage.enabled and not self.storage.legacy
+
+    def _key(self, rel: PurePosixPath) -> str:
+        """The object key of a store-relative path: in its collection's bucket on a site with named buckets,
+        else below the catalog prefix."""
+        if self._multi():
+            location = self.storage.locate(str(rel))
+            if location is not None:
+                return location.key
+        return artefacts.s3_key(self.catalog_prefix, rel)
+
+    def _dataset_key(self, rel: str) -> str:
+        """The key of a dataset file (duckdb, DE sidecar): ``dataset_catalog_prefix`` on a site with one bucket."""
+        if self._multi():
+            return self._key(PurePosixPath(rel))
+        return f'{self.dataset_catalog_prefix}{rel}'
+
+    def _bucket_for(self, key: str) -> str:
+        """The physical bucket of a key this publisher built (the named bucket whose prefix it starts with and
+        whose collection it names); the catalog bucket otherwise (incoming keys, a legacy site)."""
+        if not self._multi():
+            return self.bucket
+        import storage as storage_module  # noqa: PLC0415
+        for bucket in sorted(self.storage.buckets.values(), key=lambda entry: -len(entry.prefix)):
+            if not key.startswith(bucket.prefix):
+                continue
+            collection = storage_module.collection_of(key[len(bucket.prefix):])
+            if collection and storage_module.bucket_of(self.store_root / collection,
+                                                       self.storage.default_name) == bucket.name:
+                return bucket.bucket
+        return self.bucket
+
+    def _write_refusal(self, md: Path) -> Optional[str]:
+        if self.storage is None:
+            return None
+        import storage as storage_module  # noqa: PLC0415
+        return storage_module.write_refusal(md, storage=self.storage)
+
     def _head_or_none(self, key: str) -> Optional[Dict[str, Any]]:
         try:
-            return self.s3.head_object(Bucket=self.bucket, Key=key)
+            return self.s3.head_object(Bucket=self._bucket_for(key), Key=key)
         except Exception as exc:  # noqa: BLE001
             if _absent(exc):
                 return None
@@ -1308,14 +1352,14 @@ class ArtefactPublisher:
     def _put_once(self, rel: PurePosixPath, raw: bytes, sha: str, record: Dict[str, Any], ref: str,
                   marker: Dict[str, Any]) -> None:
         """Write a version object (manifest, preview) unless it exists with exactly these bytes."""
-        key = artefacts.s3_key(self.catalog_prefix, rel)
+        key = self._key(rel)
         existing = self._head_or_none(key)
         if existing is not None:
             if _meta_of(existing).get('sha256') == sha:
                 return
             raise Stop('needs_decision', f'{key} already exists with other content; a version is never overwritten')
         try:
-            self.s3.put_object(Bucket=self.bucket, Key=key, Body=raw, ContentType='application/json',
+            self.s3.put_object(Bucket=self._bucket_for(key), Key=key, Body=raw, ContentType='application/json',
                                Metadata={'sha256': sha, 'deposit': record['id'], 'artefact': ref})
         except Exception as exc:  # noqa: BLE001
             raise TransientError(f'writing {rel.name} failed ({_code(exc)})') from exc
@@ -1369,9 +1413,9 @@ class ArtefactPublisher:
                     # recorded in the manifest, so a pull checks the preview against it (review round 3)
                     marker.setdefault('previews', {})[name] = {'name': f'{name}{suffix}', 'size': len(data),
                                                                'sha256': hashlib.sha256(data).hexdigest()}
-                    key = artefacts.s3_key(self.catalog_prefix, rel)
+                    key = self._key(rel)
                     if self._head_or_none(key) is None:
-                        self.s3.put_object(Bucket=self.bucket, Key=key, Body=data,
+                        self.s3.put_object(Bucket=self._bucket_for(key), Key=key, Body=data,
                                            ContentType=artefacts.PREVIEW_TYPES[suffix],
                                            Metadata={'sha256': hashlib.sha256(data).hexdigest()})
             except Stop:
@@ -1453,9 +1497,9 @@ class ArtefactPublisher:
             raise Stop('needs_decision', 'the new head record would be inconsistent: ' + '; '.join(problems))
         text = artefacts.render_head_record(head).encode('utf-8')
         self._write_local(path.head_rel, text, path.group)
-        key = artefacts.s3_key(self.catalog_prefix, path.head_rel)
+        key = self._key(path.head_rel)
         try:
-            self.s3.put_object(Bucket=self.bucket, Key=key, Body=text, ContentType='text/markdown',
+            self.s3.put_object(Bucket=self._bucket_for(key), Key=key, Body=text, ContentType='text/markdown',
                                Metadata={'sha256': hashlib.sha256(text).hexdigest()})
         except Exception as exc:  # noqa: BLE001
             raise TransientError(f'pushing the head record failed ({_code(exc)})') from exc
@@ -1718,14 +1762,14 @@ class ArtefactPublisher:
         """Upload the dataset's duckdb to the catalog with its sha256, under the dataset's writer lock (no annotator
         writes during the hash and upload), and verify size and sha256 by HEAD."""
         from ingest_pipeline import _transfer_config  # noqa: PLC0415
-        import shared_data  # noqa: PLC0415
         path = md.with_suffix('.duckdb')
-        key = f'{self.dataset_catalog_prefix}{md.parent.relative_to(self.store_root).as_posix()}/{path.name}'
+        key = self._dataset_key(f'{md.parent.relative_to(self.store_root).as_posix()}/{path.name}')
+        bucket = self._bucket_for(key)
         try:
-            # a dataset served from a shared folder gets its own copy first (lib/shared_data.py); the .md loses
-            # shared_folder below, once the duckdb is verified
-            detachment = shared_data.detach_for_push(md, self.store_root, self.s3, self.bucket,
-                                                     self.dataset_catalog_prefix, [path], log=self.log)
+            refusal = self._write_refusal(md)
+            if refusal:
+                raise s3_gate.GateRefused(key, refusal, 'copied_dataset')
+            s3_gate.check_write(self.s3, bucket, key, store=self.store_root)
             with writer_lock(path, timeout=600):
                 sha = sha256_file(path)
                 size = path.stat().st_size
@@ -1734,8 +1778,8 @@ class ArtefactPublisher:
                 config = _transfer_config()
                 if config is not None:
                     kwargs['Config'] = config
-                self.s3.upload_file(str(path), self.bucket, key, **kwargs)
-            head = self.s3.head_object(Bucket=self.bucket, Key=key)
+                self.s3.upload_file(str(path), bucket, key, **kwargs)
+            head = self.s3.head_object(Bucket=bucket, Key=key)
         except Exception as exc:  # noqa: BLE001
             warnings.append(f'push of {path.name} to the catalog failed ({_code(exc)}); ant-sync push carries it later')
             return False
@@ -1743,10 +1787,6 @@ class ArtefactPublisher:
             warnings.append(f'the catalog copy of {path.name} could not be verified (size or sha256); ant-sync push '
                             f'carries it later')
             return False
-        try:
-            shared_data.finish_detach(detachment, self.s3, self.bucket, log=self.log)
-        except Exception as exc:  # noqa: BLE001 - the pointer stays; the next push detaches again
-            warnings.append(f'{shared_data.SHARED_FIELD} not removed from the .md ({_code(exc)})')
         return True
 
     def _served_with_columns(self, db_id: str, specs: Sequence[Dict[str, Any]], warnings: List[str]) -> bool:
@@ -1879,7 +1919,7 @@ class ArtefactPublisher:
             self.db.record_deletion(log_key, key, str(head.get('ETag', '')).strip('"'), 'skipped:sha256_differs')
             return 'differs'
         try:
-            s3_gate.delete_object(self.s3, self.bucket, key,
+            s3_gate.delete_object(self.s3, self._bucket_for(key), key, store=self.store_root,
                                   extra_roots=(self.catalog_prefix, self.dataset_catalog_prefix))
         except Exception as exc:  # noqa: BLE001
             if not _absent(exc):
@@ -2019,24 +2059,24 @@ class ArtefactPublisher:
             if entry['state'] != 'deleting':
                 entry['state'] = 'deleting'
                 self._write_head(path, self._with_latest(head))
-            version_prefix = artefacts.s3_key(self.catalog_prefix, path.version_rel(number)) + '/'
+            version_prefix = self._key(path.version_rel(number)) + '/'
             kept = []
             for item in manifest.get('files') or []:
                 for rel, sha in ((path.file_rel(number, item['name']), item['sha256']),):
-                    if self._guarded_delete(artefacts.s3_key(self.catalog_prefix, rel), version_prefix, sha,
+                    if self._guarded_delete(self._key(rel), version_prefix, sha,
                                             log_key) == 'differs':
                         kept.append(str(rel))
                 for suffix in artefacts.PREVIEW_TYPES:
                     rel = path.preview_rel(number, f'{item["name"]}{suffix}')
                     local = self.store_root / str(rel)
                     sha = sha256_file(local) if local.is_file() else None
-                    if self._head_or_none(artefacts.s3_key(self.catalog_prefix, rel)) is not None:
-                        if self._guarded_delete(artefacts.s3_key(self.catalog_prefix, rel), version_prefix, sha,
+                    if self._head_or_none(self._key(rel)) is not None:
+                        if self._guarded_delete(self._key(rel), version_prefix, sha,
                                                 log_key) == 'differs':
                             kept.append(str(rel))
             if kept:
                 return 'needs_decision', 'kept (sha256 differs from the manifest): ' + ', '.join(kept)
-            self._guarded_delete(artefacts.s3_key(self.catalog_prefix, path.manifest_rel(number)), version_prefix,
+            self._guarded_delete(self._key(path.manifest_rel(number)), version_prefix,
                                  entry['manifest_sha256'], log_key)
             version_dir = self.store_root / str(path.version_rel(number))
             if version_dir.exists():
@@ -2305,9 +2345,9 @@ class ArtefactPublisher:
     def _remove_version_copies(self, path: artefacts.ArtefactPath, number: int, marker: Dict[str, Any]) -> None:
         """A version that will not be published: delete its copies (only keys of this version carrying the
         sha256 this deposit placed) and its marker, so a later deposit gets the same number cleanly."""
-        version_prefix = artefacts.s3_key(self.catalog_prefix, path.version_rel(number)) + '/'
+        version_prefix = self._key(path.version_rel(number)) + '/'
         for name, info in (marker.get('files') or {}).items():
-            key = artefacts.s3_key(self.catalog_prefix, path.file_rel(number, name))
+            key = self._key(path.file_rel(number, name))
             try:
                 self._guarded_delete(key, version_prefix, info['sha256'], f'abandon:{marker.get("ref")}@v{number}')
             except TransientError as exc:
@@ -2318,14 +2358,16 @@ class ArtefactPublisher:
         """Push the dataset's ``.de.parquet`` to the catalog (or delete its catalog copy when it is gone)."""
         sidecar = scope_md.with_name(f'{scope_md.stem}.de.parquet')
         rel = scope_md.parent.relative_to(self.store_root)
-        key = f'{self.dataset_catalog_prefix}{rel}/{sidecar.name}'
+        key = self._dataset_key(f'{rel.as_posix()}/{sidecar.name}')
+        bucket = self._bucket_for(key)
         try:
             if sidecar.exists():
                 data = sidecar.read_bytes()
-                self.s3.put_object(Bucket=self.bucket, Key=key, Body=data,
+                s3_gate.check_write(self.s3, bucket, key, store=self.store_root)
+                self.s3.put_object(Bucket=bucket, Key=key, Body=data,
                                    Metadata={'sha256': hashlib.sha256(data).hexdigest()})
             elif self._head_or_none(key) is not None:
-                s3_gate.delete_object(self.s3, self.bucket, key,
+                s3_gate.delete_object(self.s3, bucket, key, store=self.store_root,
                                       extra_roots=(self.catalog_prefix, self.dataset_catalog_prefix))
         except Exception as exc:  # noqa: BLE001
             warnings.append(f'push of {sidecar.name} failed ({exc}); ant-sync push carries it later')
@@ -2371,9 +2413,9 @@ class ArtefactPublisher:
         target = work / f'v{version}' / name
         ensure_inside(target, work)
         target.parent.mkdir(parents=True, exist_ok=True)
-        key = artefacts.s3_key(self.catalog_prefix, path.file_rel(version, name))
+        key = self._key(path.file_rel(version, name))
         try:
-            body = self.s3.get_object(Bucket=self.bucket, Key=key)['Body']
+            body = self.s3.get_object(Bucket=self._bucket_for(key), Key=key)['Body']
         except Exception as exc:  # noqa: BLE001
             raise TransientError(f'reading {key} failed ({_code(exc)})') from exc
         digest = hashlib.sha256()
@@ -2619,9 +2661,9 @@ class ArtefactPublisher:
         entry = next((item for item in (head or {}).get('versions') or [] if item['version'] == number), None)
         if entry is None or entry['state'] != 'failed' or not entry.get('deposit_id'):
             raise Stop('failed', f'v{number} is not a failed version')
-        prefix = artefacts.s3_key(self.catalog_prefix, path.version_rel(number)) + '/'
+        prefix = self._key(path.version_rel(number)) + '/'
         deleted = []
-        for page in self.s3.get_paginator('list_objects_v2').paginate(Bucket=self.bucket, Prefix=prefix):
+        for page in self.s3.get_paginator('list_objects_v2').paginate(Bucket=self._bucket_for(prefix), Prefix=prefix):
             for obj in page.get('Contents', []) or []:
                 head_object = self._head_or_none(obj['Key'])
                 if head_object is None or _meta_of(head_object).get('deposit') != entry['deposit_id']:

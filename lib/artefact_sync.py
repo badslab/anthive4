@@ -27,7 +27,7 @@ import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import artefacts
 
@@ -44,6 +44,8 @@ class Action:
     size: int = 0
     sha256: Optional[str] = None
     reason: str = ''
+    #: the physical bucket of ``key`` when it is not the one ``apply`` is given (named buckets)
+    bucket: Optional[str] = None
 
 
 class UnsafePath(ValueError):
@@ -131,8 +133,18 @@ def is_git_tracked_record(rel: str) -> bool:
 
 
 def plan(store_root: Path, s3: Any, bucket: str, catalog_prefix: str, inline_max_bytes: int,
-         pattern: Optional[str] = None) -> List[Action]:
-    """What a pull would do (reads the checkout, lists preview prefixes and HEADs previews; writes nothing)."""
+         pattern: Optional[str] = None,
+         locate: Optional[Callable[[str], Tuple[str, str]]] = None) -> List[Action]:
+    """What a pull would do (reads the checkout, lists preview prefixes and HEADs previews; writes nothing).
+
+    ``locate`` maps a store path to ``(physical bucket, key)`` on a site with named buckets
+    (doc/DESIGN_multi_bucket.md); without it every key is ``<catalog_prefix><rel>`` in ``bucket``."""
+
+    def download(rel: Any, size: int, sha: Optional[str], reason: str) -> Action:
+        if locate is not None:
+            target_bucket, key = locate(str(rel))
+            return Action('download', str(rel), key, size, sha, reason, bucket=target_bucket)
+        return Action('download', str(rel), artefacts.s3_key(catalog_prefix, rel), size, sha, reason)
     store_root = Path(store_root)
     group_ids = _group_ids(store_root)
     actions: List[Action] = []
@@ -183,8 +195,7 @@ def plan(store_root: Path, s3: Any, bucket: str, catalog_prefix: str, inline_max
                 local = store_root / str(rel)
                 if local.is_file() and local.stat().st_size == int(item['size']) and _sha256(local) == item['sha256']:
                     continue
-                actions.append(Action('download', str(rel), artefacts.s3_key(catalog_prefix, rel), int(item['size']),
-                                      item['sha256'], 'inline' if inline else 'selected'))
+                actions.append(download(rel, int(item['size']), item['sha256'], 'inline' if inline else 'selected'))
             # previews are checked against the sha256 the manifest records (review round 3), never against the
             # object's own metadata; a preview the manifest does not list is not pulled
             if 'previews' not in manifest:
@@ -202,8 +213,7 @@ def plan(store_root: Path, s3: Any, bucket: str, catalog_prefix: str, inline_max
                 local = store_root / str(rel)
                 if local.is_file() and _sha256(local) == sha:
                     continue
-                actions.append(Action('download', str(rel), artefacts.s3_key(catalog_prefix, rel), size, sha,
-                                      'preview'))
+                actions.append(download(rel, size, sha, 'preview'))
     return actions
 
 
@@ -257,7 +267,7 @@ def apply(actions: Sequence[Action], store_root: Path, s3: Any, bucket: str, *, 
         partial = target.with_name(f'.{target.name}.partial')
         digest = hashlib.sha256()
         try:
-            body = s3.get_object(Bucket=bucket, Key=action.key)['Body']
+            body = s3.get_object(Bucket=action.bucket or bucket, Key=action.key)['Body']
             with open(partial, 'wb') as handle:
                 for chunk in iter(lambda body=body: body.read(CHUNK), b''):
                     digest.update(chunk)

@@ -122,7 +122,7 @@ _UNKNOWN_KEYS_LENIENT = {'on': False}
 #     silent fallback would change who sees what or what a sync deletes.
 # Keys whose mistakes change who sees what or what a sync deletes:
 CRITICAL_KEYS = ('sync_policy', 'auth', 'internal_requires_auth', 'datasets_upload_groups', 's3',
-                 'artefacts_upload_groups', 'collections_create_groups')
+                 'artefacts_upload_groups', 'collections_create_groups', 'storage')
 _CRITICAL_BLOCKS = ('sync_policy', 'auth', 's3')
 
 
@@ -309,6 +309,19 @@ def _drop_removed_chat_block(user_config: Dict[str, Any]) -> None:
     _warn_once('removed-chat-block', REMOVED_CHAT_MESSAGE)
 
 
+REMOVED_SHARED_BUCKET_MESSAGE = ("WARNING: [Config] ignoring the shared_bucket: block: the shared folders of 2.52 were "
+                                 "retired (doc/DESIGN_multi_bucket.md); delete shared_bucket: from anthive.yaml")
+
+
+def _drop_removed_shared_bucket_block(user_config: Dict[str, Any]) -> None:
+    """Remove a leftover ``shared_bucket:`` block (2.52 shared folders, retired) with one warning per process,
+    so a config rendered by an older ant-stack keeps working in the strict host tools."""
+    if 'shared_bucket' not in user_config:
+        return
+    user_config.pop('shared_bucket')
+    _warn_once('removed-shared-bucket-block', REMOVED_SHARED_BUCKET_MESSAGE)
+
+
 def _load_config_uncached() -> Dict[str, Any]:
     # Load defaults
     defaults = load_default_config()
@@ -316,6 +329,7 @@ def _load_config_uncached() -> Dict[str, Any]:
     # Load user config
     user_config = load_user_config()
     _drop_removed_chat_block(user_config)
+    _drop_removed_shared_bucket_block(user_config)
 
     # Validate user config
     if user_config:
@@ -334,6 +348,9 @@ def _load_config_uncached() -> Dict[str, Any]:
             merged.update(user_config[subkey])
             config[subkey] = merged
 
+    # named buckets (doc/DESIGN_multi_bucket.md): the s3 block becomes the default bucket's view, so every
+    # reader of s3.bucket / s3.prefix keeps meaning "this site's own bucket"
+    apply_storage(config)
     return config
 
 
@@ -1597,43 +1614,187 @@ def get_warmup_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     }
 
 
-SHARED_BUCKET_DEFAULTS: Dict[str, Any] = {
-    'enabled': False,
-    'gc_grace_days': 30,
-    'refs_max_age_days': 7,
-    'registry_cache_seconds': 300,
-}
+# ── named buckets (doc/DESIGN_multi_bucket.md, phase 0) ────────────────────────
+
+#: the one bucket a site without ``storage:`` has: its ``s3`` block
+LEGACY_BUCKET_NAME = 'home'
+BUCKET_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,62}$')
+BUCKET_MODES = ('rw', 'ro')
+BUCKET_HOLDS = ('any', 'open', 'restricted')
+STORAGE_BUCKET_FIELDS = ('endpoint', 'region', 'bucket', 'prefix', 'mode', 'holds', 'use_path_style',
+                         'access_key_id', 'secret_access_key')
+#: the s3 fields a ``storage:`` site takes from its default bucket
+_S3_FROM_STORAGE = ('endpoint', 'region', 'bucket', 'prefix', 'use_path_style', 'access_key_id',
+                    'secret_access_key')
+#: seconds a process trusts its read of a bucket marker (``<prefix>_anthive_bucket.json``)
+MARKER_CACHE_SECONDS = 300.0
 
 
-def get_shared_bucket_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Several sites on one bucket (block ``shared_bucket``, doc/DESIGN_shared_bucket.md).
+def _clean_prefix(raw: Any, where: str) -> str:
+    """'' or ``x/``; refuses an empty, ``.`` or ``..`` segment."""
+    text = str(raw or '').strip().strip('/')
+    if not text:
+        return ''
+    if any(part in ('', '.', '..') for part in text.split('/')):
+        raise ConfigError(f'ERROR: [Config] {where} {text!r} has an empty, "." or ".." segment')
+    return text + '/'
 
-    Returns ``{enabled, gc_grace_days, refs_max_age_days, registry_cache_seconds}`` with env > yaml > default
-    (env ``ANTHIVE_SHARED_BUCKET_<KEY>``). Raises ConfigError for a negative number or a grace period shorter
-    than one day (a sweep the same day it marks would make the grace period meaningless)."""
-    cfg = cfg if cfg is not None else load_config()
-    block = cfg.get('shared_bucket') or {}
+
+def _endpoint_host(raw: Any) -> str:
+    return str(raw or '').strip().removeprefix('https://').removeprefix('http://').rstrip('/').lower()
+
+
+def _parse_storage(block: Any) -> Dict[str, Any]:
+    """Validate a ``storage:`` block. Returns ``{default_bucket, buckets: {name: fields}, legacy: False}``."""
     if not isinstance(block, dict):
-        block = {}
+        raise ConfigError('ERROR: [Config] storage must be a mapping with default_bucket and buckets')
+    unknown = set(block) - {'default_bucket', 'buckets'}
+    if unknown:
+        raise ConfigError(f'ERROR: [Config] unknown key(s) in storage: {", ".join(sorted(unknown))}')
+    raw_buckets = block.get('buckets')
+    if not isinstance(raw_buckets, dict) or not raw_buckets:
+        raise ConfigError('ERROR: [Config] storage.buckets must name at least one bucket')
+    buckets: Dict[str, Dict[str, Any]] = {}
+    for name, entry in raw_buckets.items():
+        name = str(name)
+        where = f'storage.buckets.{name}'
+        if not BUCKET_NAME_RE.fullmatch(name):
+            raise ConfigError(f'ERROR: [Config] {where}: a bucket name is lower case letters, digits, "-" and "_"')
+        if not isinstance(entry, dict):
+            raise ConfigError(f'ERROR: [Config] {where} must be a mapping')
+        extra = set(entry) - set(STORAGE_BUCKET_FIELDS)
+        if extra:
+            raise ConfigError(f'ERROR: [Config] unknown key(s) in {where}: {", ".join(sorted(extra))}')
+        physical = str(entry.get('bucket') or '').strip()
+        if not physical:
+            raise ConfigError(f'ERROR: [Config] {where}.bucket is required')
+        mode = str(entry.get('mode') or 'rw').strip().lower()
+        if mode not in BUCKET_MODES:
+            raise ConfigError(f'ERROR: [Config] {where}.mode is rw or ro, not {mode!r}')
+        holds = str(entry.get('holds') or 'any').strip().lower()
+        if holds not in BUCKET_HOLDS:
+            raise ConfigError(f'ERROR: [Config] {where}.holds is one of {", ".join(BUCKET_HOLDS)}, not {holds!r}')
+        buckets[name] = {
+            'name': name,
+            'endpoint': entry.get('endpoint') or None,
+            'region': str(entry.get('region') or 'us-east-1'),
+            'bucket': physical,
+            'prefix': _clean_prefix(entry.get('prefix'), f'{where}.prefix'),
+            'mode': mode,
+            'holds': holds,
+            'use_path_style': bool(entry.get('use_path_style') or False),
+            'access_key_id': entry.get('access_key_id') or None,
+            'secret_access_key': entry.get('secret_access_key') or None,
+        }
+    default = str(block.get('default_bucket') or '').strip()
+    if not default:
+        if len(buckets) != 1:
+            raise ConfigError('ERROR: [Config] storage.default_bucket is required when storage names more '
+                              'than one bucket')
+        default = next(iter(buckets))
+    if default not in buckets:
+        raise ConfigError(f'ERROR: [Config] storage.default_bucket {default!r} is not one of storage.buckets')
+    if buckets[default]['mode'] != 'rw':
+        raise ConfigError(f'ERROR: [Config] the default bucket {default!r} must have mode rw: ingest, deposits '
+                          f'and the site-level folders are written there')
+    # boto3 calls name a bucket, never an endpoint: one physical bucket name means one place
+    seen: Dict[str, Tuple[str, str]] = {}
+    places: Dict[Tuple[str, str], str] = {}
+    for name, entry in buckets.items():
+        endpoint = _endpoint_host(entry['endpoint'])
+        earlier = seen.get(entry['bucket'])
+        if earlier is not None and earlier[1] != endpoint:
+            raise ConfigError(f'ERROR: [Config] storage.buckets.{name} and storage.buckets.{earlier[0]} name the '
+                              f'bucket {entry["bucket"]!r} at two endpoints; a site can use one physical bucket '
+                              f'name at one endpoint only')
+        seen.setdefault(entry['bucket'], (name, endpoint))
+        place = (entry['bucket'], entry['prefix'])
+        if place in places:
+            raise ConfigError(f'ERROR: [Config] storage.buckets.{name} and storage.buckets.{places[place]} are the '
+                              f'same place (bucket {entry["bucket"]!r}, prefix {entry["prefix"]!r})')
+        places[place] = name
+    return {'default_bucket': default, 'buckets': buckets, 'legacy': False}
 
-    def pick(key: str) -> Any:
-        env_value = os.environ.get(f'ANTHIVE_SHARED_BUCKET_{key.upper()}', '').strip()
-        if env_value:
-            return env_value
-        value = block.get(key)
-        return SHARED_BUCKET_DEFAULTS[key] if value in (None, '') else value
 
-    settings: Dict[str, Any] = {'enabled': _flag(pick('enabled'), False)}
-    for key in ('gc_grace_days', 'refs_max_age_days', 'registry_cache_seconds'):
-        try:
-            settings[key] = float(pick(key))
-        except (TypeError, ValueError):
-            raise ConfigError(f'ERROR: [Config] shared_bucket.{key} must be a number') from None
-        if settings[key] < 0:
-            raise ConfigError(f'ERROR: [Config] shared_bucket.{key} must not be negative')
-    if settings['gc_grace_days'] < 1:
-        raise ConfigError('ERROR: [Config] shared_bucket.gc_grace_days must be at least 1')
-    return settings
+def parse_storage_block(block: Any) -> Dict[str, Any]:
+    """Validate a ``storage:`` block (``ant-stack`` checks site.yaml with it). Raises :class:`ConfigError`."""
+    return _parse_storage(block)
+
+
+def endpoint_host(endpoint: Optional[str]) -> str:
+    """An endpoint without scheme and trailing slash, for comparisons."""
+    return _endpoint_host(endpoint)
+
+
+def _legacy_storage(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The one bucket ``home`` of a site without ``storage:``: its ``s3`` block, rw, default. No bucket
+    when ``s3.bucket`` is unset (a site without S3)."""
+    s3 = cfg.get('s3') or {}
+    physical = str(s3.get('bucket') or '').strip()
+    buckets: Dict[str, Dict[str, Any]] = {}
+    if physical:
+        buckets[LEGACY_BUCKET_NAME] = {
+            'name': LEGACY_BUCKET_NAME,
+            'endpoint': s3.get('endpoint') or None,
+            'region': str(s3.get('region') or 'us-east-1'),
+            'bucket': physical,
+            'prefix': get_s3_prefix(cfg),
+            'mode': 'rw',
+            'holds': 'any',
+            'use_path_style': bool(s3.get('use_path_style') or False),
+            'access_key_id': s3.get('access_key_id') or None,
+            'secret_access_key': s3.get('secret_access_key') or None,
+        }
+    return {'default_bucket': LEGACY_BUCKET_NAME, 'buckets': buckets, 'legacy': True}
+
+
+def get_storage(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The named buckets of this site (doc/DESIGN_multi_bucket.md): ``{default_bucket, buckets, legacy}``,
+    each bucket ``{name, endpoint, region, bucket, prefix, mode, holds, use_path_style, access_key_id,
+    secret_access_key}``. A config without ``storage:`` gives one bucket ``home`` from its ``s3`` block
+    (``legacy`` true), so every key stays what it was; no bucket at all when ``s3.bucket`` is unset.
+    ``lib/storage.py`` wraps this; use that module rather than the dict."""
+    cfg = cfg if cfg is not None else get_config()
+    block = cfg.get('storage')
+    if block:
+        return _parse_storage(block)
+    return _legacy_storage(cfg)
+
+
+def apply_storage(config: Dict[str, Any]) -> None:
+    """Make the ``s3`` block of a ``storage:`` config the default bucket's view (in place).
+
+    Every reader of ``s3.bucket`` and ``s3.prefix`` (site-level folders, the catalogue manifest, deposits,
+    the library) then means this site's default bucket. An ``s3`` block that names another bucket, prefix or
+    endpoint is refused: one place for each setting. The watcher's catalog prefix must be the default
+    bucket's prefix (ingest writes there). Nothing happens without ``storage:``."""
+    block = config.get('storage')
+    if not block:
+        return
+    storage = _parse_storage(block)
+    default = storage['buckets'][storage['default_bucket']]
+    s3 = dict(config.get('s3') or {})
+    given_prefix = _clean_prefix(s3.get('prefix'), 's3.prefix') if s3.get('prefix') else ''
+    if given_prefix and given_prefix != default['prefix']:
+        raise ConfigError(f'ERROR: [Config] s3.prefix {given_prefix!r} differs from the default bucket\'s prefix '
+                          f'{default["prefix"]!r}: with storage: set, leave s3.prefix out')
+    if s3.get('endpoint') and _endpoint_host(s3['endpoint']) != _endpoint_host(default['endpoint']):
+        raise ConfigError('ERROR: [Config] s3.endpoint differs from the default bucket\'s endpoint: with storage: '
+                          'set, leave the s3 location out')
+    if s3.get('bucket') and str(s3['bucket']) != default['bucket']:
+        raise ConfigError(f'ERROR: [Config] s3.bucket {s3["bucket"]!r} differs from the default bucket '
+                          f'{default["bucket"]!r}: with storage: set, leave the s3 location out')
+    for field in _S3_FROM_STORAGE:
+        value = default.get(field)
+        if field in ('access_key_id', 'secret_access_key') and not value:
+            continue
+        s3[field] = value
+    config['s3'] = s3
+    watch = config.get('ingest_watch') or {}
+    catalog = watch.get('catalog_prefix') if isinstance(watch, dict) else None
+    if catalog is not None and _clean_prefix(catalog, 'ingest_watch.catalog_prefix') != default['prefix']:
+        raise ConfigError(f'ERROR: [Config] ingest_watch.catalog_prefix {catalog!r} differs from the default '
+                          f'bucket\'s prefix {default["prefix"]!r}: ingest publishes into the default bucket')
 
 
 def get_catalog_scan_mode(cfg: Optional[Dict[str, Any]] = None) -> str:

@@ -104,16 +104,22 @@ def archive_local(dataset_dir: Path, basename: str, version: str, data_changed: 
 
 
 def archive_s3(s3: Any, bucket: str, catalog_prefix: str, rel_dir: str, basename: str, version: str,
-               local_files: Sequence[Path], include_h5ad: bool = True) -> List[str]:
+               local_files: Sequence[Path], include_h5ad: bool = True, store: Optional[Path] = None) -> List[str]:
     """Copy the catalog objects of the current version to its ``_versions`` prefix on S3.
 
     A catalog object that is not on S3 is uploaded from the archived local
     file instead. The archived ``.md`` is uploaded too, so the version can be
     restored from S3 alone. A metadata-only update (``include_h5ad`` false)
     copies the sidecar and ``.md`` only: its h5ad is the current one (the
-    ``.md`` records the same ``sha256``). Returns the keys written.
+    ``.md`` records the same ``sha256``). Returns the keys written. With ``store`` (the h5adstore root) every
+    target key passes the write gate first (lib/s3_gate.py).
     """
     prefix = version_s3_prefix(catalog_prefix, rel_dir, basename, version)
+
+    def gate(key: str) -> str:
+        if store is not None:
+            s3_gate.check_write(s3, bucket, key, store=store)
+        return key
     by_name = {path.name: path for path in local_files}
     written: List[str] = []
     for suffix in S3_ARCHIVED_SUFFIXES:
@@ -121,7 +127,7 @@ def archive_s3(s3: Any, bucket: str, catalog_prefix: str, rel_dir: str, basename
             continue
         name = f'{basename}{suffix}'
         source_key = f'{catalog_prefix}{rel_dir.strip("/")}/{name}'
-        target_key = prefix + name
+        target_key = gate(prefix + name)
         try:
             s3.head_object(Bucket=bucket, Key=source_key)
             on_s3 = True
@@ -143,7 +149,7 @@ def archive_s3(s3: Any, bucket: str, catalog_prefix: str, rel_dir: str, basename
             written.append(target_key)
     md_name = f'{basename}.md'
     if md_name in by_name:
-        s3.upload_file(str(by_name[md_name]), bucket, prefix + md_name)
+        s3.upload_file(str(by_name[md_name]), bucket, gate(prefix + md_name))
         written.append(prefix + md_name)
     return written
 
@@ -186,8 +192,8 @@ class PurgePlan:
     blocked: Dict[str, List[str]] = field(default_factory=dict)
     #: references of the versions in the plan (an artefact's made_from, a facet result), listed with --force
     references: Dict[str, List[str]] = field(default_factory=dict)
-    #: the catalog prefix the plan was made for (``--catalog-prefix``); the gate honours it only when it lies
-    #: below the site's own roots (a site at the bucket root may name any prefix)
+    #: the prefix the plan was made for (the collection bucket's prefix, or ``--catalog-prefix``); the gate's
+    #: rules decide alone whether its keys may go
     catalog_prefix: str = ''
 
 
@@ -220,6 +226,14 @@ def plan_purge(db_id: str, dataset_dir: Path, rel_dir: str, basename: str, curre
     return plan
 
 
+def _store_root(plan: PurgePlan) -> Path:
+    """The h5adstore root of a plan: its dataset folder minus the store-relative ``rel_dir``."""
+    root = Path(plan.dataset_dir)
+    for _part in Path(plan.rel_dir.strip('/')).parts:
+        root = root.parent
+    return root
+
+
 def purge(plan: PurgePlan, s3: Any = None, bucket: str = '',
           record: Optional[Callable[[str, str, str], None]] = None) -> Dict[str, int]:
     """Carry out a :class:`PurgePlan`. ``record(kind, target, version)`` is called per removal."""
@@ -235,10 +249,8 @@ def purge(plan: PurgePlan, s3: Any = None, bucket: str = '',
     for key in plan.s3_keys:
         if f'/{VERSIONS_DIR}/{plan.basename}/' not in key:
             raise RuntimeError(f'refusing to delete {key}: not a {VERSIONS_DIR} key')
-        # the site's own roots decide (lib/s3_gate.py); the plan's catalog prefix counts only below them, so a
-        # --catalog-prefix naming another site's prefix is refused, and _shared/ and registered foreign
-        # prefixes always are
-        s3_gate.delete_object(s3, bucket, key, extra_roots=(plan.catalog_prefix,))
+        # the gate decides (lib/s3_gate.py): a key of this site's own collection, in a bucket it writes
+        s3_gate.delete_object(s3, bucket, key, store=_store_root(plan), extra_roots=(plan.catalog_prefix,))
         removed['s3_keys'] += 1
         if record:
             record('s3', key, key.split('/')[-2])

@@ -137,7 +137,7 @@ import mus
 import plotting
 import analytics
 import scores_parquet as scores_parquet_lib
-import shared_data
+import storage as storage_lib
 
 
 # ── Canonical-column back-compat alias ────────────────────────────────────────
@@ -307,14 +307,16 @@ class ConnectionPool:
 
     EVICTION_DEFAULT_SECONDS = 300.0
 
-    def __init__(self, s3_config: Optional[Dict] = None, threads: int = 8,
+    def __init__(self, s3_config: Any = None, threads: int = 8,
                  memory_limit: str = 'auto',
                  temp_directory: Optional[str] = None,
                  allowed_directories: Optional[List[str]] = None,
                  max_open_databases: int = 48):
         """
         Args:
-            s3_config: anthive.yaml ``s3`` block, for ``s3://`` datasets.
+            s3_config: anthive.yaml ``s3`` block, for ``s3://`` datasets, or a list of
+                scoped blocks, one per named bucket (``storage.Bucket.s3_block`` with
+                ``scope``); each gets its own DuckDB secret.
             threads: DuckDB worker threads per dataset instance.
             memory_limit: DuckDB memory ceiling per dataset instance.
                 ``'auto'`` = 25% of system RAM, capped at 16 GB.
@@ -355,10 +357,11 @@ class ConnectionPool:
                 pass
         if self.temp_directory:
             allowed.add(_dir_prefix(self.temp_directory))
-        bucket = self.s3_config.get('bucket')
-        if bucket:
-            prefix = (self.s3_config.get('prefix') or '').strip('/')
-            allowed.add(f"s3://{bucket}/{prefix + '/' if prefix else ''}")
+        for block in self._s3_blocks():
+            bucket = block.get('bucket')
+            if bucket:
+                prefix = (block.get('prefix') or '').strip('/')
+                allowed.add(f"s3://{bucket}/{prefix + '/' if prefix else ''}")
         self.allowed_directories = sorted(allowed)
 
         self._registry_lock = Lock()
@@ -390,30 +393,21 @@ class ConnectionPool:
                 lock = self._locks[db_key] = Lock()
             return lock
 
+    def _s3_blocks(self) -> List[Dict[str, Any]]:
+        """The ``s3`` blocks this pool reads with: one, or one per named bucket."""
+        if isinstance(self.s3_config, list):
+            return [block for block in self.s3_config if block]
+        return [self.s3_config] if self.s3_config else []
+
     def _configure_s3(self, conn) -> None:
-        """Load httpfs and register the S3 secret. Must run before hardening."""
+        """Load httpfs and register the S3 secrets (one per named bucket, scoped).
+        Must run before hardening."""
         if not self._httpfs_installed:
             conn.execute("INSTALL httpfs")
             self._httpfs_installed = True
         conn.execute("LOAD httpfs")
-        s3 = self.s3_config
-        raw_ep = (s3.get('endpoint') or '').strip()
-        ep_host = raw_ep.removeprefix('https://').removeprefix('http://')
-        use_ssl = not raw_ep.startswith('http://')
-        use_path_style = s3.get('use_path_style') or bool(ep_host)
-        fields = [
-            "TYPE S3",
-            f"KEY_ID {sql_str(s3.get('access_key_id') or '')}",
-            f"SECRET {sql_str(s3.get('secret_access_key') or '')}",
-        ]
-        if ep_host:
-            fields.append(f"ENDPOINT {sql_str(ep_host)}")
-        if s3.get('region'):
-            fields.append(f"REGION {sql_str(s3['region'])}")
-        fields.append(f"USE_SSL {'true' if use_ssl else 'false'}")
-        if use_path_style:
-            fields.append("URL_STYLE 'path'")
-        conn.execute(f"CREATE OR REPLACE SECRET _s3 ({', '.join(fields)})")
+        for secret_name, fields in analytics.s3_secret_statements(self._s3_blocks() or {}):
+            conn.execute(f"CREATE OR REPLACE SECRET {secret_name} ({', '.join(fields)})")
 
     def _open_instance(self, db_key: str) -> _DbInstance:
         """Open a private instance, ATTACH the dataset read-only, harden, lock."""
@@ -426,8 +420,7 @@ class ConnectionPool:
             allowed = list(self.allowed_directories)
             if db_key.startswith('s3://'):
                 self._configure_s3(conn)
-                # the dataset's own folder (its parquet sidecars): below the site's prefix, or a shared
-                # folder below _shared/ (lib/shared_data.py) outside it
+                # the dataset's own folder (its parquet sidecars)
                 allowed.append(db_key.rsplit('/', 1)[0] + '/')
             else:
                 # Parquet sidecars sit next to the .duckdb and are read via
@@ -780,10 +773,14 @@ class DatabaseRegistry:
     _collection_problems: Optional[List[str]] = None
     _artefact_index: Any = None
 
-    def __init__(self, data_folder: Path, connection_pool: ConnectionPool, s3_config: Optional[Dict] = None):
+    def __init__(self, data_folder: Path, connection_pool: ConnectionPool, s3_config: Optional[Dict] = None,
+                 storage: Optional['storage_lib.Storage'] = None):
         self.data_folder = data_folder.resolve()
         self.connection_pool = connection_pool
         self._s3_config = s3_config or {}
+        # The named buckets (lib/storage.py, doc/DESIGN_multi_bucket.md); a registry made with only an
+        # s3 block has the one legacy bucket of that block.
+        self._storage = storage
         # `databases` and `metadata_cache` are properties: they read the full
         # maps below, minus the datasets hidden from the current request.
         self._databases_all: Dict[str, str] = {}      # db_id → local path str or s3:// URL
@@ -888,72 +885,80 @@ class DatabaseRegistry:
 
         return f"{group_id}/{file_id}", group_id, file_id
 
+    @property
+    def storage(self) -> 'storage_lib.Storage':
+        """The named buckets this registry reads from (built from ``_s3_config`` when none was given)."""
+        if getattr(self, '_storage', None) is None:
+            self._storage = storage_lib.from_s3_block(getattr(self, '_s3_config', None) or {},
+                                                      getattr(self, 'data_folder', None))
+        return self._storage
+
+    @property
+    def s3_enabled(self) -> bool:
+        """True when the site reads datasets from at least one bucket."""
+        return self.storage.enabled
+
+    def _locate(self, rel: Path) -> Optional['storage_lib.ObjectLocation']:
+        """The bucket and key of a store path, or None (no S3, or a collection whose bucket this site does not
+        configure; that one is logged by the scan)."""
+        try:
+            return self.storage.locate(rel)
+        except storage_lib.StorageError:
+            return None
+
     def _build_s3_url(self, duckdb_rel: Path) -> str:
-        """Build an S3 URL for a relative .duckdb path"""
-        bucket = self._s3_config['bucket']
-        prefix = (self._s3_config.get('prefix') or '').strip('/')
-        base = f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
-        return f"{base}/{duckdb_rel}"
+        """The ``s3://`` URL of a store path, in its collection's named bucket."""
+        location = self.storage.locate(duckdb_rel)
+        if location is None:
+            raise storage_lib.StorageError('this site has no bucket')
+        return location.url
+
+    def _s3_read_configs(self) -> Any:
+        """The ``s3_config`` for analytics and the pool: the one ``s3`` block of a legacy site, else one block
+        per named bucket with its secret scope."""
+        if self.storage.legacy:
+            return self._s3_config
+        return [dict(bucket.s3_block(), scope=bucket.scope) for bucket in self.storage.buckets.values()]
 
     def _make_s3_client(self):
-        """Create a boto3 S3 client from config"""
-        import boto3
-        s3 = self._s3_config
-        endpoint = s3.get('endpoint') or None
-        if endpoint and '://' not in endpoint:
-            endpoint = 'https://' + endpoint
-        return boto3.client(
-            's3',
-            endpoint_url=endpoint,
-            region_name=s3.get('region') or 'us-east-1',
-            aws_access_key_id=s3.get('access_key_id') or None,
-            aws_secret_access_key=s3.get('secret_access_key') or None,
-        )
+        """A client over every named bucket (lib/storage.router): each call goes to its bucket's key pair,
+        and a write call on a read-only bucket is refused before it is sent. Made once."""
+        router = getattr(self, '_s3_router', None)
+        if router is None:
+            router = self._s3_router = storage_lib.router(self.storage)
+        return router
 
-    def _s3_duckdb_keys(self, s3_client) -> set:
-        """Every ``.duckdb`` object key (relative to the configured prefix) in
-        the bucket, from one paginated listing instead of a HEAD per dataset."""
-        bucket = self._s3_config['bucket']
-        prefix = (self._s3_config.get('prefix') or '').strip('/')
-        list_prefix = f"{prefix}/" if prefix else ''
+    def _s3_duckdb_keys(self, s3_client, bucket_name: Optional[str] = None) -> set:
+        """Every ``.duckdb`` store path in one named bucket (default: the default bucket), from one paginated
+        listing instead of a HEAD per dataset. Keys of another named bucket nested in the same physical bucket
+        are left out."""
+        storage = self.storage
+        bucket = storage.bucket(bucket_name or storage.default_name)
         keys = set()
         paginator = s3_client.get_paginator('list_objects_v2')
-        for page in paginator.paginate(Bucket=bucket, Prefix=list_prefix):
+        for page in paginator.paginate(Bucket=bucket.bucket, Prefix=bucket.prefix):
             for obj in page.get('Contents', []):
                 key = obj['Key']
-                if key.endswith('.duckdb'):
-                    keys.add(key[len(list_prefix):])
-        return keys
-
-    def _s3_shared_duckdb_keys(self, s3_client) -> set:
-        """Every ``.duckdb`` key below ``_shared/`` (the shared dataset folders, lib/shared_data.py), from one
-        paginated listing; full keys."""
-        bucket = self._s3_config['bucket']
-        keys = set()
-        paginator = s3_client.get_paginator('list_objects_v2')
-        for page in paginator.paginate(Bucket=bucket, Prefix=shared_data.s3_gate.SHARED_ROOT):
-            for obj in page.get('Contents', []):
-                if obj['Key'].endswith('.duckdb'):
-                    keys.add(obj['Key'])
+                if not key.endswith('.duckdb'):
+                    continue
+                owner = storage.resolve_key(bucket.bucket, key)
+                if owner is not None and owner.name == bucket.name:
+                    keys.add(key[len(bucket.prefix):])
         return keys
 
     def _dataset_s3_key(self, db_id: str, rel: Path) -> str:
-        """The S3 key of a dataset file: in the dataset's shared folder when the scan served it from one,
-        else ``<s3.prefix>/<rel>``."""
-        folder = (self._db_extra.get(db_id) or {}).get('shared_folder')
-        if folder:
-            return shared_data.object_key(folder, Path(rel).name)
-        prefix = (self._s3_config.get('prefix') or '').strip('/')
-        return f"{prefix}/{rel}" if prefix else str(rel)
+        """The S3 key of a dataset file, in its collection's named bucket."""
+        return self.storage.locate(rel).key
+
+    def _dataset_s3_bucket(self, rel: Path) -> str:
+        """The physical bucket of a dataset file."""
+        return self.storage.locate(rel).bucket
 
     def _s3_head_size(self, s3_client, rel: Path, key: Optional[str] = None) -> Optional[int]:
-        """ContentLength of an S3 object (relative key, or the full ``key``), or None if absent."""
-        bucket = self._s3_config['bucket']
-        if key is None:
-            prefix = (self._s3_config.get('prefix') or '').strip('/')
-            key = f"{prefix}/{rel}" if prefix else str(rel)
+        """ContentLength of an S3 object (store path, or the full ``key`` in the path's bucket), or None."""
         try:
-            resp = s3_client.head_object(Bucket=bucket, Key=key)
+            location = self.storage.locate(rel)
+            resp = s3_client.head_object(Bucket=location.bucket, Key=key or location.key)
             return int(resp['ContentLength'])
         except Exception:
             return None
@@ -1003,7 +1008,7 @@ class DatabaseRegistry:
         """
         out: List[Dict[str, Any]] = []
         s3_client = None
-        s3_enabled = bool(self._s3_config.get('bucket'))
+        s3_enabled = self.s3_enabled
         for kind in self._DOWNLOADABLE_KINDS:
             rel = self._artifact_rel(db_id, kind)
             if rel is None:
@@ -1016,7 +1021,7 @@ class DatabaseRegistry:
             if s3_enabled:
                 if s3_client is None:
                     s3_client = self._make_s3_client()
-                size = self._s3_head_size(s3_client, rel, self._dataset_s3_key(db_id, rel))
+                size = self._s3_head_size(s3_client, rel)
                 if size is not None:
                     out.append({'kind': kind, 'filename': rel.name,
                                 'size_bytes': size, 'source': 's3'})
@@ -1099,16 +1104,15 @@ class DatabaseRegistry:
         local = self.data_folder / rel
         if local.exists():
             return ('local', local, rel.name)
-        if not self._s3_config.get('bucket'):
+        location = self._locate(rel)
+        if location is None:
             return None
         client = self._make_s3_client()
-        key = self._dataset_s3_key(db_id, rel)
-        if self._s3_head_size(client, rel, key) is None:
+        if self._s3_head_size(client, rel) is None:
             return None
-        bucket = self._s3_config['bucket']
         url = client.generate_presigned_url(
             'get_object',
-            Params={'Bucket': bucket, 'Key': key,
+            Params={'Bucket': location.bucket, 'Key': location.key,
                     'ResponseContentDisposition': f'attachment; filename="{rel.name}"'},
             ExpiresIn=expires,
         )
@@ -1242,57 +1246,50 @@ class DatabaseRegistry:
         db_extra: Dict[str, Dict[str, str]] = {}
 
         scan_mode = get_catalog_scan_mode()
-        s3_enabled = bool(self._s3_config.get('bucket')) and scan_mode != 'local'
-        if scan_mode == 's3' and not self._s3_config.get('bucket'):
+        s3_enabled = self.s3_enabled and scan_mode != 'local'
+        if scan_mode == 's3' and not self.s3_enabled:
             log.warning("catalog_scan=s3 but s3.bucket is not set; scanning local files only")
-        s3_keys: Optional[set] = None
+        # One listing per named bucket, made when the first dataset of that bucket needs it. The scan still
+        # lists the buckets (doc/DESIGN_multi_bucket.md wants the .md files alone): until phase 1 gives a
+        # dataset an "unavailable" state, a dataset whose duckdb is not in its bucket must stay out.
+        bucket_keys: Dict[str, set] = {}
+        unconfigured: Set[str] = set()
 
-        def s3_has(duckdb_rel: Path) -> bool:
-            nonlocal s3_keys
-            if s3_keys is None:
+        def s3_url(duckdb_rel: Path) -> Optional[str]:
+            try:
+                location = self.storage.locate(duckdb_rel)
+            except storage_lib.BucketNotConfigured as exc:
+                collection = storage_lib.collection_of(duckdb_rel)
+                if collection not in unconfigured:
+                    unconfigured.add(collection)
+                    log.warning("%s; its datasets are skipped (bucket_not_configured)", exc)
+                return None
+            if location is None:
+                return None
+            if location.name not in bucket_keys:
                 try:
-                    s3_keys = self._s3_duckdb_keys(self._make_s3_client())
+                    bucket_keys[location.name] = self._s3_duckdb_keys(self._make_s3_client(), location.name)
                 except Exception as exc:  # boto3 raises many types; S3 is optional
-                    log.warning("S3 listing failed; S3-only datasets skipped: %s", exc)
-                    s3_keys = set()
-            return str(duckdb_rel) in s3_keys
+                    log.warning("S3 listing of bucket %s failed; its S3-only datasets skipped: %s",
+                                location.name, exc)
+                    bucket_keys[location.name] = set()
+            return location.url if location.rel in bucket_keys[location.name] else None
 
         # The dataset .md files (lib/h5adstore.catalog_dataset_mds: follows
         # symlinks, skips _-prefixed folders, store-root documents, static/
         # documents, index.md / README.md and inactive datasets). ant-stack
         # check counts datasets with the same helper.
         from h5adstore import catalog_dataset_mds  # noqa: PLC0415
-        shared_keys: Optional[set] = None
-
-        def shared_has(key: str) -> bool:
-            nonlocal shared_keys
-            if shared_keys is None:
-                try:
-                    shared_keys = self._s3_shared_duckdb_keys(self._make_s3_client())
-                except Exception as exc:  # boto3 raises many types; S3 is optional
-                    log.warning("S3 listing of the shared folders failed; shared datasets skipped: %s", exc)
-                    shared_keys = set()
-            return key in shared_keys
 
         for _item, resolved_item, rel_path in catalog_dataset_mds(self.data_folder):
             local_duckdb = resolved_item.with_suffix('.duckdb')
-            shared_folder = None
             if local_duckdb.exists():
                 db_url = str(local_duckdb)
             elif s3_enabled:
-                # a live shared_folder pointer (lib/shared_data.py) serves the dataset from its shared folder
-                pointer = shared_data.read_pointer(resolved_item, self.data_folder)
-                if pointer.live:
-                    shared_key = shared_data.object_key(pointer.folder.key, resolved_item.stem + '.duckdb')
-                    if not shared_has(shared_key):
-                        continue
-                    shared_folder = pointer.folder.key
-                    db_url = f"s3://{self._s3_config['bucket']}/{shared_key}"
-                else:
-                    duckdb_rel = rel_path.with_suffix('.duckdb')
-                    if not s3_has(duckdb_rel):
-                        continue  # not on S3 either
-                    db_url = self._build_s3_url(duckdb_rel)
+                found = s3_url(rel_path.with_suffix('.duckdb'))
+                if found is None:
+                    continue  # not in its bucket either
+                db_url = found
             else:
                 continue  # no .duckdb available locally or on S3
 
@@ -1311,8 +1308,6 @@ class DatabaseRegistry:
                 'file_id': file_id,
                 'rel_path': str(rel_path.with_suffix('.duckdb')),
             }
-            if shared_folder:
-                db_extra[db_id]['shared_folder'] = shared_folder
 
         self._db_md_bases = md_bases
         self._db_extra = db_extra
@@ -6372,7 +6367,7 @@ def execute_sql_query(db_id: str, request: QueryRequest, http_request: Request):
     try:
         answer = analytics.query_json_answer(
             db_url, request.query, row_limit=effective_limit, max_cells=_QUERY_SQL_MAX_CELLS,
-            s3_config=registry._s3_config, caller=_sql_caller(http_request), label=f'query_sql db={db_id}')
+            s3_config=registry._s3_read_configs(), caller=_sql_caller(http_request), label=f'query_sql db={db_id}')
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"Query refused: {exc}")
     except analytics.QueryBusy as exc:
@@ -12398,7 +12393,7 @@ async def analytics_query(db_id: str, request: AnalyticsQueryRequest, http_reque
         body = await asyncio.to_thread(
             lambda: analytics.run_query_json(
                 db_url, request.sql, request.session_id,
-                s3_config=registry._s3_config,
+                s3_config=registry._s3_read_configs(),
                 timeout=request.timeout,
                 attach_sessions=request.attach_sessions,
                 extra_parquet_views=_extra_views,
@@ -17400,6 +17395,25 @@ def _artefact_s3_client(s3_cfg: Dict[str, Any]):
                           retries={'max_attempts': 3, 'mode': 'standard'}))
 
 
+def _artefact_place(site_storage, rel: str) -> Tuple[str, str]:
+    """(physical bucket, key) of an artefact file: the named bucket of its collection (lib/storage.py)."""
+    location = site_storage.locate(rel)
+    return location.bucket, location.key
+
+
+def _artefact_router(site_storage, settings: Dict[str, Any]):
+    """HEAD and presigned GETs of artefact files over every named bucket: the default bucket with the artefact
+    key pair (``settings['s3']``, a read pair on container sites), the others with their own key pair (the
+    artefact pair when a bucket has none)."""
+    default_name = site_storage.default_name
+
+    def client_for(named):
+        if named.name == default_name or not named.has_keys:
+            return _artefact_s3_client(settings['s3'])
+        return _artefact_s3_client(named.s3_block())
+    return storage_lib.router(site_storage, client_factory=client_for)
+
+
 def _artefact_service():
     """The ArtefactService of this process (built on first use; a config change needs a restart)."""
     global _artefact_service_instance
@@ -17409,8 +17423,14 @@ def _artefact_service():
                 import artefacts as artefacts_lib  # noqa: PLC0415
                 from config import get_artefact_settings  # noqa: PLC0415
                 settings = get_artefact_settings(get_config())
-                _artefact_service_instance = artefacts_lib.ArtefactService(
-                    registry.data_folder, settings, s3_factory=lambda: _artefact_s3_client(settings['s3']))
+                site_storage = registry.storage
+                if site_storage is not None and site_storage.enabled and not site_storage.legacy:
+                    _artefact_service_instance = artefacts_lib.ArtefactService(
+                        registry.data_folder, settings, s3_factory=lambda: _artefact_router(site_storage, settings),
+                        locate=lambda rel: _artefact_place(site_storage, rel))
+                else:
+                    _artefact_service_instance = artefacts_lib.ArtefactService(
+                        registry.data_folder, settings, s3_factory=lambda: _artefact_s3_client(settings['s3']))
     return _artefact_service_instance
 
 
@@ -19165,6 +19185,20 @@ def get_skill():
     )
 
 
+def _log_bucket_markers(site_storage: 'storage_lib.Storage') -> None:
+    """Compare every named bucket's marker with the config and log the result (doc/DESIGN_multi_bucket.md).
+    Reads one small object per bucket; a failure only logs, the server starts either way."""
+    if site_storage.legacy or not site_storage.enabled:
+        return
+    try:
+        rows = storage_lib.marker_report(site_storage, registry._make_s3_client())
+    except Exception as exc:  # noqa: BLE001 - S3 unreachable: the scan says so too
+        log.warning("storage: bucket markers not read: %s", exc)
+        return
+    for level, name, verdict in rows:
+        getattr(log, level)("storage: bucket %s: %s (%s)", name, verdict.message, verdict.code)
+
+
 def main():
     """Main entry point"""
     parser = argparse.ArgumentParser(
@@ -19221,9 +19255,16 @@ def main():
     global registry, connection_pool, geneset_registry
     s3_config = config.get('s3') or {}
     try:
+        site_storage = storage_lib.from_config(config, args.data_folder)
+    except Exception as exc:  # noqa: BLE001 - StorageError / ConfigError carry the message
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    pool_s3_config: Any = s3_config if site_storage.legacy else [
+        dict(bucket.s3_block(), scope=bucket.scope) for bucket in site_storage.buckets.values()]
+    try:
         print("Initializing connection pool...")
         connection_pool = ConnectionPool(
-            s3_config=s3_config,
+            s3_config=pool_s3_config,
             threads=config.get('duckdb_server_threads', 8),
             memory_limit=str(config.get('duckdb_server_memory_limit', 'auto')),
             temp_directory=str(get_duckdb_temp_dir(config)),
@@ -19231,10 +19272,12 @@ def main():
             max_open_databases=config.get('duckdb_max_open_databases', 48),
         )
         print("Initializing database registry...")
-        registry = DatabaseRegistry(args.data_folder, connection_pool, s3_config=s3_config)
+        registry = DatabaseRegistry(args.data_folder, connection_pool, s3_config=s3_config, storage=site_storage)
     except FileNotFoundError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
+
+    _log_bucket_markers(site_storage)
 
     if len(registry.databases) == 0:
         print(f"Warning: No databases found in {args.data_folder}")

@@ -1,0 +1,199 @@
+"""ant-stack and named buckets (doc/DESIGN_multi_bucket.md, doc/DEPLOY_CONTAINERS.md "Buckets"): the site.yaml
+``storage:`` block, rendering it per role with the key pair that role uses, the key checks, the bucket marker
+check and the advice for collections that name an unconfigured bucket. No network: markers come from a fake
+client set in ``MARKER_PROBE_CLIENT``.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+import yaml
+
+from test_ant_stack_artefacts import _configs, _keys, _write_site
+from test_ant_stack_artefacts import ant_stack  # noqa: F401  (fixture)
+
+STORAGE = {
+    'default_bucket': 'lab',
+    'buckets': {
+        'lab': {'endpoint': 's3.example.org', 'bucket': 'phys', 'prefix': 'lab', 'region': 'eu'},
+        'partner': {'endpoint': 's3.example.org', 'bucket': 'phys', 'prefix': 'partner', 'mode': 'ro'},
+        'ext': {'endpoint': 'other.example.org', 'bucket': 'ext', 'prefix': ''},
+    },
+}
+
+
+def _storage_site(ant_stack, tmp_path, storage=None, keys=True, **overrides):
+    site = ant_stack.load_site(_write_site(tmp_path, storage=storage or STORAGE, **overrides))
+    ant_stack.ensure_secrets(site)
+    if keys:
+        _keys(site['_state'], s3_access_key_id='LAB-RW', s3_secret_access_key='LAB-RW-SECRET',
+              s3_partner_read_access_key_id='PART-RO', s3_partner_read_secret_access_key='PART-RO-SECRET',
+              s3_ext_access_key_id='EXT-RW', s3_ext_secret_access_key='EXT-RW-SECRET')
+    return site
+
+
+def test_storage_fills_the_s3_location_from_the_default_bucket(ant_stack, tmp_path):
+    site = _storage_site(ant_stack, tmp_path)
+    assert site['s3']['enabled'] is True
+    assert (site['s3']['bucket'], site['s3']['prefix'], site['s3']['endpoint']) == ('phys', 'lab', 's3.example.org')
+    assert ant_stack.watch_prefixes(site) == ('lab/__incoming/', 'lab/')
+
+
+def test_ingest_gets_every_bucket_with_its_own_pair_and_the_web_none(ant_stack, tmp_path):
+    site = _storage_site(ant_stack, tmp_path)
+    _stack, configs = _configs(ant_stack, site)
+    ingest = configs['ingest']['storage']
+    assert ingest['default_bucket'] == 'lab'
+    assert ingest['buckets']['lab']['access_key_id'] == 'LAB-RW'
+    assert ingest['buckets']['partner']['access_key_id'] == 'PART-RO'     # ro: the read pair is enough
+    assert ingest['buckets']['partner']['mode'] == 'ro'
+    assert ingest['buckets']['ext']['access_key_id'] == 'EXT-RW' and ingest['buckets']['ext']['prefix'] == ''
+    assert configs['ingest']['s3']['bucket'] == 'phys' and configs['ingest']['s3']['access_key_id'] == 'LAB-RW'
+    assert 'storage' not in configs['serve'] or configs['serve']['storage'] is None
+    rendered = yaml.safe_dump(configs['serve'])
+    assert 'LAB-RW' not in rendered and 'EXT-RW' not in rendered
+
+
+def test_keys_in_site_yaml_are_refused(ant_stack, tmp_path):
+    storage = json.loads(json.dumps(STORAGE))
+    storage['buckets']['ext']['secret_access_key'] = 'inline'
+    with pytest.raises(ant_stack.SiteError, match='never go into site.yaml'):
+        ant_stack.load_site(_write_site(tmp_path, storage=storage))
+
+
+@pytest.mark.parametrize('s3_block', [{'bucket': 'elsewhere'}, {'prefix': 'other'},
+                                      {'endpoint': 'https://third.example.org'}])
+def test_an_s3_location_that_disagrees_with_the_default_bucket_is_refused(ant_stack, tmp_path, s3_block):
+    with pytest.raises(ant_stack.SiteError, match='storage_conflicts_s3'):
+        ant_stack.load_site(_write_site(tmp_path, storage=STORAGE, s3=s3_block))
+
+
+def test_an_s3_location_that_agrees_is_accepted(ant_stack, tmp_path):
+    site = ant_stack.load_site(_write_site(tmp_path, storage=STORAGE,
+                                           s3={'bucket': 'phys', 'prefix': 'lab', 'endpoint': 's3.example.org'}))
+    assert site['s3']['prefix'] == 'lab'
+
+
+def test_a_bad_storage_block_is_a_site_error(ant_stack, tmp_path):
+    with pytest.raises(ant_stack.SiteError):
+        ant_stack.load_site(_write_site(tmp_path, storage={'default_bucket': 'nope', 'buckets': STORAGE['buckets']}))
+
+
+def test_a_missing_bucket_key_is_a_problem_with_an_id(ant_stack, tmp_path):
+    site = _storage_site(ant_stack, tmp_path, keys=False)
+    _keys(site['_state'], s3_access_key_id='LAB-RW', s3_secret_access_key='LAB-RW-SECRET')
+    problems = ant_stack._check_s3(site)
+    assert sorted(problem.id for problem in problems) == ['bucket_key_missing', 'bucket_key_missing']
+    text = ' '.join(problems)
+    assert "'partner'" in text and "'ext'" in text and 's3_ext_access_key_id' in text
+    _keys(site['_state'], s3_partner_read_access_key_id='P', s3_partner_read_secret_access_key='S',
+          s3_ext_access_key_id='E', s3_ext_secret_access_key='S')
+    assert ant_stack._check_s3(site) == []
+
+
+def test_the_api_read_access_needs_a_read_pair_per_bucket(ant_stack, tmp_path):
+    site = _storage_site(ant_stack, tmp_path, s3={'api_access': 'read'})
+    ids = [problem.id for problem in ant_stack._check_s3(site)]
+    assert ids == ['bucket_key_missing', 'bucket_key_missing']    # lab and ext have no read pair; partner does
+
+
+def test_the_removed_shared_block_is_dropped_with_a_warning(ant_stack, tmp_path, capsys):
+    ant_stack._WARNED_REMOVED_KEYS.discard('s3.shared')
+    site = ant_stack.load_site(_write_site(tmp_path, s3={'enabled': True, 'endpoint': 's3.example.org',
+                                                         'bucket': 'b', 'prefix': 'x',
+                                                         'shared': {'enabled': True}}))
+    assert 'shared' not in site['s3']
+    assert 's3.shared in site.yaml is ignored' in capsys.readouterr().err
+
+
+# ── markers ──────────────────────────────────────────────────────────────────────
+
+
+class MarkerClient:
+    """Answers get_object for marker keys from a dict; anything else is a programming error here."""
+
+    def __init__(self, markers):
+        self.markers = markers
+        self.calls = []
+
+    def get_object(self, Bucket, Key):  # noqa: N803
+        self.calls.append((Bucket, Key))
+        if (Bucket, Key) not in self.markers:
+            error = type('NoSuchKey', (Exception,), {})('not found')
+            error.response = {'Error': {'Code': 'NoSuchKey'}}
+            raise error
+        body = self.markers[(Bucket, Key)]
+        return {'Body': type('Body', (), {'read': staticmethod(lambda: body)})()}
+
+
+def _marker(name, writer):
+    return json.dumps({'format': 'anthive.bucket/1', 'name': name, 'writer': writer,
+                       'created': '2026-12-19T00:00:00Z'}).encode()
+
+
+@pytest.fixture
+def probe(ant_stack, monkeypatch):
+    def install(markers):
+        client = MarkerClient(markers)
+        monkeypatch.setattr(ant_stack, 'MARKER_PROBE_CLIENT', lambda site, entry: client)
+        return client
+    return install
+
+
+def test_markers_that_match_say_nothing(ant_stack, tmp_path, probe):
+    site = _storage_site(ant_stack, tmp_path)
+    client = probe({('phys', 'lab/_anthive_bucket.json'): _marker('lab', 'unit'),
+                    ('phys', 'partner/_anthive_bucket.json'): _marker('partner', 'partner-site'),
+                    ('ext', '_anthive_bucket.json'): _marker('ext', 'unit')})
+    assert ant_stack.bucket_marker_check(site) == []
+    assert len(client.calls) == 3
+
+
+def test_marker_verdicts_become_problems_and_advice(ant_stack, tmp_path, probe):
+    site = _storage_site(ant_stack, tmp_path)
+    probe({('phys', 'lab/_anthive_bucket.json'): _marker('lab', 'someone-else'),
+           ('ext', '_anthive_bucket.json'): _marker('elsewhere', 'unit')})     # partner: no marker, ro: fine
+    problems = {problem.id: problem for problem in ant_stack.bucket_marker_check(site)}
+    assert set(problems) == {'bucket_marker_other_writer', 'bucket_marker_wrong_name'}
+    assert all(problem.scope == 'site' for problem in problems.values())
+    assert ant_stack.failing_for_check(list(problems.values()))
+
+
+def test_a_missing_marker_on_a_writable_bucket_is_advice(ant_stack, tmp_path, probe):
+    site = _storage_site(ant_stack, tmp_path)
+    probe({('phys', 'partner/_anthive_bucket.json'): _marker('partner', 'partner-site')})
+    advice = ant_stack.bucket_marker_check(site)
+    assert sorted(item.id for item in advice) == ['bucket_marker_missing', 'bucket_marker_missing']
+    assert all(item.scope == ant_stack.ADVICE_SCOPE for item in advice)
+    assert ant_stack.blocking_for_up(advice) == []
+    assert 'init-bucket' in advice[0]
+
+
+def test_a_legacy_site_has_no_marker_check(ant_stack, tmp_path, probe):
+    site = ant_stack.load_site(_write_site(tmp_path, s3={'enabled': True, 'endpoint': 's3.example.org',
+                                                         'bucket': 'b', 'prefix': 'x'}))
+    ant_stack.ensure_secrets(site)
+    _keys(site['_state'], s3_access_key_id='K', s3_secret_access_key='S')
+    client = probe({})
+    assert ant_stack.bucket_marker_check(site) == [] and client.calls == []
+
+
+def test_a_collection_that_names_an_unconfigured_bucket_is_advice(ant_stack, tmp_path):
+    site = _storage_site(ant_stack, tmp_path)
+    store = site['_h5adstore']
+    for group, line in (('Known', 'bucket: ext\n'), ('Default', ''), ('Lost', 'bucket: gone\n')):
+        (store / group).mkdir()
+        (store / group / 'index.md').write_text(f'---\ngroup: {group}\n{line}---\n')
+    (store / '_staging').mkdir()
+    (store / '_staging' / 'index.md').write_text('---\nbucket: gone\n---\n')
+    advice = ant_stack.bucket_collection_advice(site)
+    assert [item.id for item in advice] == ['bucket_not_configured']
+    assert 'Lost' in advice[0] and "'gone'" in advice[0] and '_staging' not in advice[0]
+    assert advice[0].scope == ant_stack.ADVICE_SCOPE
+
+
+def test_an_explicit_s3_enabled_false_conflicts_but_the_default_does_not(ant_stack, tmp_path):
+    with pytest.raises(ant_stack.SiteError, match='storage_conflicts_s3'):
+        ant_stack.load_site(_write_site(tmp_path, storage=STORAGE, s3={'enabled': False}))
+    assert ant_stack.load_site(_write_site(tmp_path, storage=STORAGE))['s3']['enabled'] is True

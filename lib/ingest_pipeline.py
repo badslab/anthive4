@@ -503,8 +503,8 @@ def delete_consumed(s3: Any, bucket: str, prefix: str, consumed: Dict[str, str],
 
 def _delete_if_unchanged(s3: Any, bucket: str, key: str, etag: str, if_match: bool, prefix: str = '') -> str:
     """HEAD-compare the ETag, then delete through the gate (with ``IfMatch`` when the backend enforces it).
-    ``prefix`` (the incoming prefix this site watches) counts as one of this site's roots; the gate still
-    refuses ``_shared/`` and another registered site's prefix."""
+    ``prefix`` (the incoming prefix this site watches) counts as a deposit root in a bucket outside the site's
+    named buckets; inside them the gate's rules decide (lib/s3_gate.py)."""
     import s3_gate  # noqa: PLC0415
 
     current = head_etag(s3, bucket, key)
@@ -901,6 +901,9 @@ class PipelineConfig:
     incoming_bucket: Optional[str] = None
     #: false: an archived version's local copy goes right after its S3 copy is verified (design section 25)
     keep_local_versions: bool = True
+    #: the site's named buckets (lib/storage.py, doc/DESIGN_multi_bucket.md); None: every catalog key is in
+    #: ``bucket`` below ``catalog_prefix`` (one bucket, as before named buckets)
+    storage: Any = None
 
     @property
     def incoming(self) -> str:
@@ -1030,8 +1033,42 @@ class Pipeline:
         group_id = md_meta.get('group_id') or index_meta.get('group_id')
         return f'{group_id}/{md_meta["id"]}' if group_id and md_meta.get('id') else None
 
+    def _place(self, rel_dir: str) -> Tuple[str, str]:
+        """``(physical bucket, prefix)`` of the collection of ``rel_dir``: its named bucket when that is not the
+        default one, else ``(bucket, catalog_prefix)`` (always so on a site with one bucket)."""
+        storage = self.config.storage
+        if storage is not None and storage.enabled:
+            import storage as storage_module  # noqa: PLC0415
+            name = storage_module.bucket_of(self.config.store_root / rel_dir.split('/')[0], storage.default_name)
+            if name != storage.default_name:
+                bucket = storage.bucket(name)
+                return bucket.bucket, bucket.prefix
+        return self.config.bucket, self.config.catalog_prefix
+
+    def _catalog_bucket(self, item: Item) -> str:
+        return self._place(item.rel_dir)[0]
+
     def _catalog_key(self, item: Item, name: str) -> str:
-        return f'{self.config.catalog_prefix}{item.rel_dir}/{name}'
+        return f'{self._place(item.rel_dir)[1]}{item.rel_dir}/{name}'
+
+    def _bucket_refusal(self, store_group: Path, store_md: Path) -> Optional[str]:
+        """Why this item may not be published into its collection: the collection is in a bucket this site does
+        not name or reads only, or the dataset is a copy of another site's (phase 1). None otherwise; a new
+        collection goes to the default bucket."""
+        storage = self.config.storage
+        if storage is None:
+            return None
+        import storage as storage_module  # noqa: PLC0415
+        if store_md.exists():
+            return storage_module.write_refusal(store_md, storage=storage)
+        if store_group.is_dir() and storage.enabled:
+            name = storage_module.bucket_of(store_group, storage.default_name)
+            bucket = storage.buckets.get(name)
+            if bucket is None:
+                return f'collection {store_group.name} is in bucket {name!r}, which this site\'s config does not name'
+            if not bucket.writable:
+                return f'collection {store_group.name} is in bucket {name!r}, which this site reads only'
+        return None
 
     # main -----------------------------------------------------------------
 
@@ -1103,6 +1140,9 @@ class Pipeline:
         store_mus = store_dir / f'{item.basename}{MUS_SUFFIX}'
         store_index = store_group / 'index.md'
         outcome.store_h5ad = str(store_h5ad)
+        refusal = self._bucket_refusal(store_group, store_md)
+        if refusal:
+            raise Blocked('needs_decision', f'not published: {refusal}')
 
         # 0. store states the route cannot reconcile, before any download
         versions_dir = store_dir / ingest_versions.VERSIONS_DIR / item.basename
@@ -1121,7 +1161,7 @@ class Pipeline:
         is_update = store_h5ad.exists()
         if not is_update and cfg.push_catalog:
             catalog_h5ad = self._catalog_key(item, f'{item.basename}{H5AD_SUFFIX}')
-            if head_etag(self.s3, cfg.bucket, catalog_h5ad) is not None:
+            if head_etag(self.s3, self._catalog_bucket(item), catalog_h5ad) is not None:
                 raise Blocked('needs_decision', f'{catalog_h5ad} exists on S3 but there is no local dataset: '
                                                 f'pull it (ant sync pull) or retire it before depositing again')
 
@@ -1292,6 +1332,15 @@ class Pipeline:
                     index_meta, index_body = md_fill.build_index_md(sidecar, item.data_project, taken_groups,
                                                                     default_name)
                 index_meta.setdefault('group', item.data_project)
+                storage = cfg.storage
+                if storage is not None and not storage.legacy:
+                    # a new collection goes to the site's default bucket (doc/DESIGN_multi_bucket.md)
+                    declared = str(index_meta.get('bucket') or '')
+                    if declared and declared != storage.default_name:
+                        curation_notes.append(('bucket_default', f'The deposit named bucket {declared}; new '
+                                                                 f'collections go to this site\'s default bucket '
+                                                                 f'{storage.default_name}.'))
+                    index_meta['bucket'] = storage.default_name
                 md_fill.coerce_year(index_meta)
                 write_md_file(group_dir / 'index.md', index_meta, index_body)
                 index_placed = True
@@ -1660,9 +1709,10 @@ class Pipeline:
         if cfg.push_catalog:                        # S3 copy of the old version first: nothing changed yet
             try:
                 current = [store_dir / f'{item.basename}{suffix}' for suffix in ('.md', MUS_SUFFIX, H5AD_SUFFIX)]
+                bucket, prefix = self._place(item.rel_dir)
                 outcome.archived_s3 = ingest_versions.archive_s3(
-                    self.s3, cfg.bucket, cfg.catalog_prefix, item.rel_dir, item.basename, version,
-                    [path for path in current if path.exists()], include_h5ad=data_changed)
+                    self.s3, bucket, prefix, item.rel_dir, item.basename, version,
+                    [path for path in current if path.exists()], include_h5ad=data_changed, store=cfg.store_root)
             except Exception as exc:  # noqa: BLE001
                 raise TransientError(f'S3 copy of version {version} failed ({exc}); nothing was changed') from exc
         released = False
@@ -1710,8 +1760,9 @@ class Pipeline:
                 self._commit(journal)
                 outcome.archived_local = list(meta['archived_local'])
                 if not cfg.keep_local_versions and cfg.push_catalog and outcome.archived_s3:
+                    bucket, prefix = self._place(item.rel_dir)
                     dropped, why = ingest_versions.drop_local_if_verified(
-                        store_dir, item.basename, version, self.s3, cfg.bucket, cfg.catalog_prefix, item.rel_dir)
+                        store_dir, item.basename, version, self.s3, bucket, prefix, item.rel_dir)
                     if dropped:
                         outcome.archived_local = []
                         self.log(f'local copy of {item.display} {version} removed (its S3 copy is verified)')
@@ -1866,7 +1917,14 @@ class Pipeline:
 
     # S3 catalog -------------------------------------------------------------
 
-    def _upload(self, path: Path, key: str, sha: Optional[str] = None) -> None:
+    def _upload(self, path: Path, key: str, sha: Optional[str] = None, bucket: Optional[str] = None) -> None:
+        """Upload a store file to ``bucket`` (default: the bucket of its collection) after the write gate."""
+        if bucket is None:
+            try:
+                rel_dir = path.parent.relative_to(self.config.store_root).as_posix()
+            except ValueError:
+                rel_dir = ''
+            bucket = self._place(rel_dir)[0] if rel_dir and rel_dir != '.' else self.config.bucket
         metadata = {'original-mtime': str(int(path.stat().st_mtime))}
         if sha:
             metadata['sha256'] = sha
@@ -1875,8 +1933,8 @@ class Pipeline:
         if config is not None:
             kwargs['Config'] = config
         import s3_gate  # noqa: PLC0415
-        s3_gate.check_write(self.s3, self.config.bucket, key)      # never below _shared/ or another site's prefix
-        self.s3.upload_file(str(path), self.config.bucket, key, **kwargs)
+        s3_gate.check_write(self.s3, bucket, key, store=self.config.store_root)   # lib/s3_gate.py rules
+        self.s3.upload_file(str(path), bucket, key, **kwargs)
 
     def _verify_catalog(self, item: Item, store_h5ad: Path, sha: str, outcome: Outcome) -> bool:
         """HEAD the catalog h5ad: same size and the same bytes as the store file (GitLab #53).
@@ -1902,8 +1960,9 @@ class Pipeline:
         verifies and the incoming copy stays, which is the safe side.
         """
         key = self._catalog_key(item, store_h5ad.name)
+        bucket = self._catalog_bucket(item)
         try:
-            head = self.s3.head_object(Bucket=self.config.bucket, Key=key)
+            head = self.s3.head_object(Bucket=bucket, Key=key)
         except Exception as exc:  # noqa: BLE001
             outcome.warnings.append(f'catalog copy {key} not found ({exc})')
             return False
@@ -1930,7 +1989,9 @@ class Pipeline:
         try:
             metadata = dict(head.get('Metadata') or {})
             metadata['sha256'] = sha
-            self.s3.copy_object(Bucket=self.config.bucket, Key=key, CopySource={'Bucket': self.config.bucket, 'Key': key},
+            import s3_gate  # noqa: PLC0415
+            s3_gate.check_write(self.s3, bucket, key, store=self.config.store_root)
+            self.s3.copy_object(Bucket=bucket, Key=key, CopySource={'Bucket': bucket, 'Key': key},
                                 Metadata=metadata, MetadataDirective='REPLACE')
             outcome.warnings.append(f'catalog copy {key} verified by its ETag; sha256 metadata backfilled')
         except Exception as exc:  # noqa: BLE001
@@ -1943,79 +2004,35 @@ class Pipeline:
         cfg = self.config
         store_h5ad = store_dir / f'{item.basename}{H5AD_SUFFIX}'
         store_mus = store_dir / f'{item.basename}{MUS_SUFFIX}'
-        import shared_data  # noqa: PLC0415
-        store_md = store_dir / f'{item.basename}.md'
         derived = [store_dir / f'{item.basename}.duckdb', *sorted(store_dir.glob(f'{item.basename}.layer.*.parquet')),
                    store_dir / f'{item.basename}.de.parquet']
-        detachment = None
-        pushed: Dict[str, Path] = {}
+        bucket = self._catalog_bucket(item)
         try:
-            # a dataset served from a shared folder gets its own copy first (copy-on-write, lib/shared_data.py):
-            # the files this push does not replace are copied below the own prefix now, and the .md loses
-            # shared_folder only after the push is verified (below). Only files that exist are pushed, so only
-            # those count as replaced. An update_patch keeps the matrix: a stale pointer still copies the rest.
-            pushing = [path for path in [store_h5ad if include_h5ad else None, *derived]
-                       if path is not None and path.exists()]
-            detachment = shared_data.detach_for_push(store_md, cfg.store_root, self.s3, cfg.bucket,
-                                                     cfg.catalog_prefix, pushing, copy_stale=not include_h5ad,
-                                                     log=self.log)
             if include_h5ad:
                 key = self._catalog_key(item, store_h5ad.name)
-                self._upload(store_h5ad, key, outcome.sha256)
+                self._upload(store_h5ad, key, outcome.sha256, bucket=bucket)
                 outcome.catalog_keys.append(key)
-                head = self.s3.head_object(Bucket=cfg.bucket, Key=key)
+                head = self.s3.head_object(Bucket=bucket, Key=key)
                 endpoint = cfg.s3_endpoint
-                url = f'https://{endpoint}/{cfg.bucket}/{key}' if endpoint else f's3://{cfg.bucket}/{key}'
+                url = f'https://{endpoint}/{bucket}/{key}' if endpoint else f's3://{bucket}/{key}'
                 write_sidecar_atomic(store_mus, restamp_s3_block(
-                    store_mus.read_text(encoding='utf-8'), bucket=cfg.bucket, key=key, url=url,
+                    store_mus.read_text(encoding='utf-8'), bucket=bucket, key=key, url=url,
                     etag=str(head.get('ETag', '')).strip('"'), uploaded_at=_now_iso()))
                 if str(store_mus) in outcome.written:
                     outcome.written[str(store_mus)] = sha256_file(store_mus)
                     self._update_resume(item, written=dict(outcome.written))   # the re-stamp is the route's own
             mus_key = self._catalog_key(item, store_mus.name)
-            self._upload(store_mus, mus_key)
+            self._upload(store_mus, mus_key, bucket=bucket)
             outcome.catalog_keys.append(mus_key)
             for path in derived:
                 if path.exists():
                     key = self._catalog_key(item, path.name)
-                    self._upload(path, key)
+                    self._upload(path, key, bucket=bucket)
                     outcome.catalog_keys.append(key)
-                    pushed[key] = path
         except Exception as exc:  # noqa: BLE001 - publication already happened; retried next poll
             outcome.warnings.append(f'push to the catalog failed: {exc}')
             return
         outcome.catalog_verified = self._verify_catalog(item, store_h5ad, outcome.sha256 or '', outcome)
-        if detachment is not None and outcome.catalog_verified:
-            self._finish_detach(item, outcome, detachment, pushed, store_md, store_mus, restamp=not include_h5ad)
-
-    def _finish_detach(self, item: Item, outcome: Outcome, detachment: Any, pushed: Dict[str, Path],
-                       store_md: Path, store_mus: Path, restamp: bool) -> None:
-        """Clear ``shared_folder`` once the h5ad is verified and every derived file pushed has its local size
-        on S3; otherwise the pointer stays and the next push (repush) runs both detach phases again."""
-        import shared_data  # noqa: PLC0415
-        cfg = self.config
-        for key, path in pushed.items():
-            try:
-                size = int(self.s3.head_object(Bucket=cfg.bucket, Key=key).get('ContentLength', -1))
-            except Exception:  # noqa: BLE001
-                size = -1
-            if size != path.stat().st_size:
-                outcome.warnings.append(f'{key} not verified on S3: {shared_data.SHARED_FIELD} kept in the .md')
-                return
-        mus_sha = sha256_file(store_mus) if store_mus.is_file() else None
-        try:
-            changed = shared_data.finish_detach(detachment, self.s3, cfg.bucket, endpoint=cfg.s3_endpoint or '',
-                                                restamp=restamp, log=self.log)
-            if changed and restamp and store_mus.is_file() and sha256_file(store_mus) != mus_sha:
-                self._upload(store_mus, self._catalog_key(item, store_mus.name))   # the sidecar names the own h5ad
-        except Exception as exc:  # noqa: BLE001
-            outcome.warnings.append(f'{shared_data.SHARED_FIELD} not removed from the .md ({exc})')
-            return
-        if changed:
-            for path in (store_md, store_mus):
-                if str(path) in outcome.written:
-                    outcome.written[str(path)] = sha256_file(path)
-            self._update_resume(item, written=dict(outcome.written))
 
     def repush(self, item: Item, kind: str, sha: str) -> Tuple[Optional[bool], List[str]]:
         """Retry the catalog push of a live item whose push or verification failed.
@@ -2116,9 +2133,8 @@ class Pipeline:
         try:
             from catalog_manifest import write_manifest  # noqa: PLC0415
 
-            write_manifest(self.config.store_root, self.s3, self.config.bucket, prefix=self.config.catalog_prefix,
-                           strict_records=True)
-        except Exception as exc:  # noqa: BLE001 - a failed site registration lands here too (shared bucket)
+            write_manifest(self.config.store_root, self.s3, self.config.bucket, prefix=self.config.catalog_prefix)
+        except Exception as exc:  # noqa: BLE001
             outcome.warnings.append(f'catalog manifest refresh failed: {exc}')
 
     def _ingest_de(self, item: Item, outcome: Outcome, store_dir: Path, work: Path) -> None:
@@ -2318,7 +2334,8 @@ class Pipeline:
         if self.config.push_catalog and served_sidecar.exists():
             rel = store_dir.relative_to(self.config.store_root)
             try:
-                self._upload(served_sidecar, f'{self.config.catalog_prefix}{rel}/{served_sidecar.name}')
+                bucket, prefix = self._place(rel.as_posix())
+                self._upload(served_sidecar, f'{prefix}{rel.as_posix()}/{served_sidecar.name}', bucket=bucket)
             except Exception as exc:  # noqa: BLE001
                 outcome.warnings.append(f'push of {served_sidecar.name} failed: {exc}')
         try:

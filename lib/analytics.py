@@ -646,9 +646,44 @@ def _lockdown_connection(
     conn.execute("SET lock_configuration = true")
 
 
+def s3_secret_statements(s3_config: Any) -> List[Tuple[str, List[str]]]:
+    """The DuckDB S3 secrets for one bucket or for several named buckets.
+
+    ``s3_config`` is one ``s3`` block (dict) or a list of them. A block may carry
+    ``scope`` (``s3://bucket/prefix/``): its secret then applies to that scope only,
+    so two named buckets with different key pairs each get their own (doc/DESIGN_multi_bucket.md).
+    Returns ``(secret name, fields)`` pairs; the names are ``_s3`` for one unscoped block,
+    ``_s3_<n>`` otherwise.
+    """
+    blocks = [s3_config or {}] if not isinstance(s3_config, list) else [block or {} for block in s3_config]
+    statements: List[Tuple[str, List[str]]] = []
+    for index, block in enumerate(blocks):
+        raw_endpoint = (block.get('endpoint') or '').strip()
+        endpoint_host = raw_endpoint.removeprefix('https://').removeprefix('http://')
+        use_ssl = not raw_endpoint.startswith('http://')
+        use_path_style = block.get('use_path_style') or bool(endpoint_host)
+        fields = [
+            "TYPE S3",
+            f"KEY_ID {sql_str(block.get('access_key_id') or '')}",
+            f"SECRET {sql_str(block.get('secret_access_key') or '')}",
+        ]
+        if endpoint_host:
+            fields.append(f"ENDPOINT {sql_str(endpoint_host)}")
+        if block.get('region'):
+            fields.append(f"REGION {sql_str(block['region'])}")
+        fields.append(f"USE_SSL {'true' if use_ssl else 'false'}")
+        if use_path_style:
+            fields.append("URL_STYLE 'path'")
+        if block.get('scope'):
+            fields.append(f"SCOPE {sql_str(block['scope'])}")
+        name = '_s3' if len(blocks) == 1 and not block.get('scope') else f'_s3_{index}'
+        statements.append((name, fields))
+    return statements
+
+
 def _open_analytics_connection(
     db_url: str,
-    s3_config: Optional[Dict[str, Any]] = None,
+    s3_config: Any = None,
     attach_sessions: Optional[List[str]] = None,
     extra_parquet_views: Optional[Dict[str, str]] = None,
     extra_view_exclusions: Optional[Dict[str, Tuple[str, List[str]]]] = None,
@@ -682,24 +717,8 @@ def _open_analytics_connection(
                 conn.execute("LOAD httpfs;")
             except Exception:
                 conn.execute("INSTALL httpfs; LOAD httpfs;")
-            s3 = s3_config or {}
-            raw_ep = (s3.get('endpoint') or '').strip()
-            ep_host = raw_ep.removeprefix('https://').removeprefix('http://')
-            use_ssl = not raw_ep.startswith('http://')
-            use_path_style = s3.get('use_path_style') or bool(ep_host)
-            fields = [
-                "TYPE S3",
-                f"KEY_ID {sql_str(s3.get('access_key_id') or '')}",
-                f"SECRET {sql_str(s3.get('secret_access_key') or '')}",
-            ]
-            if ep_host:
-                fields.append(f"ENDPOINT {sql_str(ep_host)}")
-            if s3.get('region'):
-                fields.append(f"REGION {sql_str(s3['region'])}")
-            fields.append(f"USE_SSL {'true' if use_ssl else 'false'}")
-            if use_path_style:
-                fields.append("URL_STYLE 'path'")
-            conn.execute(f"CREATE OR REPLACE SECRET _s3 ({', '.join(fields)})")
+            for secret_name, fields in s3_secret_statements(s3_config):
+                conn.execute(f"CREATE OR REPLACE SECRET {secret_name} ({', '.join(fields)})")
             # The dataset's own folder in the bucket (its parquet sidecars).
             allowed_directories.append(db_url.rsplit('/', 1)[0] + '/')
         conn.execute(f"ATTACH {sql_str(db_url)} AS db (READ_ONLY)")
@@ -1181,7 +1200,7 @@ def execute_query(
     sql: str,
     *,
     row_limit: int,
-    s3_config: Optional[Dict[str, Any]] = None,
+    s3_config: Any = None,
     timeout: Optional[int] = None,
     attach_sessions: Optional[List[str]] = None,
     extra_parquet_views: Optional[Dict[str, str]] = None,
@@ -1281,7 +1300,7 @@ class JsonAnswer:
 
 
 def query_json_answer(db_url: str, sql: str, *, row_limit: int, max_cells: int = 0,
-                      s3_config: Optional[Dict[str, Any]] = None, timeout: Optional[int] = None,
+                      s3_config: Any = None, timeout: Optional[int] = None,
                       caller: str = 'internal', label: str = 'query_sql') -> JsonAnswer:
     """The /query/sql answer, encoded in the worker (at most MAX_BODY_BYTES), as a JsonAnswer.
 
@@ -1313,7 +1332,7 @@ def run_query_json(
     db_url: str,
     sql: str,
     session_id: Optional[str] = None,
-    s3_config: Optional[Dict[str, Any]] = None,
+    s3_config: Any = None,
     timeout: Optional[int] = None,
     attach_sessions: Optional[List[str]] = None,
     extra_parquet_views: Optional[Dict[str, str]] = None,

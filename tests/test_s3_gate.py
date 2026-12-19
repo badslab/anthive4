@@ -1,66 +1,84 @@
-"""The S3 delete gate and the ``_shared/`` write rules (lib/s3_gate.py, doc/DESIGN_shared_bucket.md).
+"""The S3 gate (lib/s3_gate.py, doc/DESIGN_multi_bucket.md "Who may write what").
 
-Several sites live off one bucket; no site may delete what another site or the shared datasets use. Every S3
-delete in lib/ and bin/ goes through the gate (the source scan below fails on a raw call), and only the shared
-gc holds the capability to delete below ``_shared/``.
+Every S3 delete in lib/ and bin/ goes through the gate (the source scans below fail on a raw call), and the
+dataset pushers check every write with it. The rules: a site writes and deletes only in its own collections,
+in named buckets with mode rw whose marker does not name another writer; site-level keys only in the default
+bucket; never a copied dataset (``source:``), never the bucket marker; the ingestion prefixes as before.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Any, Optional
 
 import pytest
 
+import config
 import ingest_pipeline
 import ingest_versions
 import s3_gate
+import storage
 from ingest_watch_helpers import FakeS3
 
 REPO = Path(__file__).resolve().parent.parent
-
-
-class MetaFakeS3(FakeS3):
-    """FakeS3 whose put_object keeps Metadata and honours IfNoneMatch (as boto3 against AWS)."""
-
-    def put_object(self, Bucket: str, Key: str, Body: Any, Metadata: Optional[dict] = None,  # noqa: N803
-                   IfNoneMatch: Optional[str] = None, **kwargs: Any) -> None:  # noqa: N803
-        if IfNoneMatch == '*' and Key in self.objects:
-            raise ingest_pipeline_error('PreconditionFailed')
-        self.calls.append(('put', Key))
-        self.put(Key, Body if isinstance(Body, bytes) else Body.encode(), metadata=Metadata)
-
-
-class _CodedError(Exception):
-    def __init__(self, code: str):
-        super().__init__(code)
-        self.response = {'Error': {'Code': code}}
-
-
-def ingest_pipeline_error(code: str) -> Exception:
-    return _CodedError(code)
-
-
-def _cfg(prefix: str, site_id: str, bucket: str = 'b') -> dict:
-    return {'s3': {'bucket': bucket, 'prefix': prefix}, 'datasets_deposit_site_id': site_id}
-
-
-def _register(s3: FakeS3, site_id: str, prefix: str) -> None:
-    record = s3_gate.SiteRecord(site_id=site_id, prefix=s3_gate.normalise_prefix(prefix),
-                                catalog_prefix=s3_gate.normalise_prefix(prefix), last_seen='2026-12-18T00:00:00Z')
-    s3.put(f'{s3_gate.SITES_DIR}{site_id}.json', record.to_json())
+SITE = 'lab-site'
 
 
 @pytest.fixture(autouse=True)
-def _fresh_registry_cache():
-    s3_gate.forget_cached_registry()
+def _fresh_marker_cache():
+    storage.forget_cached_markers()
     yield
-    s3_gate.forget_cached_registry()
+    storage.forget_cached_markers()
+
+
+def _multi_cfg(site: str = SITE) -> dict:
+    """lab (default, rw) and part (ro) side by side in bucket phys, other (rw) at the root of phys2."""
+    cfg = {'datasets_deposit_site_id': site, 'storage': {'default_bucket': 'lab', 'buckets': {
+        'lab': {'bucket': 'phys', 'prefix': 'lab'},
+        'part': {'bucket': 'phys', 'prefix': 'part', 'mode': 'ro'},
+        'other': {'bucket': 'phys2', 'prefix': ''}}}}
+    config.apply_storage(cfg)
+    return cfg
+
+
+def _store(root: Path) -> Path:
+    """Collections G1 (default bucket), P1 (part), X1 (other), C1 (a copied dataset), Q1 (an unknown bucket)."""
+    for folder, bucket in (('G1', None), ('P1', 'part'), ('X1', 'other'), ('C1', None), ('Q1', 'nowhere')):
+        (root / folder).mkdir(parents=True)
+        line = f'bucket: {bucket}\n' if bucket else ''
+        (root / folder / 'index.md').write_text(f'---\ngroup: {folder}\n{line}---\n')
+    (root / 'C1' / 'ds.md').write_text('---\nid: ds\nsource:\n  site: elsewhere\n  bucket: other\n---\n')
+    (root / 'G1' / 'ds.md').write_text('---\nid: ds\n---\n')
+    return root
+
+
+def _gate(s3, physical: str, tmp_path: Path, cfg=None, **kwargs) -> s3_gate.S3Gate:
+    store = tmp_path / 'store'
+    if not store.exists():
+        _store(store)
+    return s3_gate.S3Gate.for_config(s3, physical, cfg or _multi_cfg(), store=store, **kwargs)
+
+
+def _refused(gate: s3_gate.S3Gate, key: str, deleting: bool = False) -> str:
+    with pytest.raises(s3_gate.GateRefused) as caught:
+        (gate.check_delete if deleting else gate.check_write)(key)
+    return caught.value.reason_code
 
 
 # ── the source scan: no raw delete outside the gate ─────────────────────────────
+
+
+#: the gate itself, and the router that forwards its calls (it names the delete calls only to refuse them on a
+#: read-only bucket; it starts none: ``test_the_router_starts_no_delete``)
+GATE_MODULES = {'lib/s3_gate.py', 'lib/s3_router.py'}
+
+
+def test_the_router_starts_no_delete():
+    import ast
+    tree = ast.parse((REPO / 'lib' / 's3_router.py').read_text(encoding='utf-8'))
+    calls = [node.func.attr for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)]
+    assert not {'delete_object', 'delete_objects', 'delete_bucket'} & set(calls)
 
 
 def _sources():
@@ -90,7 +108,7 @@ RAW_DELETE = re.compile(r"""\.delete_objects?\(\s*(?:Bucket\s*=|\*\*)|['"]delete
 def test_no_raw_s3_delete_outside_the_gate():
     offenders = []
     for name, text in _sources():
-        if name == 'lib/s3_gate.py':
+        if name in GATE_MODULES:
             continue
         code = _strip_comments(text)
         for match in RAW_DELETE.finditer(code):
@@ -146,7 +164,7 @@ def test_no_raw_s3_delete_outside_the_gate_by_syntax_tree():
     does not (a delete method may appear only as a gate call with a positional key)."""
     offenders = []
     for name, text in _sources():
-        if name == 'lib/s3_gate.py':
+        if name in GATE_MODULES:
             continue
         offenders.extend(_raw_delete_offenders(name, text))
     assert offenders == [], 'delete through lib/s3_gate.py:\n' + '\n'.join(offenders)
@@ -178,318 +196,148 @@ def test_syntax_tree_scan_allows_gate_calls(code):
     assert _raw_delete_offenders('sample.py', code) == []
 
 
-def test_only_the_shared_gc_holds_the_gc_capability():
-    users = sorted(name for name, text in _sources()
-                   if name != 'lib/s3_gate.py' and re.search(r'\bgc_capability\(|_GC_CAPABILITY', _strip_comments(text)))
-    assert set(users) <= {'lib/shared_gc.py'}, users
+# ── the rules ───────────────────────────────────────────────────────────────────
 
 
-def test_shared_keys_are_built_only_by_the_shared_modules():
-    """Nobody else builds a ``_shared/`` key (the place of the immutable folders and the registry)."""
-    allowed = {'lib/s3_gate.py', 'lib/shared_data.py', 'lib/shared_gc.py', 'bin/ops/ant-shared'}
-    offenders = sorted(name for name, text in _sources()
-                       if name not in allowed and re.search(r"""['"]_shared/""", _strip_comments(text)))
-    assert offenders == [], offenders
-
-
-# ── check_delete ─────────────────────────────────────────────────────────────
-
-
-def test_root_site_refuses_shared_and_registered_foreign_prefixes():
+def test_own_collections_in_writable_buckets_pass(tmp_path):
     s3 = FakeS3()
-    _register(s3, 'intern', 'intern')
-    _register(s3, 'dev', '')
-    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev'))
-    gate.check_delete('G1/a.h5ad')
-    gate.check_delete('__incoming/G1/a.h5ad')
-    for key in ('_shared/G1/a@0123456789ab-01234567/a.h5ad', 'intern/G1/a.h5ad', '_shared/_sites/intern.json'):
-        with pytest.raises(s3_gate.GateRefused):
-            gate.check_delete(key)
+    _gate(s3, 'phys', tmp_path).check_write('lab/G1/ds.h5ad')
+    _gate(s3, 'phys', tmp_path).check_delete('lab/G1/_versions/ds/1.0.0/ds.h5ad')
+    _gate(s3, 'phys2', tmp_path).check_write('X1/b.h5ad')
 
 
-def test_prefixed_site_deletes_only_below_its_roots():
+def test_a_read_only_bucket_is_never_written_or_deleted(tmp_path):
+    gate = _gate(FakeS3(), 'phys', tmp_path)
+    assert _refused(gate, 'part/P1/a.h5ad') == 'read_only_bucket'
+    assert _refused(gate, 'part/P1/a.h5ad', deleting=True) == 'read_only_bucket'
+
+
+def test_a_collection_counts_only_in_the_bucket_it_declares(tmp_path):
+    gate = _gate(FakeS3(), 'phys', tmp_path)
+    assert _refused(gate, 'lab/X1/a.h5ad') == 'other_bucket'          # X1 lives in bucket other
+    assert _refused(gate, 'lab/Q1/a.h5ad') == 'other_bucket'          # Q1 names a bucket nobody configures
+    assert _refused(gate, 'lab/Nope/a.h5ad') == 'no_collection'
+
+
+def test_keys_outside_every_named_bucket_of_a_data_bucket_are_refused(tmp_path):
+    gate = _gate(FakeS3(), 'phys', tmp_path)
+    assert _refused(gate, 'elsewhere/G1/a.h5ad') == 'outside'
+    assert _refused(gate, 'elsewhere/G1/a.h5ad', deleting=True) == 'outside'
+
+
+def test_site_level_keys_only_in_the_default_bucket(tmp_path):
     s3 = FakeS3()
-    _register(s3, 'dev', '')
-    _register(s3, 'anthive', 'anthive')
-    _register(s3, 'nested', 'anthive/inner')
-    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive', 'anthive'))
-    gate.check_delete('anthive/G1/a.h5ad')
-    gate.check_delete('anthive/__incoming/G1/a.h5ad')
-    for key in ('G1/a.h5ad', 'intern/G1/a.h5ad', 'anthive/inner/G1/a.h5ad', '_shared/x/a.h5ad'):
-        with pytest.raises(s3_gate.GateRefused):
-            gate.check_delete(key)
+    _gate(s3, 'phys', tmp_path).check_write('lab/_catalog/manifest.json')
+    _gate(s3, 'phys', tmp_path).check_write('lab/module_variability.parquet')
+    assert _refused(_gate(s3, 'phys2', tmp_path), '_catalog/manifest.json') == 'site_level_not_default'
 
 
-def test_malformed_keys_are_refused():
-    gate = s3_gate.S3Gate.for_config(FakeS3(), 'b', _cfg('', 'dev'))
-    for key in ('', '/G1/a', 'G1/../intern/a', 'G1//a', 'G1/\x00a'):
-        with pytest.raises(s3_gate.GateRefused):
-            gate.check_delete(key)
+def test_the_marker_and_copied_datasets_are_refused(tmp_path):
+    gate = _gate(FakeS3(), 'phys', tmp_path)
+    assert _refused(gate, 'lab/_anthive_bucket.json') == 'marker_key'
+    assert _refused(gate, 'lab/C1/ds.h5ad') == 'copied_dataset'
+    assert _refused(gate, 'lab/C1/_versions/ds/1.0.0/ds.h5ad', deleting=True) == 'copied_dataset'
 
 
-def test_unreadable_registry_fails_closed_for_a_root_site_only():
+@pytest.mark.parametrize('name, writer, code', [('lab', 'another-site', 'marker_other_writer'),
+                                                ('wrong', SITE, 'marker_wrong_name')])
+def test_a_marker_that_names_another_writer_or_bucket_refuses(tmp_path, name, writer, code):
     s3 = FakeS3()
-    s3.list_error = RuntimeError('AccessDenied')
-    root = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev'))
-    with pytest.raises(s3_gate.GateRefused, match='registry'):
-        root.check_delete('G1/a.h5ad')
-    prefixed = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive', 'anthive'))
-    prefixed.check_delete('anthive/G1/a.h5ad')
-    with pytest.raises(s3_gate.GateRefused):
-        prefixed.check_delete('G1/a.h5ad')
+    s3.put('lab/_anthive_bucket.json', storage.marker_body(name, writer))
+    assert _refused(_gate(s3, 'phys', tmp_path), 'lab/G1/ds.h5ad') == code
 
 
-def test_stale_record_with_own_prefix_is_not_foreign():
+def test_a_marker_naming_this_site_or_no_marker_allows(tmp_path):
     s3 = FakeS3()
-    _register(s3, 'oldname', 'anthive')
-    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive', 'anthive'))
-    gate.check_delete('anthive/G1/a.h5ad')
+    _gate(s3, 'phys', tmp_path).check_write('lab/G1/ds.h5ad')                # missing: allowed with a warning
+    storage.forget_cached_markers()
+    s3.put('lab/_anthive_bucket.json', storage.marker_body('lab', SITE))
+    _gate(s3, 'phys', tmp_path).check_write('lab/G1/ds.h5ad')
 
 
-def test_bad_registry_record_is_left_out_and_named():
-    s3 = FakeS3()
-    s3.put(f'{s3_gate.SITES_DIR}evil.json', json.dumps({'format': 'anthive.site/1', 'site_id': 'other',
-                                                         'prefix': 'x'}).encode())
-    view = s3_gate.read_registry(s3, 'b')
-    assert view.sites == {} and view.problems and view.error is None
+def test_the_ingestion_prefixes_stay_open(tmp_path):
+    gate = _gate(FakeS3(), 'phys', tmp_path)
+    gate.check_write('lab/__incoming/G9/x.h5ad')
+    gate.check_delete('lab/__incoming/G9/x.h5ad')
+    gate.check_delete(f'lab/__deposits/{SITE}/d1/x.h5ad')
 
 
-def test_another_bucket_gets_only_the_deposit_roots():
-    """The ingestion bucket of a central watcher is not the data bucket: never the whole bucket."""
-    gate = s3_gate.S3Gate.for_config(FakeS3(), 'ingestion', _cfg('', 'dev', bucket='data'))
-    gate.check_delete('__incoming/G1/a.h5ad')
-    with pytest.raises(s3_gate.GateRefused):
-        gate.check_delete('G1/a.h5ad')
+def test_an_ingestion_bucket_outside_the_named_buckets_deletes_only_below_its_roots(tmp_path):
+    gate = _gate(FakeS3(), 'ingest', tmp_path, extra_roots=('central/',))
+    gate.check_write('anything/at/all')
+    gate.check_delete('central/x')
+    assert _refused(gate, 'other/x', deleting=True) == 'outside'
 
 
-def test_registry_cache_is_reused_and_refreshed_after_a_record_write():
-    s3 = MetaFakeS3()
-    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev'))
-    gate.check_delete('G1/a')
-    gate.check_delete('G1/b')
-    assert [call for call in s3.calls if call == ('list', s3_gate.SITES_DIR)] == [('list', s3_gate.SITES_DIR)]
-    _register(s3, 'intern', 'intern')
-    s3_gate.register_site(s3, 'b', _cfg('', 'dev'))       # drops the cache
-    with pytest.raises(s3_gate.GateRefused):
-        gate.check_delete('intern/G1/a')
+def test_a_site_without_buckets_deletes_at_a_root_it_declares(tmp_path):
+    """No bucket in the config (a tool handed a bucket of its own): '' among the roots is the old root site."""
+    store = _store(tmp_path / 'store')
+    gate = s3_gate.S3Gate.for_config(FakeS3(), 'b', {'datasets_deposit_site_id': SITE}, extra_roots=('',),
+                                     store=store)
+    gate.check_delete('G1/_versions/ds/1.0.0/ds.h5ad')
+    plain = s3_gate.S3Gate.for_config(FakeS3(), 'b', {'datasets_deposit_site_id': SITE}, store=store)
+    assert _refused(plain, 'G1/a.h5ad', deleting=True) == 'outside'
+
+
+def test_a_legacy_site_keeps_its_prefix_rule(tmp_path):
+    cfg = {'s3': {'bucket': 'b', 'prefix': 'site'}, 'datasets_deposit_site_id': SITE}
+    gate = _gate(FakeS3(), 'b', tmp_path, cfg=cfg)
+    gate.check_write('site/G1/ds.h5ad')
+    gate.check_delete('site/G1/_versions/ds/1.0.0/ds.h5ad')
+    assert _refused(gate, 'other/G1/ds.h5ad') == 'outside'
+    assert _refused(gate, '_shared/_sites/dev.json', deleting=True) == 'outside'
+
+
+@pytest.mark.parametrize('key', ['', '/abs', 'a//b', 'a/../b', 'a/./b'])
+def test_malformed_keys_are_refused(tmp_path, key):
+    assert _refused(_gate(FakeS3(), 'phys', tmp_path), key, deleting=True) == 'malformed'
 
 
 # ── the call sites ───────────────────────────────────────────────────────────
 
 
-def test_delete_consumed_skips_a_key_of_another_site():
+def test_batch_delete_refuses_before_deleting_anything(tmp_path):
     s3 = FakeS3()
-    _register(s3, 'intern', 'intern')
-    etag = s3.put('intern/__incoming/G1/a.h5ad', b'x')
-    deleted, skipped = ingest_pipeline.delete_consumed(s3, 'b', 'intern/__incoming/',
-                                                       {'intern/__incoming/G1/a.h5ad': etag})
-    # the global test config is a site without a data bucket: its own incoming prefix comes from the caller,
-    # but the registered foreign prefix still wins
-    assert deleted == [] and skipped == ['intern/__incoming/G1/a.h5ad']
-    assert 'intern/__incoming/G1/a.h5ad' in s3.objects
+    s3.put('lab/G1/a', b'1')
+    gate = _gate(s3, 'phys', tmp_path)
+    with pytest.raises(s3_gate.GateRefused):
+        gate.delete_objects(['lab/G1/a', 'part/P1/y'])
+    assert 'lab/G1/a' in s3.objects
 
 
-def test_version_purge_refuses_a_shared_key(tmp_path):
+def test_delete_consumed_removes_incoming_keys():
     s3 = FakeS3()
-    s3.put('_shared/G1/_versions/a/1.0.0/a.h5ad', b'x')
-    plan = ingest_versions.PurgePlan(db_id='G1/a', dataset_dir=tmp_path, rel_dir='G1', basename='a',
+    etag = s3.put('__incoming/G1/a.h5ad', b'x')
+    deleted, skipped = ingest_pipeline.delete_consumed(s3, 'b', '__incoming/', {'__incoming/G1/a.h5ad': etag})
+    assert deleted == ['__incoming/G1/a.h5ad'] and skipped == []
+
+
+def test_version_purge_refuses_a_key_of_a_read_only_bucket(tmp_path, monkeypatch):
+    store = _store(tmp_path / 'store')
+    monkeypatch.setattr(config, 'get_config', lambda: _multi_cfg())
+    s3 = FakeS3()
+    s3.put('part/P1/_versions/a/1.0.0/a.h5ad', b'x')
+    plan = ingest_versions.PurgePlan(db_id='P1/a', dataset_dir=store / 'P1', rel_dir='P1', basename='a',
                                      current_version='2.0.0', keep=1, remove_versions=['1.0.0'],
-                                     s3_keys=['_shared/G1/_versions/a/1.0.0/a.h5ad'])
+                                     s3_keys=['part/P1/_versions/a/1.0.0/a.h5ad'], catalog_prefix='part/')
     with pytest.raises(s3_gate.GateRefused):
-        ingest_versions.purge(plan, s3, 'b')
-    assert '_shared/G1/_versions/a/1.0.0/a.h5ad' in s3.objects
+        ingest_versions.purge(plan, s3, 'phys')
+    assert 'part/P1/_versions/a/1.0.0/a.h5ad' in s3.objects
 
 
-def test_batch_delete_refuses_before_deleting_anything():
+def test_write_marker_refuses_a_read_only_bucket(tmp_path):
     s3 = FakeS3()
-    s3.put('G1/a', b'1')
-    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev'))
-    with pytest.raises(s3_gate.GateRefused):
-        gate.delete_objects(['G1/a', '_shared/x/y'])
-    assert 'G1/a' in s3.objects
+    result = _gate(s3, 'phys', tmp_path).write_marker('lab')
+    assert json.loads(s3.objects['lab/_anthive_bucket.json']['body'])['writer'] == SITE, result
+    with pytest.raises(storage.StorageError):
+        _gate(s3, 'phys', tmp_path).write_marker('part')
 
 
-# ── writes below _shared/ ────────────────────────────────────────────────────
-
-
-def test_shared_data_objects_are_create_only():
-    s3 = MetaFakeS3()
-    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev'))
-    body = b'payload'
-    sha = hashlib.sha256(body).hexdigest()
-    key = '_shared/G1/a@0123456789ab-01234567/a.h5ad'
-    assert gate.put_shared(key, body, sha) is True
-    assert gate.put_shared(key, body, sha) is False            # same content: nothing written
-    other = b'other'
-    with pytest.raises(s3_gate.GateRefused, match='immutable'):
-        gate.put_shared(key, other, hashlib.sha256(other).hexdigest())
-    assert s3.objects[key]['body'] == body
-    with pytest.raises(s3_gate.GateRefused):
-        gate.put_shared('G1/a.h5ad', body, sha)                # not below _shared/
-
-
-def test_site_records_and_gc_state_are_guarded():
-    s3 = MetaFakeS3()
-    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive', 'anthive'))
-    with pytest.raises(s3_gate.GateRefused):
-        gate.put_shared(f'{s3_gate.SITES_DIR}intern.json', b'{}', hashlib.sha256(b'{}').hexdigest())
-    with pytest.raises(s3_gate.GateRefused):
-        gate.write_gc_state(f'{s3_gate.GC_DIR}pending.json', b'{}')
-    key = s3_gate.register_site(s3, 'b', _cfg('anthive', 'anthive'))
-    assert key == f'{s3_gate.SITES_DIR}anthive.json'
-    record = s3_gate.SiteRecord.from_json(s3.objects[key]['body'], key)
-    assert record.prefix == 'anthive/' and record.tool_version
-
-
-def test_site_id_collision_is_refused():
-    s3 = MetaFakeS3()
-    s3_gate.register_site(s3, 'b', _cfg('anthive', 'same'))
-    with pytest.raises(s3_gate.GateRefused, match='site id'):
-        s3_gate.register_site(s3, 'b', _cfg('intern', 'same'))
-
-
-# ── review round 2026-12-18: the gate fails closed ───────────────────────────
-
-
-def test_record_of_a_newer_format_still_names_its_prefix():
-    """Review finding 2: a record the strict parser rejects is still foreign by its prefix."""
-    s3 = FakeS3()
-    s3.put(f'{s3_gate.SITES_DIR}future.json', json.dumps({'format': 'anthive.site/7', 'site_id': 'future',
-                                                          'prefix': 'future/', 'new_field': [1]}).encode())
-    view = s3_gate.read_registry(s3, 'b')
-    assert view.sites == {} and view.prefixes == {f'{s3_gate.SITES_DIR}future.json': ('future/', 'future/')}
-    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev'))
-    gate.check_delete('G1/a.h5ad')
-    with pytest.raises(s3_gate.GateRefused, match='future'):
-        gate.check_delete('future/G1/a.h5ad')
-
-
-def test_record_without_a_usable_prefix_stops_a_root_site():
-    """Review finding 2: a record that names no prefix makes a root site refuse every delete."""
-    s3 = FakeS3()
-    s3.put(f'{s3_gate.SITES_DIR}odd.json', b'{"format": "anthive.site/9", "where": {"s3": "x/"}}')
-    s3.put(f'{s3_gate.SITES_DIR}garbage.json', b'not json')
-    view = s3_gate.read_registry(s3, 'b')
-    assert sorted(view.unusable) == [f'{s3_gate.SITES_DIR}garbage.json', f'{s3_gate.SITES_DIR}odd.json']
-    root = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev'))
-    with pytest.raises(s3_gate.GateRefused, match='no usable prefix'):
-        root.check_delete('G1/a.h5ad')
-    prefixed = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive', 'anthive'))
-    prefixed.check_delete('anthive/G1/a.h5ad')
-
-
-def test_same_site_id_with_another_prefix_is_still_foreign():
-    """Review finding 3: sites default to the host name; a record is foreign by its prefix, not its id."""
-    s3 = FakeS3()
-    _register(s3, 'host1', 'intern')
-    root = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'host1'))
-    root.check_delete('G1/a.h5ad')
-    with pytest.raises(s3_gate.GateRefused, match='intern/'):
-        root.check_delete('intern/G1/a.h5ad')
-
-
-def test_writing_over_a_record_without_usable_prefix_is_refused():
-    s3 = MetaFakeS3()
-    s3.put(f'{s3_gate.SITES_DIR}same.json', b'{"format": "anthive.site/9"}')
-    with pytest.raises(s3_gate.GateRefused, match='usable prefix'):
-        s3_gate.register_site(s3, 'b', _cfg('anthive', 'same'))
-    assert s3.objects[f'{s3_gate.SITES_DIR}same.json']['body'] == b'{"format": "anthive.site/9"}'
-
-
-def test_nested_site_owns_its_own_keys():
-    s3 = FakeS3()
-    _register(s3, 'anthive', 'anthive')
-    _register(s3, 'inner', 'anthive/inner')
-    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive/inner', 'inner'))
-    gate.check_delete('anthive/inner/G1/a.h5ad')
-    with pytest.raises(s3_gate.GateRefused):
-        gate.check_delete('anthive/G1/a.h5ad')
-    # an extra root a caller names never claims the outer site's keys
-    widened = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive/inner', 'inner'), extra_roots=('anthive/G1/',))
-    with pytest.raises(s3_gate.GateRefused):
-        widened.check_delete('anthive/G1/a.h5ad')
-
-
-def test_extra_roots_count_only_below_the_site_roots():
-    """Review finding 4: a prefixed site cannot make another prefix its own with --catalog-prefix."""
-    gate = s3_gate.S3Gate.for_config(FakeS3(), 'b', _cfg('anthive', 'anthive'), extra_roots=('', 'intern/'))
-    gate.check_delete('anthive/G1/a.h5ad')
-    for key in ('intern/G1/a.h5ad', 'G1/a.h5ad'):
-        with pytest.raises(s3_gate.GateRefused):
-            gate.check_delete(key)
-
-
-def test_version_purge_root_is_the_plan_catalog_prefix_not_the_key(tmp_path, monkeypatch):
-    """Review finding 4: the purge no longer makes the key's own prefix a root."""
-    s3 = FakeS3()
-    _register(s3, 'intern', 'intern')
-    monkeypatch.setattr(s3_gate, 'site_identity',
-                        lambda cfg=None, bucket=None: s3_gate.SiteIdentity('anthive', 'anthive/', 'anthive/',
-                                                                           ('anthive/',), 0.0, True))
-    for prefix in ('intern/', 'other/'):
-        key = f'{prefix}G1/_versions/a/1.0.0/a.h5ad'
-        s3.put(key, b'x')
-        plan = ingest_versions.PurgePlan(db_id='G1/a', dataset_dir=tmp_path, rel_dir='G1', basename='a',
-                                         current_version='2.0.0', keep=1, remove_versions=['1.0.0'],
-                                         s3_keys=[key], catalog_prefix=prefix)
-        with pytest.raises(s3_gate.GateRefused):
-            ingest_versions.purge(plan, s3, 'b')
-        assert key in s3.objects
-    key = 'anthive/G1/_versions/a/1.0.0/a.h5ad'
-    s3.put(key, b'x')
-    plan = ingest_versions.PurgePlan(db_id='G1/a', dataset_dir=tmp_path, rel_dir='G1', basename='a',
-                                     current_version='2.0.0', keep=1, remove_versions=['1.0.0'],
-                                     s3_keys=[key], catalog_prefix='anthive/')
-    ingest_versions.purge(plan, s3, 'b')
-    assert key not in s3.objects
-
-
-def test_failed_registry_read_is_cached_briefly(monkeypatch):
-    """Review finding 12: a prefixed site does not LIST on every delete while the registry is unreadable."""
-    s3 = MetaFakeS3()
-    s3.list_error = RuntimeError('AccessDenied')
-    clock = [1000.0]
-    monkeypatch.setattr(s3_gate.time, 'time', lambda: clock[0])
-    gate = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive', 'anthive'))
-    for name in ('a', 'b', 'c'):
-        gate.check_delete(f'anthive/G1/{name}')
-    lists = [call for call in s3.calls if call == ('list', s3_gate.SITES_DIR)]
-    assert len(lists) <= 1
-    clock[0] += s3_gate.FAILED_READ_CACHE_SECONDS + 1
-    s3.list_error = None
-    _register(s3, 'intern', 'intern')
-    gate.check_delete('anthive/G1/d')
-    assert len([call for call in s3.calls if call == ('list', s3_gate.SITES_DIR)]) == len(lists) + 1
-    assert s3_gate.cached_registry(s3, 'b', 300).error is None
-
-
-# ── plain writes (QA 2026-12-19) ────────────────────────────────────────────────
-
-
-def test_check_write_refuses_shared_and_foreign_prefixes_only():
-    s3 = FakeS3()
-    _register(s3, 'intern', 'intern')
-    _register(s3, 'nested', 'anthive/inner')
-    root = s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev'))
-    root.check_write('G1/a.h5ad')
-    root.check_write('_catalog/manifest.json')
-    for key in ('intern/G1/a.h5ad', '_shared/G1/a@0123456789ab-01234567/a.h5ad', '_shared/_sites/dev.json',
-                'G1/../intern/a.h5ad'):
-        with pytest.raises(s3_gate.GateRefused):
-            root.check_write(key)
-    outer = s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive', 'anthive'))
-    outer.check_write('anthive/G1/a.h5ad')
-    with pytest.raises(s3_gate.GateRefused):
-        outer.check_write('anthive/inner/G1/a.h5ad')
-    s3_gate.S3Gate.for_config(s3, 'b', _cfg('anthive/inner', 'nested')).check_write('anthive/inner/G1/a.h5ad')
-
-
-def test_check_write_goes_on_without_the_registry():
-    s3 = FakeS3()
-    s3.list_error = RuntimeError('AccessDenied')
-    s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev')).check_write('G1/a.h5ad')
-    with pytest.raises(s3_gate.GateRefused):
-        s3_gate.S3Gate.for_config(s3, 'b', _cfg('', 'dev')).check_write('_shared/x/a.h5ad')
+def test_no_code_builds_a_shared_key():
+    """The 2.52 shared folders are retired: no source builds a ``_shared/`` key any more (the leftover object
+    ``_shared/_sites/<site>.json`` stays in the bucket until an admin removes it)."""
+    offenders = sorted(name for name, text in _sources() if re.search(r"""['"]_shared/""", _strip_comments(text)))
+    assert offenders == [], offenders
 
 
 @pytest.mark.parametrize('path, function', [('lib/ingest_pipeline.py', '_upload'), ('lib/h5ad_merge.py', '_upload'),

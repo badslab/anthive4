@@ -126,9 +126,14 @@ def _find_anthive_yaml() -> dict:
     if str(lib_dir) not in sys.path:
         sys.path.insert(0, str(lib_dir))
     import config as anthive_config  # noqa: PLC0415
+    global NAMED_BUCKETS
     try:
-        anthive_config.load_config()                 # validates the site config: a broken one is an error
+        merged = anthive_config.load_config()        # validates the site config: a broken one is an error
         block = anthive_config.load_user_config().get('s3') or {}
+        if anthive_config.load_user_config().get('storage'):
+            # named buckets (doc/DESIGN_multi_bucket.md): the s3 block is the default bucket's view
+            NAMED_BUCKETS = True
+            block = merged.get('s3') or {}
     except anthive_config.ConfigError as exc:
         print(f'ERROR: cannot load the anthive config:\n{exc}', file=sys.stderr)
         sys.exit(2)
@@ -961,10 +966,20 @@ COMMANDS = {
 }
 
 
+#: True when the site config has ``storage:`` (named buckets); this tool then only reads
+NAMED_BUCKETS = False
+WRITE_COMMANDS = {('group', 'create'), ('group', 'set'), ('upload', None)}
+
+
 def main():
     parser = build_parser()
     args   = parser.parse_args()
     cfg    = load_config()
+    if NAMED_BUCKETS and (args.command, getattr(args, 'group_cmd', None)) in WRITE_COMMANDS:
+        print('ERROR: this site has named buckets (storage: in its config). ant_s3 knows only one bucket and '
+              'does not write there; use `ant sync push` (each collection goes to its own bucket).',
+              file=sys.stderr)
+        sys.exit(2)
     COMMANDS[args.command](cfg, args)
 
 
