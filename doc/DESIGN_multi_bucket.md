@@ -283,13 +283,16 @@ Today one physical bucket, `anthive4a`, holds the dev site at its root and the i
   shows `source_changed` and `refresh` brings the new sha256 and annotation; a revoked read key gives
   unavailable; `move` and `drop-old`.
 
+## Answered (Mark, 2026-12-19)
+
+1. Copying a dataset gets no caveat and no version bump, on either side. The "from intern" badge says where the
+   data are held.
+2. Bucket names are free; descriptive names are recommended (`bds-public`, `bds-intern`), the site admin picks.
+   A site cannot see other sites' buckets, so uniqueness of names within the lab is a rule in the guide; the
+   marker check catches one name used for two buckets by a site that holds keys to both.
+3. No lab-wide summaries. Every site computes its own summaries (gene stats, variance and module caches, facet
+   results) over the datasets it shows, copied ones included, and keeps them in its own default bucket.
+
 ## Open questions for Mark
 
-1. Does copying a dataset to another site need a version bump and a caveat on the owner's side (the house rule
-   for curation decisions)? Proposed: no on the owner's side (only `share_with` changes); the reader's copy gets
-   a caveat "data held by site intern, copied on <date>".
-2. Should `ant share refresh --all` run from cron by default, or only by hand?
-3. Bucket names: `bds1`, `bds2`, or descriptive (`bds-public`, `bds-intern`)? Names are hard to change once
-   they are in every `index.md`.
-4. Fleet-wide summaries (gene stats, variance and module caches) a reader computes over copied restricted
-   datasets go to the reader's default bucket. Allowed under the Synapse and VIB terms?
+1. Should `ant share refresh --all` run from cron by default, or only by hand?
