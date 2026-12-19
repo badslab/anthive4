@@ -388,7 +388,7 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
   `publish` keeps the own copies; `ant shared drop-own-copy` removes them. ant-sync sees inactive shared
   datasets. The gc moves a mark to a site's latest `released` time and lists a folder again before the sweep.
   The manifest holds only content (names, sizes, sha256s); per-site data moved to `_publisher.<site_id>.json`.
-- QA of the shared bucket after 2.52.2 (2026-12-19, not yet released): three sites (prefixes `a/`, `b/` and the
+- QA of the shared bucket after 2.52.2 (2026-12-19, released in 2.53.0): three sites (prefixes `a/`, `b/` and the
   root) on a local MinIO ran publish, adopt (hard links and download), drop-own-copy, an annotation on an adopted
   duckdb, the push that detaches, pull, evict, a gc through its grace period with a site adopting between mark
   and sweep, forget-site, an unreadable registry, a taken site id, `ant ingest prune --include-catalog-orphans`

@@ -66,6 +66,8 @@ fields and filters; older clients keep working and simply ignore them.
 * Web: the dataset page, the collection page and `/collections` show the status (private or public, the
   agreement, the owner) with filter chips; "internal" reads "private" in visible text.
 
+Also in 2.53.0, no REST change: shared bucket fixes (`ant ingest prune --include-catalog-orphans` keeps artefacts and files of catalogued datasets, `ant shared gc` keeps deeper folders, detach keeps newer own files, uploads are gated like deletes, `ant-stack check` `[shared_catalog_prefix_taken]`); see `doc/DEPLOY_CONTAINERS.md`.
+
 ## 2.52.2 (2026-12-18)
 
 No REST or MCP change. `ant-stack`: `auth.smtp.subject`. Web: animated logo on the front door.
