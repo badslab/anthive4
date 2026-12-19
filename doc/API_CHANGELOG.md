@@ -34,6 +34,9 @@ the spec drifting away from the running code.
 Additive (`doc/DESIGN_dataset_status.md`). Metadata cache version 10. Clients: pyvark and vark add the
 fields and filters; older clients keep working and simply ignore them.
 
+Deprecated: the shared folders of 2.52.0 (`ant shared`, `_shared/`) will be replaced by named buckets and
+linked stores (`doc/DESIGN_multi_bucket.md`). No REST route changes.
+
 * `GET /databases` and `GET /databases/{id}/info` carry `visibility` (`private` or `public`, derived from
   `access`, which stays the only enforced switch), `agreement` (normalised: lower case, spaces and hyphens as
   `_`), `agreement_class` (`open` or `restricted`; an agreement the site does not list is `restricted`, no

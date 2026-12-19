@@ -1209,6 +1209,9 @@ the host.
 
 #### Sharing a dataset between sites
 
+Deprecated since 2.53.0: shared folders will be replaced by named buckets and linked stores
+(`doc/DESIGN_multi_bucket.md`). Do not start sharing datasets this way on a site that does not already.
+
 A dataset that both sites serve can live once in the bucket, in an immutable folder below `_shared/`:
 
 | What | Key |
