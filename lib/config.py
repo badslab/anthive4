@@ -1485,7 +1485,7 @@ DEFAULT_DATASET_AGREEMENTS: Dict[str, str] = {
     'open': 'open', 'cellxgene': 'open', 'synapse': 'restricted', 'vib': 'restricted', 'kuleuven': 'restricted',
     'mta': 'restricted',
 }
-DEFAULT_DATASET_OWNERS: Tuple[str, ...] = ('de_strooper', 'holstege', 'switch', 'verstreken', 'de_wit')
+DEFAULT_DATASET_OWNERS: Tuple[str, ...] = ('de_strooper', 'holstege', 'switch', 'verstreken', 'de_wit', 'voet')
 
 
 def get_dataset_agreements(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, str]:

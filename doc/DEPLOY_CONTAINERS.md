@@ -197,7 +197,7 @@ sudo mkdir -p /srv/anthive && sudo chown $USER /srv/anthive
 cd /srv/anthive
 git clone https://gitlab.kuleuven.be/bdslab/anthive/anthive4.git
 cd anthive4
-git checkout v2.52.2
+git checkout v2.53.0
 ```
 
 Always check out a release tag, and use the same number as the image tag in
@@ -285,7 +285,7 @@ ports:
 
 images:
   registry: registry.gitlab.kuleuven.be/bdslab/anthive/anthive4
-  tag: 2.52.2                                 # same number as the git tag (step 2)
+  tag: 2.53.0                                 # same number as the git tag (step 2)
 
 s3:                                           # skip if you have no S3 keys
   enabled: true
@@ -1556,6 +1556,7 @@ Read every entry between your current version (top-right of the site, or
 | **2.52.0** | Several sites on one bucket can share datasets safely (see "Two sites, one bucket", "Setting up several sites on one server and one bucket" and doc/DESIGN_shared_bucket.md). (1) Every S3 delete of every Anthive tool goes through one gate: it refuses keys below `_shared/`, below another registered site's prefix and outside the site's own prefix, incoming and staging folders; a site at the bucket root refuses every delete while it cannot read the registry `_shared/_sites/`. (2) Every catalogue manifest write registers the site in `_shared/_sites/<site_id>.json`, sharing on or off; a site id already registered with another prefix stops `ant write-manifest` and fails `check` (`[shared_site_id_taken]`). (3) New `ant shared` (`status`, `publish`, `adopt`, `drop-own-copy`, `gc`, `forget-site`): a dataset stored once below `_shared/` and named by `shared_folder:` in each site's `.md`; copy-on-write at push time; a two-phase gc with a grace period. (4) New `s3.shared` block in `site.yaml` (`enabled`, `gc_grace_days`, `refs_max_age_days`). (5) `ant ingest prune` deletes per batch and keeps the ledger entries of keys a failed batch left. (6) The guide recommends bucket versioning with a 30-day lifecycle rule. | Upgrade every site that uses the bucket to 2.52.0, then run `bin/ops/ant-stack ingest -- ant write-manifest` once on each, so each site is registered before the first delete: a root site cannot protect the keys of a prefixed site that has never registered. Give every site on one host its own `site.name` (or `datasets.site_id`); a hand-written `anthive.yaml` sets `datasets_deposit_site_id`, which otherwise defaults to the host name. A site whose credentials cannot list `_shared/_sites/` and that has an empty prefix refuses deletes; `check` says so. Sharing stays off until `s3.shared.enabled: true`. |
 | **2.52.1** | Fixes from the 2.52.0 scratch check. (1) `ant-stack check` really probes the registry of sites: its script header lacked boto3, so on a host the probe never ran and `check` warned `[shared_registry_unreadable]` ("No module named 'boto3'") on every S3 site and could not see a taken site id. (2) `ant shared drop-own-copy` ran only inside the container: on a host it failed with "No module named 'numpy'"; it now reads the deposits database directly. | Same as 2.52.0. A site already on 2.52.0: check out v2.52.1, set `images.tag: 2.52.1`, `pull`, `check`, `up`. |
 | **2.52.2** | (1) `auth.smtp.subject` sets the subject of every mail Authelia sends (default `[Anthive] {title}`), so sites that send from one mailbox can be told apart, for example `[Anthive intern] {title}`; `check` advises `[smtp_subject_no_title]` when `{title}` is missing. (2) The front door shows an animated ant logo (a still frame with reduced motion); every other page keeps the static logo. | None. To use the new subject: set `auth.smtp.subject` in `site.yaml`, `check`, `up` (Authelia reads it at start). |
+| **2.53.0** | Dataset status (see "Dataset status: agreements and owners"): every dataset shows whether it is private or public, the agreement the data is held under and the lab that owns it, on its page, its collection and `/collections`, with filters in the API and the MCP server. (1) New optional keys `anthive.dataset_agreements` and `anthive.dataset_owners` in `site.yaml`; each replaces the default list. (2) `check` fails `[restricted_data_public]` when a dataset with a restricted agreement (Synapse, VIB, KU Leuven, MTA, or one the site does not list) is public, and `[restricted_data_anonymous]` when restricted datasets would be visible without a login (`internal_requires_auth: false`); a site without logins that hides its private datasets only gets advice. (3) Deposits without `agreement=` or `owner=` in the sidecar are held for an admin. (4) The technology vocabulary has `10x_flex`. | `ant-stack check`: fix any `[restricted_data_public]` dataset (set `access: internal` or correct its agreement) before `up`. Add your own labs to `anthive.dataset_owners` if they are not in the default list. Then `ant-stack pull`, `ant-stack up`. |
 
 #### Upgrading to 2.41.0
 
@@ -1728,14 +1729,14 @@ could reach people without a login (`internal_requires_auth: false`, or
 public; the files themselves stay readable to anyone with shell access to the
 host, so keep internal data off a public host.
 
-### Dataset status: agreements and owners (unreleased)
+### Dataset status: agreements and owners (since 2.53.0)
 
 Every dataset says under which agreement its data are held (`agreement`) and
 which lab answers for it (`owner`), next to `access` in its `.h5ad.mus` or the
 group `.env` (`doc/DESIGN_dataset_status.md`). The known values come from the
 config: agreements `open` and `cellxgene` (class open) and `synapse`, `vib`
 (VIB owned in-house data), `kuleuven` (KU Leuven owned data) and `mta` (class restricted), owners `de_strooper`, `holstege`, `switch`,
-`verstreken` and `de_wit`. A value outside these lists is a curation warning,
+`verstreken`, `de_wit` and `voet`. A value outside these lists is a curation warning,
 and an agreement the site does not list counts as restricted. A site extends
 the lists under `anthive:` in `site.yaml`. Each key replaces the default, so
 list the full set:
@@ -1750,7 +1751,7 @@ anthive:
     kuleuven: restricted
     mta: restricted
     ukdri: restricted        # a site's own agreement
-  dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit, smith_lab]
+  dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit, voet, smith_lab]
 ```
 
 `ant-stack check` reads the store and fails (`restricted_data_anonymous`) when

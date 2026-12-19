@@ -115,7 +115,7 @@ dataset_agreements:
   vib: restricted        # VIB owned in-house data
   kuleuven: restricted   # KU Leuven owned data (e.g. a KU Leuven lab outside VIB)
   mta: restricted        # another MTA or data sharing agreement; agreement_ref names it
-dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit]
+dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit, voet]
 # Dataset deposits through the API (doc/DESIGN_dataset_ingestion.md, section
 # 22): a signed-in depositor gets presigned upload URLs for exact keys under
 # ingest_watch.prefix (no S3 keys of their own), and the S3 watcher checks and

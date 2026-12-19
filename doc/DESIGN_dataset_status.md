@@ -17,7 +17,7 @@ All three live in the annotation (`.h5ad.mus` + `.env` cascade, resolved by
 | `access` | `internal`, `public` | Unchanged and still the only enforced switch (`lib/dataset_access.py`). Shown everywhere as **private** / **public**. The stored value stays `internal` (mus vocabulary, deposits, clients). |
 | `agreement` | semi-controlled: `open`, `cellxgene`, `synapse`, `vib`, `kuleuven`, `mta` | The terms we hold the data under. Known values come from config; another value is a warning, never an error, so the list grows without a release. |
 | `agreement_ref` | free text | Names the agreement for `mta` (partner, contract number) or the Synapse study id. Optional. |
-| `owner` | semi-controlled lab id: `de_strooper`, `holstege`, `switch`, `verstreken`, `de_wit` | The lab that answers for the data on this site. External data: the lab that brought it in; in case of doubt the senior author's last name, lower case, spaces and hyphens as `_` (e.g. `de_jager`). Another value than the known list is a warning. |
+| `owner` | semi-controlled lab id: `de_strooper`, `holstege`, `switch`, `verstreken`, `de_wit`, `voet` | The lab that answers for the data on this site. External data: the lab that brought it in; in case of doubt the senior author's last name, lower case, spaces and hyphens as `_` (e.g. `de_jager`). Another value than the known list is a warning. |
 
 `contributor` stays the free-text authorship field. `data_use` (open /
 controlled) stays for compatibility; a mismatch with the agreement class
@@ -36,7 +36,7 @@ dataset_agreements:
   vib: restricted     # VIB owned in-house data
   mta: restricted     # another MTA or data sharing agreement; agreement_ref names it
   kuleuven: restricted # KU Leuven owned data (a KU Leuven lab outside VIB)
-dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit]
+dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit, voet]
 ```
 
 A site extends the lists in `site.yaml` under `anthive:` (free-form

@@ -29,9 +29,10 @@ the spec drifting away from the running code.
 
 ---
 
-## Unreleased: dataset status (visibility, agreement, owner)
+## 2.53.0 (2026-12-19): dataset status (visibility, agreement, owner)
 
-Additive (`doc/DESIGN_dataset_status.md`). Metadata cache version 10.
+Additive (`doc/DESIGN_dataset_status.md`). Metadata cache version 10. Clients: pyvark and vark add the
+fields and filters; older clients keep working and simply ignore them.
 
 * `GET /databases` and `GET /databases/{id}/info` carry `visibility` (`private` or `public`, derived from
   `access`, which stays the only enforced switch), `agreement` (normalised: lower case, spaces and hyphens as
@@ -55,6 +56,12 @@ Additive (`doc/DESIGN_dataset_status.md`). Metadata cache version 10.
   `internal_requires_auth: false`, and an error per `access: public` dataset with a restricted agreement.
 * Config: `dataset_agreements` (agreement to class) and `dataset_owners`; env `ANTHIVE_DATASET_AGREEMENTS`,
   `ANTHIVE_DATASET_OWNERS`.
+* Default owners: `de_strooper`, `holstege`, `switch`, `verstreken`, `de_wit`, `voet`. Default agreements:
+  `open` and `cellxgene` (class open), `synapse`, `vib`, `kuleuven` and `mta` (class restricted).
+* Vocabulary: technology `10x_flex` (10x Fixed RNA Profiling), served by `GET /datasets/deposit/vocab` and
+  accepted by `ant ingest-check`.
+* Web: the dataset page, the collection page and `/collections` show the status (private or public, the
+  agreement, the owner) with filter chips; "internal" reads "private" in visible text.
 
 ## 2.52.2 (2026-12-18)
 

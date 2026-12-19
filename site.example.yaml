@@ -156,7 +156,7 @@ images:
   # The release you run: the same number as the git tag you checked out
   # (`git describe --tags`). Change it at every upgrade. Never `latest`, it
   # changes under you.
-  tag: 2.52.2
+  tag: 2.53.0
   # Leave the defaults unless you mirror these images. Pinned by digest (tag@sha256): a bare tag such as
   # caddy:2.11-alpine moves, and `ant-stack pull` then reports the image as "updated" without a release.
   # To move on: `docker buildx imagetools inspect caddy:<new version>-alpine`, put its Digest after the
@@ -345,5 +345,5 @@ resources:
 #   anthive:
 #     dataset_agreements: {open: open, cellxgene: open, synapse: restricted, vib: restricted,
 #                          kuleuven: restricted, mta: restricted}
-#     dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit]
+#     dataset_owners: [de_strooper, holstege, switch, verstreken, de_wit, voet]
 anthive: {}

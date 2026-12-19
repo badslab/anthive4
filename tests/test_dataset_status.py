@@ -40,7 +40,7 @@ def test_defaults_match_anthive_default_yaml():
     assert config.DEFAULT_DATASET_AGREEMENTS == {
         'open': 'open', 'cellxgene': 'open', 'synapse': 'restricted', 'vib': 'restricted',
         'kuleuven': 'restricted', 'mta': 'restricted'}
-    assert list(config.DEFAULT_DATASET_OWNERS) == ['de_strooper', 'holstege', 'switch', 'verstreken', 'de_wit']
+    assert list(config.DEFAULT_DATASET_OWNERS) == ['de_strooper', 'holstege', 'switch', 'verstreken', 'de_wit', 'voet']
 
 
 def test_a_site_list_replaces_the_default_and_env_wins(monkeypatch):
@@ -348,7 +348,7 @@ def test_deposit_vocab_lists_the_status_values():
     import dataset_deposit
     status = dataset_deposit.dataset_status_for_vocab()
     assert status['agreements']['kuleuven'] == 'restricted' and status['agreements']['cellxgene'] == 'open'
-    assert status['owners'] == ['de_strooper', 'holstege', 'switch', 'verstreken', 'de_wit']
+    assert status['owners'] == ['de_strooper', 'holstege', 'switch', 'verstreken', 'de_wit', 'voet']
     assert set(status['forms']) == {'agreement', 'agreement_ref', 'owner'}
 
 
