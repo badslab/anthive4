@@ -1,6 +1,7 @@
 # Several buckets, datasets shared by copying their metadata
 
-A proposal, not built. Written 2026-12-19 from Mark's model of that day. It replaces two earlier designs:
+Phase 0 built 2026-12-19 (unreleased; see "Deviations in phase 0" at the end); phases 1 and 2 are not built.
+Written 2026-12-19 from Mark's model of that day. It replaces two earlier designs:
 
 - the parked proposal of the same morning (one site with a home, a restricted and a partner bucket, placement
   derived from the agreement class; in git history before this rewrite);
@@ -294,6 +295,35 @@ Today one physical bucket, `anthive4a`, holds the dev site at its root and the i
   reader and every write path there is refused with the objects unchanged (ETags); the owner rescores, the reader
   warns `source_data_changed`, the owner changes the agreement and the reader warns `source_terms_changed`; a revoked read key gives
   unavailable; `move` and `drop-old`.
+
+## Deviations in phase 0
+
+Where the code built in phase 0 differs from the text above, and why.
+
+1. **ant-serve still lists the buckets at the scan.** The table under "Reading and writing" says the dataset
+   list comes from the `.md` files with no bucket listing. Phase 0 keeps one listing per named bucket (keys
+   resolved through `locate`, a key counted only in the bucket its collection names): a dataset whose `.duckdb`
+   is not in its bucket must stay out of the catalogue, and the unavailable state that would let it be listed
+   anyway ("A copied dataset that cannot be read") is phase 1. The listing moves out with that state.
+2. **The shared-folder code is retired now, not in phase 2.** Decided with the build: no dataset uses it, and
+   keeping both rule sets in `s3_gate` would have doubled the gate. The leftover object
+   `_shared/_sites/dev-mark.json` stays in the bucket; no code deletes it, an admin may.
+3. **One physical bucket name per endpoint, per site.** S3 calls name a bucket, never an endpoint, so the
+   router could not tell two `anthive4a` buckets at two endpoints apart. The config refuses that.
+4. **A bucket with no marker is allowed** (a warning, `bucket_marker_missing` in `check`), so a site upgraded
+   from 2.53 keeps writing until `init-bucket` runs. A marker naming another writer or another bucket refuses
+   every write there.
+5. **`ant_s3`** (the older low-level toolkit) refuses its write commands on a `storage:` site instead of learning
+   named buckets; `ant sync push` covers them.
+6. **A conflicting `s3` block stops loading site.yaml** (`storage_conflicts_s3` in the message, a `SiteError`)
+   rather than being a `check` problem, as every other site.yaml validation error does.
+7. **`ant storage stamp` on a site without `storage:`** needs `--bucket <name>`: `home` is an internal name, and
+   stamping it would tie the collections to a name no `storage:` block has to use.
+8. **Gate rule for a root site in a shared physical bucket**: a key below another site's prefix is refused because
+   the root site's store has no collection of that name (`no_collection`), not because the gate knows the other
+   site. A store folder named like another site's prefix would therefore be writable by the root site; the
+   marker of the other site's bucket does not help there, since the key lies in the root site's own bucket.
+   Name no collection after another site's prefix (as in 2.51).
 
 ## Answered (Mark, 2026-12-19)
 

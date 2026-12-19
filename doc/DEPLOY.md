@@ -33,6 +33,24 @@ Sister docs:
 
 ---
 
+## Upgrading a host install to named buckets (unreleased)
+
+Pull the code and restart api, web and mcp together, and the ingest watcher if this host runs one. A host
+without `storage:` in `anthive.yaml` keeps one bucket, `home`, made from its `s3` block; every key stays the
+same.
+
+- The shared folders of 2.52 are retired. A leftover `shared_bucket:` block is ignored with a warning; delete
+  it. `bin/ant shared` is gone and no tool reads or writes `_shared/` any more. The registry record
+  `_shared/_sites/<site_id>.json` and `<s3.prefix>_catalog/shared_refs.json` stay in the bucket and do nothing;
+  remove them by hand when convenient.
+- The delete and write gate (`lib/s3_gate.py`) has new rules: this site writes and deletes only below its own
+  collections (folders of its store) in buckets it may write, and site-level files only in its default bucket.
+  The first write logs that the bucket has no marker yet; `bin/ant storage init-bucket home` writes one
+  (optional on a single-bucket host).
+- To use several buckets, add a `storage:` block (`anthive.default.yaml` describes it, keys in each bucket
+  entry) and follow "Buckets" in [DEPLOY_CONTAINERS.md](DEPLOY_CONTAINERS.md) with `bin/ant storage ...`
+  instead of `ant-stack ingest -- ant storage ...`.
+
 ## Upgrading a host install to 2.52
 
 Pull the code (`git checkout v2.52.1`) and restart api, web and mcp together, and the ingest watcher if this
@@ -53,9 +71,9 @@ What changes for a host install:
   is already registered with another prefix.
 - Run `ant write-manifest` once after the upgrade, so the other sites on the bucket know this site's prefix
   before anything is deleted.
-- New optional block `shared_bucket` (`enabled`, `gc_grace_days`, `refs_max_age_days`,
+- (Retired after 2.53 with named buckets, see above.) New optional block `shared_bucket` (`enabled`, `gc_grace_days`, `refs_max_age_days`,
   `registry_cache_seconds`; env `ANTHIVE_SHARED_BUCKET_*`), the host form of `s3.shared` in `site.yaml`. Leave
-  it off unless this host shares datasets with other sites; then follow "Two sites, one bucket" in
+  it off unless this host shares datasets with other sites; then follow "Two sites, one bucket" (now "Buckets") in
   [DEPLOY_CONTAINERS.md](DEPLOY_CONTAINERS.md) with `bin/ant shared ...` instead of
   `ant-stack ingest -- ant shared ...`, and add the daily `ant write-manifest` to cron.
 - `ant sync push` edits a `.md` in one case: it removes `shared_folder` when it pushes a changed file of a

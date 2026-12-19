@@ -411,6 +411,32 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
   `write_manifest(strict_records=True)`). `tests/test_s3_gate.py` scans the syntax tree as well: the regex
   missed `delete_object(Key=..., Bucket=...)`, aliases, `getattr` and the resource API.
 
+### Unreleased: named buckets
+
+- Phase 0 of `doc/DESIGN_multi_bucket.md` (2026-12-19, built on Mark's "build"): the `storage:` block in
+  site.yaml and anthive.yaml (`config.get_storage`, `apply_storage` makes `s3` the default bucket's view;
+  without `storage:` the `s3` block is the one bucket `home`), `lib/storage.py` (`locate`, `bucket_of`,
+  `is_copy`, `may_write`, markers, `router`, `stamp_plan` / `stamp_apply`), the marker
+  `<prefix>_anthive_bucket.json` and `bin/ops/ant-storage` (`status`, `check`, `init-bucket`, `stamp`), the
+  N-bucket `s3_router.BucketRouter` (routes by longest prefix, `ReadOnlyBucket` before any request), new
+  `s3_gate` rules (reason codes `read_only_bucket`, `marker_<verdict>`, `marker_key`, `site_level_not_default`,
+  `no_collection`, `other_bucket`, `copied_dataset`, `outside`), and every reader and writer through `locate`.
+  ant-stack renders `storage:` per role with per-bucket key files and checks markers, keys and unconfigured
+  collection buckets.
+- Shared folders retired in the same round (they were deprecated in 2.53.0, no dataset used them):
+  `lib/shared_data.py`, `lib/shared_gc.py`, `bin/ops/ant-shared`, the overlay and detach code in ant-sync, the
+  pipeline, the h5ad merge and ant-serve, the site registry in `s3_gate` and `catalog_manifest`. The object
+  `_shared/_sites/dev-mark.json` stays in the dev bucket; nothing deletes it automatically.
+- Deviations from the design: ant-serve still lists each named bucket at the scan (a dataset whose duckdb is
+  missing from its bucket must stay out of the catalogue until phase 1 brings unavailable states); one physical
+  bucket name per endpoint per site; `ant_s3`'s write commands are refused on a `storage:` site instead of
+  becoming bucket-aware. Details in the design's "Deviations in phase 0".
+- Tests: `tests/test_storage.py`, `tests/test_ant_storage_cli.py`, `tests/test_ant_stack_storage.py`,
+  `tests/test_ingest_buckets.py`, the rewritten `tests/test_s3_gate.py`, and `tests/test_multi_bucket_minio.py`
+  (replaces `tests/test_shared_bucket_minio.py`; two named buckets in one physical bucket plus a separate one,
+  ingest into the default bucket, refusal on a read-only bucket with ETags unchanged, marker checks, a legacy
+  site's keys unchanged).
+
 ## ant-serve (from bin/api/CLAUDE.md)
 
 Measured timings and release notes that explained a rule in bin/api/CLAUDE.md; the rules stay there.
