@@ -67,29 +67,37 @@ The anthive site shows every dataset in its own repo. Some of them were copied f
 | --- | --- |
 | presentation in the `.md`: title, description, caveats, facet mapping (`api:`), `top_cat`, default views, `.inactive` | the reader's own; may differ freely |
 | `access` | the reader may make it stricter than the owner's, never more open (`check` compares with `source.access`) |
-| `agreement`, `agreement_ref`, `owner`, `license` | the owner's; taken from the owner's `.h5ad.mus` at every refresh, never edited on the reader |
-| experimental annotation in the `.h5ad.mus` (organism, tissue, cell type, ...) | the owner's, like the legal fields; refresh replaces the reader's copy |
+| `agreement`, `agreement_ref`, `owner`, `license` | copied once from the owner; never edited on the reader; a deviation from the owner's warns (below) |
+| experimental annotation in the `.h5ad.mus` (organism, tissue, cell type, ...) | copied once; the reader may edit it; a deviation from the owner's warns (below) |
 | the data: h5ad, duckdb, obs columns, scores, DE tables, versions | the owner's bucket only; the reader cannot write them |
 
 Annotation that lives in the data (new obs columns, module scores) is made on the owner's site and reaches the
 reader with the bytes. Annotation the reader wants of its own is limited to the `.md`.
 
-### When the owner changes the data
+### Copied once, never refreshed; deviations warn
 
-The owner re-merges, rescores or ingests a new version, which replaces the objects at the same keys (the old
-version goes to `_versions/`). The reader's `.md` then names a sha256 the bucket no longer has.
+The metadata is copied once and never refreshed automatically (Mark, 2026-12-19). The copies may drift apart;
+the reader warns when the parts that describe the data or its terms no longer match the owner's.
 
-- At each scan the reader compares the object's `x-amz-meta-sha256` (every catalogue push writes it; `ant sync stamp-sha256` adds it to older objects, and an
-  object without it falls back to the ETag recorded at copy time) with
-  `source.sha256`. On a mismatch the dataset stays served and is marked `source_changed`: a line for admins on the
-  dataset page, a `check` warning and a row in `ant share status`.
-- `ant share refresh <db_id>` (or `--all`) takes the data-bound fields from the bucket: the sha256 and size from
-  the object metadata, `n_obs` and the column lists from the duckdb, the `.h5ad.mus` from the owner's bundle
-  file in the bucket. It shows the diff, keeps the reader's presentation fields, bumps the reader's version and
-  commits. It needs no access to the owner's repo.
-- A facet mapping of the reader that names a column the new data lack is reported by `ant md-check` as today.
+This works although the two sites run on different servers, because both look at the same bucket. The owner
+pushes the dataset's files and its `.h5ad.mus` there (the `.h5ad.mus` is a bundle file, pushed with the h5ad).
+The reader holds a read key, so at each catalogue scan (cheap HEADs and one small GET per copied dataset, cached
+by ETag) it compares:
 
-Run `ant share refresh --all` from cron if copies should follow the owner without a person in between.
+| Compared | Reader side | Owner side, in the bucket | Warning |
+| --- | --- | --- | --- |
+| the data | `source.sha256` of the h5ad and the duckdb ETag at copy time | the objects' `x-amz-meta-sha256` and ETags (`ant sync stamp-sha256` stamps older objects) | `source_data_changed` |
+| terms | `agreement`, `agreement_ref`, `owner`, `license`, `access` of its `.h5ad.mus` | the owner's `.h5ad.mus` | `source_terms_changed`; a more open `access` on the reader than on the owner is a `check` problem, not a warning |
+| annotation | the rest of its `.h5ad.mus` | the owner's `.h5ad.mus` | `source_annotation_differs` (information only; the reader may have edited it) |
+| presence | | the objects exist | unavailable (`missing`) |
+
+The dataset stays served in every case except a missing object. Warnings show to admins on the dataset page, in
+`ant-stack check` and in `ant share status`; non-admins see nothing. The owner's `.md` is not in the bucket, so
+presentation drift (titles, caveats, facet mappings) is not compared, which is intended: those are the reader's.
+
+A reader that wants the owner's current metadata copies again by hand: `ant share copy --update <db_id> --from
+<owner store>` shows the diff, keeps the reader's presentation fields unless `--replace` is given, and commits.
+A facet mapping of the reader that names a column the new data lack is reported by `ant md-check` as today.
 
 ### Who may copy
 
@@ -218,7 +226,7 @@ The bucket name is a single value today in about a dozen places: `PipelineConfig
 | `catalog_manifest.write_manifest` | the default bucket, own datasets only |
 | central watcher (`remote_deposits`) | unchanged: it publishes into its own repo and default bucket |
 | `ant share copy <db_id> --from <owner store>` (new) | checks `share_with`, copies `.md`, `.h5ad.mus` and (for a new collection) `index.md` with `bucket:`, writes `source:`, HEADs the objects with the read key, commits |
-| `ant share refresh [<db_id>\|--all]`, `ant share status` (new) | see "When the owner changes the data" |
+| `ant share status`, `ant share copy --update` (new) | see "Copied once, never refreshed; deviations warn" |
 | `ant storage move <group> --to <bucket>` (new) | streamed copy, sha256 verified, then the `index.md` line changes and is committed. The old copy is removed only by `ant storage drop-old --approved-by` after the readers that copied it have moved too (the owner warns while `share_with` lists them; readers follow with `ant share copy --update`, which takes the new `bucket:` from the owner's repo and keeps the reader's presentation fields) |
 | `ant storage stamp` (new) | writes `bucket: <name>` into every collection that has none, one commit |
 
@@ -232,7 +240,7 @@ dataset does not remove the reader's copy; the reader sees it unavailable (`miss
 
 | Channel | Change |
 | --- | --- |
-| REST | `/databases` and `/databases/{id}/info` add `served_from` (`{site: "intern"}` for copied datasets, absent for own ones), `available` and `unavailable_reason`. Admins get `data_location` (`bucket`, `mode`, `source_changed`). No endpoint, physical bucket or prefix for non-admins |
+| REST | `/databases` and `/databases/{id}/info` add `served_from` (`{site: "intern"}` for copied datasets, absent for own ones), `available` and `unavailable_reason`. Admins get `data_location` (`bucket`, `mode`, `source_deviations`). No endpoint, physical bucket or prefix for non-admins |
 | Web | a "from intern" badge on copied datasets next to the owner chip, an "unavailable" badge; annotate and rescore controls hidden on copied datasets. Help page topic in the same round |
 | MCP | `get_dataset_info` and `search_datasets` say "data held by site intern"; tools that change data refuse copied datasets with that reason |
 | vark, pyvark | readers need nothing (new fields are optional); writes to a copied dataset get 409 `copied_dataset` |
@@ -266,7 +274,7 @@ Today one physical bucket, `anthive4a`, holds the dev site at its root and the i
 | Phase | Content |
 | --- | --- |
 | 0 | `storage:` config, `lib/storage.py`, the marker, the N-bucket router with read-only refusal, the new gate rules, `bucket:` read by every reader and writer, `ant storage stamp` and `init-bucket`. A single-bucket site behaves exactly as today |
-| 1 | `share_with`, `source:`, `ant share copy / refresh / status`, refusals in every tool that changes data, `source_changed` and unavailable states, AA, docs; share between the anthive and intern sites |
+| 1 | `share_with`, `source:`, `ant share copy / status`, refusals in every tool that changes data, deviation warnings and unavailable states, AA, docs; share between the anthive and intern sites |
 | 2 | `ant storage move` and `drop-old`, `holds:` checks; retire the shared-folder code |
 
 ## Tests
@@ -274,13 +282,13 @@ Today one physical bucket, `anthive4a`, holds the dev site at its root and the i
 - Unit: `buckets` (legacy config gives `home`), `locate` for every path kind, the marker checks (wrong name,
   other writer), the gate rules, refusals for copied datasets in every tool that changes data, `ant-md` on owner
   fields, `share_with` (dataset over collection), `access` never more open than the source, clash refusals,
-  `refresh` keeping presentation fields, `ant-stack` rendering and `check`.
+  each deviation warning, `copy --update` keeping presentation fields, `ant-stack` rendering and `check`.
 - Regression: the whole suite unchanged on single-bucket configs, plus a key-for-key comparison of old and new
   key builders.
 - End to end on MinIO (after `tests/test_shared_bucket_minio.py`): two sites, two named buckets in one physical
   bucket and one separate bucket; ingest on each lands in its default bucket; a copied dataset is served by the
   reader and every write path there is refused with the objects unchanged (ETags); the owner rescores, the reader
-  shows `source_changed` and `refresh` brings the new sha256 and annotation; a revoked read key gives
+  warns `source_data_changed`, the owner changes the agreement and the reader warns `source_terms_changed`; a revoked read key gives
   unavailable; `move` and `drop-old`.
 
 ## Answered (Mark, 2026-12-19)
@@ -292,7 +300,7 @@ Today one physical bucket, `anthive4a`, holds the dev site at its root and the i
    marker check catches one name used for two buckets by a site that holds keys to both.
 3. No lab-wide summaries. Every site computes its own summaries (gene stats, variance and module caches, facet
    results) over the datasets it shows, copied ones included, and keeps them in its own default bucket.
+4. Copied metadata is never refreshed automatically; the reader warns when the data, the terms or the annotation
+   deviate from the owner's in the bucket, and an admin copies again by hand when wanted.
 
-## Open questions for Mark
-
-1. Should `ant share refresh --all` run from cron by default, or only by hand?
+No open questions left.
