@@ -280,7 +280,8 @@ Today one physical bucket, `anthive4a`, holds the dev site at its root and the i
 | --- | --- |
 | 0 | `storage:` config, `lib/storage.py`, the marker, the N-bucket router with read-only refusal, the new gate rules, `bucket:` read by every reader and writer, `ant storage stamp` and `init-bucket`. A single-bucket site behaves exactly as today |
 | 1 | `share_with`, `source:`, `ant sync push` keeping the `.h5ad.mus` of shared datasets current in the bucket, `ant share copy / status`, refusals in every tool that changes data, deviation warnings and unavailable states, AA, docs; share between the anthive and intern sites |
-| 2 | `ant storage move` and `drop-old`, `holds:` checks; retire the shared-folder code |
+| 2 | `ant storage move`, `drop-old` and `drop-collection`, `holds:` checks (the shared-folder code went in phase 0) |
+| 3 (later) | a per-repo log of dataset use in the bucket, to find datasets no site uses; informs only |
 
 ## Tests
 
@@ -325,7 +326,7 @@ Where the code built in phase 0 differs from the text above, and why.
    marker of the other site's bucket does not help there, since the key lies in the root site's own bucket.
    Name no collection after another site's prefix (as in 2.51).
 
-## Answered (Mark, 2026-12-19)
+## Answered (Mark, 2026-12-19 and 2026-12-20)
 
 1. Copying a dataset gets no caveat and no version bump, on either side. The "from intern" badge says where the
    data are held.
@@ -336,5 +337,16 @@ Where the code built in phase 0 differs from the text above, and why.
    results) over the datasets it shows, copied ones included, and keeps them in its own default bucket.
 4. Copied metadata is never refreshed automatically; the reader warns when the data, the terms or the annotation
    deviate from the owner's in the bucket, and an admin copies again by hand when wanted.
+
+5. (2026-12-20) Deleting a collection's objects is always explicit. `ant ingest prune` no longer deletes the S3
+   files of a collection removed from the store; phase 2 adds `ant storage drop-collection <Group> --approved-by
+   <name>` (dry run unless `--apply`, own buckets only, only that collection's keys).
+6. (2026-12-20) A later phase (3, not built) keeps a log of dataset use per repo in the bucket, so a writer can see
+   which of its datasets no site uses any more (copies by other sites included). It only informs: deleting stays
+   explicit. It matters more once dataset versions pile up.
+7. (2026-12-20) One release: the bucket work (phases 0 to 2) merges into main when finished and ships together with
+   the 2.54.0 work, as 2.54.0.
+8. (2026-12-20) The guide's new sections are checked on a scratch site with two local MinIO buckets and two sites
+   (a writer and a reader), `ant share copy` and a deviation warning included, before the merge into main.
 
 No open questions left.
