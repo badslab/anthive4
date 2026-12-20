@@ -1,0 +1,24 @@
+id: copied-datasets
+title: Datasets from another site, and unavailable datasets
+summary: A "from" badge means another site holds and maintains the data and this site shows a copy of its description, and "unavailable" means the data files cannot be read at the moment.
+related:
+- dataset-status
+- dataset-versions
+aliases:
+- from site
+- copied dataset
+- copy
+- unavailable
+- not available
+- shared dataset
+- other site
+- ant share copy
+body_html: |
+  <p>Some sites show datasets that another site owns. They carry a <strong>from</strong> badge with the name of that site, for example <strong>from intern</strong>. Click or tap the badge for the short meaning.</p>
+  <ul>
+  <li><strong>Who holds the data.</strong> The other site holds and maintains the expression data. This site keeps its own copy of the description: title, caveats and how the dataset is presented, which this site may edit freely.</li>
+  <li><strong>Why you cannot annotate or change it here.</strong> New cell annotations, module scores, differential expression tables and new versions belong to the data, so they can only be made on the site that holds the data. If you need them, ask that site or make them there; they reach this site together with the data. Reading, plotting and analysing work as on any other dataset.</li>
+  <li><strong>Terms.</strong> Agreement, PI and licence were copied when the dataset was copied. Sign-in and access rules of this site apply as to every dataset here.</li>
+  </ul>
+  <p>The description is copied once and is not refreshed by itself. If the owning site later changes the data, the terms or its annotation, the copy keeps showing the older text. Site admins see a warning about this on the dataset page, under <em>Data location</em>, and can copy the description again.</p>
+  <p><strong>Unavailable</strong> means the data files of a dataset cannot be read at the moment. The dataset stays in the list, with its description and caveats, but plots, tables and downloads do not work. Either the files were not found (for instance the owning site withdrew the dataset), the storage cannot be reached, or this site is not allowed to read them. A temporary problem clears at the next scan of the catalogue without any action from you. If the dataset stays unavailable, tell the site admin.</p>

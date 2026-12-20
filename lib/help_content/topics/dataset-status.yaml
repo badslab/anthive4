@@ -39,3 +39,4 @@ body_html: |
   <p>A collection whose datasets differ shows every badge that occurs, with the number of datasets, and every PI. The collection list can filter on Access, Agreement and PI (under Filters). Visitors who do not sign in only see Public data, so they get no Access filter.</p>
 children:
 - dataset-status-agreement
+- copied-datasets
