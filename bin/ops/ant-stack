@@ -3007,9 +3007,17 @@ def check(site: dict, running: bool = False) -> list[str]:
                   f"(clone the h5adstore repo there, see doc/DEPLOY_CONTAINERS.md)")
         else:
             missing = [p for p in mds if not p.with_suffix('.duckdb').exists()]
-            if missing:
-                remote = (site['s3'].get('enabled') and site['s3']['api_access'] != 'none')
-                _warn(f"{len(missing)} of {len(mds)} datasets have no local .duckdb: they are "
+            remote = bool(site['s3'].get('enabled') and site['s3']['api_access'] != 'none')
+            # A copy is read from the owner's bucket and is never pulled: it needs the api's S3 read access.
+            import storage as storage_lib  # noqa: PLC0415
+            missing_copies = [p for p in missing if storage_lib.is_copy(p)]
+            missing_own = [p for p in missing if p not in missing_copies]
+            if missing_copies and not remote:
+                _warn(f"{len(missing_copies)} copied dataset(s) are read from the owning site's bucket, which the "
+                      f"api cannot reach (s3.api_access: none): they are listed as unavailable. A site with "
+                      f"copies needs s3.api_access: read and a read key pair for every bucket of the site")
+            if missing_own:
+                _warn(f"{len(missing_own)} of {len(mds)} datasets have no local .duckdb: they are "
                       + ("served from S3 (slow)" if remote else
                          "not served (the api has no S3 access, s3.api_access: none)")
                       + "; pull them with `ant-stack ingest -- ant sync pull --include-duckdb` (on a site with "

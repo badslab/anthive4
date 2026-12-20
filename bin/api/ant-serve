@@ -1334,9 +1334,9 @@ class DatabaseRegistry:
         pending: List[Tuple[Path, Path, Any]] = []
         for _item, resolved_item, rel_path in catalog_dataset_mds(self.data_folder):
             source = storage_lib.read_source(resolved_item) or False
-            if resolved_item.with_suffix('.duckdb').exists() or s3_enabled:
+            if resolved_item.with_suffix('.duckdb').exists() or s3_enabled or source:
                 pending.append((resolved_item, rel_path, source))
-            # else: no .duckdb available locally and no S3 to look in
+            # else: an own dataset with no .duckdb available locally and no S3 to look in
         probes = self._probe_remote([item for item in pending
                                      if s3_enabled and (item[2] or not item[0].with_suffix('.duckdb').exists())])
 
@@ -1353,6 +1353,11 @@ class DatabaseRegistry:
                 location = outcome['location']
             if local_duckdb.exists():
                 db_url = str(local_duckdb)
+            elif outcome is None:
+                # a copy on a site whose api has no S3 key (s3.api_access: none): listed, never served
+                db_url, reason = f'unavailable://{rel_duckdb}', 'forbidden'
+                outcome = {'detail': 'this site has no S3 read access (s3.api_access: none); copies need read',
+                           'deviations': []}
             else:
                 if outcome['status'] == 'missing' and source is False:
                     continue  # an own dataset whose duckdb is neither local nor in its bucket: not served

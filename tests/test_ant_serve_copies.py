@@ -288,6 +288,17 @@ def test_a_local_copy_is_checked_for_deviations(world):
     assert registry._source_info['COP/COP']['deviations']
 
 
+def test_a_copy_is_listed_unavailable_when_the_api_has_no_s3_access(world):
+    store, client = world
+    registry = _registry(store, client)
+    registry._storage = storage.Storage(buckets={}, default_name='', legacy=True, site='anthive', store=store)
+    registry._scan_databases()
+    assert set(registry._databases_all) == {'COP/COP', 'OWN/LOC'}      # an own dataset without a duckdb stays dropped
+    assert registry._unavailable_all == {'COP/COP': 'forbidden'}
+    assert registry._source_info['COP/COP']['site'] == 'intern'
+    assert registry.connection_pool.unavailable == {registry._databases_all['COP/COP']: 'forbidden'}
+
+
 def test_a_legacy_site_without_storage_scans_as_before(tmp_path):
     store = tmp_path / 'store'
     _md(store / 'Own', 'local', {'title': 'Local'})
