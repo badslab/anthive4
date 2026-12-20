@@ -496,3 +496,23 @@ def pick(endpoints, auth=None):
   representative endpoints, not just `/health`.
 - **Ring buffer is per-process and in-memory.** Not persisted across
   restarts; not aggregated across replicas.
+
+## Catalogue scan, copies and unavailable datasets (multi-bucket phase 1)
+
+- `_scan_databases` reads the `.md` files; keys come from `storage.locate`, no bucket is listed. `_probe_remote`
+  HEADs the duckdb of every dataset not held locally (`SCAN_PROBE_THREADS`), and for a copy (a `source:` block)
+  also reads the owner's `.h5ad.mus` (cached by ETag) and compares it with the copy (`share.deviations`). A bucket
+  whose endpoint did not answer is not asked again in one scan.
+- Own dataset with no duckdb anywhere: dropped, as before. A copy with a missing object, or any dataset with an
+  unreachable endpoint or a refused key: listed with `available: false` and `unavailable_reason` (`missing`,
+  `unreachable`, `forbidden`); an unconfigured bucket counts as `forbidden`. They come back at the next scan.
+  `ConnectionPool.unavailable` (by db url) makes `get_connection` raise `UnavailableDatabaseError`, and
+  `_UnavailableDatasetGuard` (registered inside `_DatasetAccessGuard`, so a hidden dataset still answers 404)
+  answers data routes with 503; `''`, `info`, `source`, `source.mus` and the journal stay open.
+- `served_from`, `available`, `unavailable_reason` are public; `data_location` (bucket, mode, deviations) only for
+  admins (`_with_data_location` through `_caller_is_admin`). Never add an endpoint, physical bucket or prefix to a
+  non-admin answer. `_METADATA_CACHE_VERSION` is 12.
+- Write routes of a copy answer 409 `copied_dataset` (`_refuse_copied_dataset`); `put_dataset_source` and
+  `put_dataset_mus_source` refuse the owner's terms. ant-mcp: `_held_by_line` (no MCP tool changes dataset data).
+- Tests that lift ant-serve definitions by AST need new global names added to their harness; see
+  `tests/test_ant_serve_copies.py` for the registry harness.
