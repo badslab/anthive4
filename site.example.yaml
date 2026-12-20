@@ -330,6 +330,8 @@ s3:
 #       bucket: example-bucket
 #       prefix: anthive
 #       mode: rw
+#       holds: any          # optional: any (default), open, restricted or public; `check` warns when a
+#                           # dataset's agreement or access does not fit (a check, never a placement rule)
 #     partner:
 #       endpoint: s3.example.org
 #       bucket: partner-bucket

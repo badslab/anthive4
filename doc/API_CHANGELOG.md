@@ -88,6 +88,19 @@ No REST, MCP or client change (`API_VERSION` unchanged). Phase 0 of `doc/DESIGN_
   `shared_registry_unreadable` are gone. A `storage:` block that conflicts with the `s3` location stops loading
   the site (`storage_conflicts_s3`).
 
+Phase 2 (still no REST, MCP or client change):
+
+* New `ant storage move <Group> --to <bucket>` (copies every object, verifies size and sha256, then changes
+  the collection's `bucket:` line and commits it; the old copy is recorded in `<state_dir>/storage_moves.json`),
+  `drop-old <Group> --approved-by <name>` (removes the old copy after verifying the new one) and
+  `drop-collection <Group> --bucket <name> --approved-by <name>` (deletes a collection's keys in one bucket;
+  the only way a collection's data are deleted, `ant ingest prune` never does). All three are dry runs unless
+  `--apply`, delete through `lib/s3_gate.py` and append an audit line to `<state_dir>/storage_audit.jsonl`.
+* `holds:` of a bucket is checked: `ant storage check` and `ant-stack check` warn when a dataset's agreement
+  class or access does not fit (new advice id `bucket_holds_mismatch`). No placement rule.
+* `ant ingest purge` and `ant-inactive mark` keep a dataset whose `share_with` is not empty until `--force`;
+  `move` and `drop-old` need `--force` for it too.
+
 ## 2.53.0 (2026-12-20): dataset status (visibility, agreement, owner)
 
 Additive (`doc/DESIGN_dataset_status.md`). Metadata cache version 10. Clients: pyvark and vark add the

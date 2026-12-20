@@ -1341,6 +1341,69 @@ busy. To restore an object, list its versions (`aws s3api list-object-versions -
 and copy the version you want back over the key. Object stores other than AWS differ in what they support (check
 `aws s3api get-bucket-versioning --bucket <bucket>` after the first command); add `--endpoint-url` for them.
 
+#### Moving a collection to another bucket
+
+A collection can change bucket, for example to keep it in a bucket other sites do not hold keys for. The
+command runs on the site that writes both buckets. Both need `mode: rw` in site.yaml and a marker that names this
+site (`ant storage init-bucket <name>`), and the collection must have no copied dataset (`source:`).
+
+```bash
+bin/ops/ant-stack ingest -- ant storage move LabG --to bds-private            # a dry run: lists what would be copied
+bin/ops/ant-stack ingest -- ant storage move LabG --to bds-private --apply
+```
+
+`move` copies every object below `<prefix>LabG/` to the target bucket (a server-side copy when both buckets
+share a key pair, a streamed copy through the host otherwise), compares size and sha256 of every copy with the
+source (the `x-amz-meta-sha256` of the object, or the hash of its bytes when it has none), and only then changes
+the `bucket:` line of `LabG/index.md` and commits that one file in the store repository (`--no-commit` leaves the
+commit to you). Run it again after an interruption: objects already copied are skipped, and a finished move says
+so and does nothing. An object that exists in the target with other content stops the move; `--overwrite-differing`
+replaces it.
+
+The old copy stays where it is, so every site that still reads it keeps working. `move` records it in
+`<state_dir>/storage_moves.json` (old bucket, new bucket, date). While any dataset of the collection lists sites
+in `share_with`, `move` warns that those sites read the data from the bucket it is in now and needs `--force`.
+Those sites follow with `ant share copy --update`, which takes the new `bucket:` from the owner's repository.
+Once nobody reads the old copy any more, remove it:
+
+```bash
+bin/ops/ant-stack ingest -- ant storage drop-old LabG --approved-by "Your Name"            # a dry run
+bin/ops/ant-stack ingest -- ant storage drop-old LabG --approved-by "Your Name" --apply
+```
+
+`drop-old` checks that every object of the old copy exists in the new bucket with the same size and sha256, lists
+any that do not (nothing is deleted then), and deletes only keys below `<old prefix>LabG/` through the delete
+gate. It needs `--force` while `share_with` is not empty, and clears the record afterwards. Every applied move and
+deletion appends a JSON line (time, action, collection, buckets, counts, the `--approved-by` name, the OS user)
+to `<state_dir>/storage_audit.jsonl`. A new move of the same collection waits until `drop-old` has run.
+
+#### Deleting a collection's data
+
+Deleting the objects of a collection is always explicit. Removing a collection from the store repository, or
+running `ant ingest prune`, never deletes its files in the bucket; `prune` names such keys as belonging to a
+folder this store does not have and leaves them. To delete them, remove the collection from the repository first
+(`git rm`, commit), then run, on the site that writes the bucket:
+
+```bash
+bin/ops/ant-stack ingest -- ant storage drop-collection LabG --bucket bds-private --approved-by "Your Name"
+bin/ops/ant-stack ingest -- ant storage drop-collection LabG --bucket bds-private --approved-by "Your Name" --apply
+```
+
+The first form is a dry run that prints the number of objects and their total size. `--apply` deletes every key
+below `<prefix>LabG/` of that bucket through the delete gate and prints a summary. The bucket must be `mode: rw`
+with a marker that names this site. The command refuses while the collection folder is still in the store with
+`bucket:` naming this bucket. If the folder is there but names another bucket, the objects are a leftover copy
+(for example after a move) and can be deleted. The `--approved-by` name goes into `storage_audit.jsonl` next to
+the time, the bucket and the counts. Turn bucket versioning on (see above) if you want a window in which a
+deletion can be undone.
+
+#### What a bucket holds (`holds:`)
+
+A bucket may say what it is meant to hold with `holds: open`, `restricted`, `public` or `any` (the default).
+`ant-stack check` and `ant storage check` then warn about a dataset that does not fit its bucket: a restricted
+agreement in a bucket marked `open` or `public`, a dataset with `access: public` in one marked `restricted`
+(`bucket_holds_mismatch` in `check`). It is a warning only. The curator decides which bucket a collection is in.
+
 ### A mirror with a hand-picked subset (symlinked stores and library)
 
 A public mirror can serve a few curated datasets and papers that physically
@@ -1588,7 +1651,7 @@ Read every entry between your current version (top-right of the site, or
 | **2.52.2** | (1) `auth.smtp.subject` sets the subject of every mail Authelia sends (default `[Anthive] {title}`), so sites that send from one mailbox can be told apart, for example `[Anthive intern] {title}`; `check` advises `[smtp_subject_no_title]` when `{title}` is missing. (2) The front door shows an animated ant logo (a still frame with reduced motion); every other page keeps the static logo. | None. To use the new subject: set `auth.smtp.subject` in `site.yaml`, `check`, `up` (Authelia reads it at start). |
 | **2.53.0** | Dataset status (see "Dataset status: agreements and owners"): every dataset shows whether it is private or public, the agreement the data is held under and the lab that owns it, on its page, its collection and `/collections`, with filters in the API and the MCP server. (1) New optional keys `anthive.dataset_agreements` and `anthive.dataset_owners` in `site.yaml`; each replaces the default list. (2) `check` fails `[restricted_data_public]` when a dataset with a restricted agreement (Synapse, VIB, KU Leuven, MTA, or one the site does not list) is public, and `[restricted_data_anonymous]` when restricted datasets would be visible without a login (`internal_requires_auth: false`); a site without logins that hides its private datasets only gets advice. (3) Deposits without `agreement=` or `owner=` in the sidecar are held for an admin. (4) The technology vocabulary has `10x_flex`. (5) Shared bucket fixes from an end-to-end check of two prefixed sites and a root site: `ant ingest prune --include-catalog-orphans` no longer deletes artefact files or the S3 copies of catalogued datasets that are not local (priority mode, inactive datasets), and clears its ledger; `ant shared gc` never sweeps a deeper shared folder; a detach never replaces a newer own file with an older shared copy; uploads refuse keys below `_shared/` or another site's prefix; `check` fails `[shared_catalog_prefix_taken]` when `datasets.catalog_prefix` lies at or below another registered site's prefix. | `ant-stack check`: fix any `[restricted_data_public]` dataset (set `access: internal` or correct its agreement) before `up`. Add your own labs to `anthive.dataset_owners` if they are not in the default list. Then `ant-stack pull`, `ant-stack up`. |
 | **2.54.0** | Access tier and PI (see "Dataset status: agreements and owners"): every dataset and collection shows one of three badges, Public, Internal or Private, with the PI (the owner lab) next to it, in the web UI, the API (`access_tier`, filter `access_tier=`) and the MCP server. Internal means private data under one of the site's in-house agreements or an open one; Private means private data under any other agreement or with no agreement. New optional key `anthive.dataset_internal_agreements` in `site.yaml` (default `[vib, kuleuven]`; it replaces the default list). The old `/collections?vis=` links still work. Also: `ant convert` refuses an `.md` without `layers_include` when the `.h5ad` has expression (`--allow-no-layers` to build one without on purpose), and expression queries on a dataset without layers answer 409 `no_expression_layers` instead of a 500; `ant-stack check` prints the id in brackets on PROBLEM lines as on WARNING lines; `ant-stack pull` no longer offers to remove `:latest` or other tags of the image the site uses. | If a script of yours runs `ant convert` on an `.md` without `layers_include`, add the list (see "Convert your own .h5ad"). If your lab's own data uses an agreement other than `vib` or `kuleuven`, list your in-house agreements under `anthive.dataset_internal_agreements`; otherwise those datasets read Private. Then `ant-stack pull`, `ant-stack up`. |
-| **unreleased: named buckets** | Named buckets (see "Buckets", doc/DESIGN_multi_bucket.md, phase 0). (1) New optional `storage:` block: several named buckets (endpoint, physical bucket, prefix, `mode: rw|ro`), keys in `secrets/s3_<name>_*`; a collection's `index.md` says `bucket: <name>`. A site without `storage:` keeps one bucket `home` from its `s3` block and every key stays the same. (2) A marker object `<prefix>_anthive_bucket.json` names each bucket's one writer (`ant storage init-bucket`); writes and deletes need it (a missing marker warns). New `ant storage status`, `check`, `init-bucket`, `stamp`. (3) The delete and write gate has new rules: a site writes only below its own collections in its writable buckets, site-level files only in the default bucket; the registry `_shared/_sites/` is no longer read or written. (4) Shared folders (2.52) are retired: `ant shared`, `s3.shared` and `shared_folder:` are gone; ant-stack drops `s3.shared` with a warning. (5) New `check` ids `bucket_marker_*`, `bucket_key_missing`, `bucket_not_configured`; `storage_conflicts_s3` stops `check` and `up`; `shared_site_id_taken`, `shared_catalog_prefix_taken` and `shared_registry_unreadable` are gone. | A site without `storage:`: none; the tools that write log once that its bucket has no marker, which `ant-stack ingest -- ant storage init-bucket home` writes (optional). A site that used `ant shared`: before the upgrade give every dataset with `shared_folder:` its own copy again (push it, then remove the line) or it is served from its own prefix and may be missing there. Objects below `_shared/` and `P/_catalog/shared_refs.json` are left alone; an admin may remove them. To name buckets: "Buckets", last paragraph of "Two sites, one physical bucket". |
+| **unreleased: named buckets** | Named buckets (see "Buckets", doc/DESIGN_multi_bucket.md, phases 0 and 2). (1) New optional `storage:` block: several named buckets (endpoint, physical bucket, prefix, `mode: rw|ro`), keys in `secrets/s3_<name>_*`; a collection's `index.md` says `bucket: <name>`. A site without `storage:` keeps one bucket `home` from its `s3` block and every key stays the same. (2) A marker object `<prefix>_anthive_bucket.json` names each bucket's one writer (`ant storage init-bucket`); writes and deletes need it (a missing marker warns). New `ant storage status`, `check`, `init-bucket`, `stamp`. Phase 2 adds `ant storage move`, `drop-old` and `drop-collection` (dry runs unless `--apply`, audit lines in `<state_dir>/storage_audit.jsonl`), a `holds:` warning in `check`, and `--force` for `ant ingest purge` and `ant-inactive mark` while `share_with` lists readers; `ant ingest prune` never deletes a removed collection's files. (3) The delete and write gate has new rules: a site writes only below its own collections in its writable buckets, site-level files only in the default bucket; the registry `_shared/_sites/` is no longer read or written. (4) Shared folders (2.52) are retired: `ant shared`, `s3.shared` and `shared_folder:` are gone; ant-stack drops `s3.shared` with a warning. (5) New `check` ids `bucket_marker_*`, `bucket_key_missing`, `bucket_not_configured`; `storage_conflicts_s3` stops `check` and `up`; `shared_site_id_taken`, `shared_catalog_prefix_taken` and `shared_registry_unreadable` are gone. | A site without `storage:`: none; the tools that write log once that its bucket has no marker, which `ant-stack ingest -- ant storage init-bucket home` writes (optional). A site that used `ant shared`: before the upgrade give every dataset with `shared_folder:` its own copy again (push it, then remove the line) or it is served from its own prefix and may be missing there. Objects below `_shared/` and `P/_catalog/shared_refs.json` are left alone; an admin may remove them. To name buckets: "Buckets", last paragraph of "Two sites, one physical bucket". |
 
 #### Upgrading to 2.41.0
 

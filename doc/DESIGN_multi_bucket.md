@@ -1,6 +1,7 @@
 # Several buckets, datasets shared by copying their metadata
 
-Phase 0 built 2026-12-19 (unreleased; see "Deviations in phase 0" at the end); phases 1 and 2 are not built.
+Phase 0 built 2026-12-19 (unreleased; see "Deviations in phase 0" at the end). Phase 2 built 2026-12-20 on branch
+`buckets-p2` (see "Deviations in phase 2"); phase 1 is built on its own branch.
 Written 2026-12-19 from Mark's model of that day. It replaces two earlier designs:
 
 - the parked proposal of the same morning (one site with a home, a restricted and a partner bucket, placement
@@ -280,7 +281,7 @@ Today one physical bucket, `anthive4a`, holds the dev site at its root and the i
 | --- | --- |
 | 0 | `storage:` config, `lib/storage.py`, the marker, the N-bucket router with read-only refusal, the new gate rules, `bucket:` read by every reader and writer, `ant storage stamp` and `init-bucket`. A single-bucket site behaves exactly as today |
 | 1 | `share_with`, `source:`, `ant sync push` keeping the `.h5ad.mus` of shared datasets current in the bucket, `ant share copy / status`, refusals in every tool that changes data, deviation warnings and unavailable states, AA, docs; share between the anthive and intern sites |
-| 2 | `ant storage move`, `drop-old` and `drop-collection`, `holds:` checks (the shared-folder code went in phase 0) |
+| 2 | `ant storage move`, `drop-old` and `drop-collection`, `holds:` checks (the shared-folder code went in phase 0). Built 2026-12-20 |
 | 3 (later) | a per-repo log of dataset use in the bucket, to find datasets no site uses; informs only |
 
 ## Tests
@@ -325,6 +326,44 @@ Where the code built in phase 0 differs from the text above, and why.
    site. A store folder named like another site's prefix would therefore be writable by the root site; the
    marker of the other site's bucket does not help there, since the key lies in the root site's own bucket.
    Name no collection after another site's prefix (as in 2.51).
+
+## Deviations in phase 2
+
+Where the code built in phase 2 differs from the text above, and why. Phase 2 is `ant storage move`, `drop-old`,
+`drop-collection`, the `holds:` check and the `--force` guards.
+
+1. **The three new commands are dry runs unless `--apply`; `stamp` and `init-bucket` still act unless
+   `--dry-run`.** Those two change a line or write one marker and are easy to undo, so their default was left.
+   Moving and deleting objects is not, so the safe default is the dry run.
+2. **The old copy is recorded in a state file, not in `index.md`.** `<state_dir>/storage_moves.json`
+   (`{collection: {from, to, date}}`). A `moved_from:` line in `index.md` would have travelled to every reader
+   with `ant share copy`, which has no use for it, and needed a nested edit. The record lives on the host that ran
+   the move; `drop-old` refuses without it. A second move of the same collection waits for `drop-old`, except a
+   rerun of the same move (that is how an interrupted move resumes).
+3. **`S3Gate` takes `explicit_collections`.** Rule 6 refuses a key when the collection's `bucket:` is not the
+   bucket written to, or the folder is gone. A move writes to the target before `bucket:` changes, `drop-old`
+   deletes in the old bucket after it changed, and `drop-collection` runs with the folder removed. The three
+   commands name `{collection: bucket}` for exactly the collection and bucket they work on. Mode rw, the marker,
+   the `source:` check and the site-level rules stay in force.
+4. **A target marker that is missing is refused**, although the gate allows writes to a bucket without a marker.
+   Moving data is a deliberate step, so `move`, `drop-old` and `drop-collection` need a marker that names this
+   site (`ant storage init-bucket` first).
+5. **`move` stops at an object that exists in the target with other content** and offers
+   `--overwrite-differing`. Neither skipping nor silently replacing is safe when the source changed between two
+   runs of an interrupted move.
+6. **A source copy without `x-amz-meta-sha256` is copied with the computed hash** written into the target's
+   metadata, so the new bucket holds a verifiable hash for every object `move` made. `drop-old` compares the
+   hashes of old and new (metadata, else the bytes) and sizes.
+7. **Audit lines go to `<state_dir>/storage_audit.jsonl`** (the state dir, not the log dir: the log dir defaults to
+   the disposable tmp dir). `move` and `drop-old` write them too, not only `drop-collection`.
+8. **`ant ingest prune` needed no code change.** Phase 0 already left the keys of a folder the store does not have
+   alone ("foreign"); only its message now names `drop-collection`, and a test pins that.
+9. **"Withdrawal of a dataset" is `ant-inactive mark`**, the only retirement tool. Purge of versions
+   (`ant ingest purge`) and `mark` keep a shared dataset until `--force`; `purge --local-only` removes no object
+   a reader uses and is not held back.
+10. **The MinIO scenarios are in `tests/test_storage_move_minio.py`** (skips without a MinIO binary; passed on a
+    local MinIO on 2026-12-20). The streamed copy between two key pairs is covered by the router's unit tests, not
+    by a second key pair on MinIO.
 
 ## Answered (Mark, 2026-12-19 and 2026-12-20)
 
