@@ -473,14 +473,29 @@ class DropCollectionPlan:
         return sum(item.size for item in self.keys)
 
 
+def _store_documents(store: Path, group: str) -> str:
+    """What still keeps ``group`` in the store checkout: ``index.md`` and the number of dataset ``.md`` files,
+    or '' when neither exists. Git-ignored data files left in the folder after ``git rm`` do not count."""
+    folder = store / group
+    if not folder.is_dir():
+        return ''
+    index = 'index.md' if (folder / 'index.md').is_file() else ''
+    datasets = [path for path in folder.rglob('*.md')
+                if path.name not in ('index.md', 'README.md')
+                and not any(part.startswith('_') or part == 'static' for part in path.relative_to(folder).parts)]
+    parts = ([index] if index else []) + ([f'{len(datasets)} dataset .md file(s)'] if datasets else [])
+    return ', '.join(parts)
+
+
 def plan_drop_collection(site_storage: storage.Storage, client: Any, group: str, bucket_name: str,
                          approved_by: str) -> DropCollectionPlan:
     """Plan the deletion of every key of ``group`` in bucket ``bucket_name``. Reads only.
 
     Raises:
         OperationRefused: no ``--approved-by`` name, a bad collection name, the bucket not rw with a marker naming
-            this site, or the collection folder still in the store with ``bucket:`` naming this bucket (remove it
-            from the repo first; a folder whose ``bucket:`` names another bucket means this is a leftover copy).
+            this site, or the collection still in the store (an ``index.md`` or a dataset ``.md``) with ``bucket:``
+            naming this bucket (git rm and commit them first; one whose ``bucket:`` names another bucket means
+            this is a leftover copy). Data files left in the folder after ``git rm`` do not keep a collection.
     """
     if not approved_by.strip():
         raise OperationRefused('--approved-by needs the name of the person who approved the deletion',
@@ -489,11 +504,11 @@ def plan_drop_collection(site_storage: storage.Storage, client: Any, group: str,
     if problem:
         raise OperationRefused(problem, code='bad_collection')
     bucket = _usable_bucket(client, site_storage, bucket_name, 'deleting a collection')
-    folder = (site_storage.store or Path('.')) / group
-    if folder.exists() and site_storage.bucket_of(group) == bucket.name:
-        raise OperationRefused(f'collection {group} is still in the store and its bucket: is {bucket.name!r}; '
-                               f'remove it from the repository first (git rm, commit), then delete its data',
-                               code='collection_in_store')
+    found = _store_documents(site_storage.store or Path('.'), group)
+    if found and site_storage.bucket_of(group) == bucket.name:
+        raise OperationRefused(f'collection {group} is still in the store ({found}) and its bucket is '
+                               f'{bucket.name!r}; remove its .md files from the repository first (git rm, commit), '
+                               f'then delete its data', code='collection_in_store')
     return DropCollectionPlan(group, bucket.name, list_collection(client, site_storage, bucket, group))
 
 

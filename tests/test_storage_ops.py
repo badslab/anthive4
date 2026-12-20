@@ -365,6 +365,28 @@ def test_drop_collection_refuses_while_the_folder_is_in_the_store_with_this_buck
     assert world.s3.deleted == []
 
 
+def test_drop_collection_names_what_keeps_the_collection_in_the_store(world):
+    with pytest.raises(storage_ops.OperationRefused) as caught:
+        storage_ops.plan_drop_collection(world.storage, world.client, 'G', 'lab', 'Mark')
+    assert 'index.md' in str(caught.value) and "'lab'" in str(caught.value)
+
+
+def test_drop_collection_ignores_git_ignored_data_files_left_after_git_rm(world):
+    for document in (world.store / 'G').rglob('*.md'):
+        document.unlink()
+    (world.store / 'G' / 'ds.h5ad').write_bytes(b'ignored by git, still on disk')
+    plan = storage_ops.plan_drop_collection(world.storage, world.client, 'G', 'lab', 'Mark')
+    assert len(plan.keys) == 3
+
+
+def test_drop_collection_refuses_while_only_a_dataset_md_is_left(world):
+    (world.store / 'G' / 'index.md').unlink()
+    (world.store / 'G' / 'ds.md').write_text('---\nid: ds\n---\n')
+    with pytest.raises(storage_ops.OperationRefused) as caught:
+        storage_ops.plan_drop_collection(world.storage, world.client, 'G', 'lab', 'Mark')
+    assert '1 dataset .md file(s)' in str(caught.value) and 'index.md' not in str(caught.value)
+
+
 @pytest.mark.parametrize('bucket, code', [('frozen', 'read_only_bucket'), ('nowhere', 'bucket_not_configured')])
 def test_drop_collection_refuses_a_read_only_or_unknown_bucket(world, bucket, code):
     assert _refusal(lambda: storage_ops.plan_drop_collection(world.storage, world.client, 'Gone', bucket, 'Mark')) \
