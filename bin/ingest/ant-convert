@@ -369,9 +369,9 @@ def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
     if not md_path.exists():
         raise ConversionError(
             f"ERROR: [ant-convert] Metadata file not found\n"
-            f"Details: Run 'ant check {h5ad_path}' first to generate metadata\n"
+            f"Details: every .h5ad needs a .md with the same name next to it\n"
             f"Location: {md_path}\n"
-            f"Action: Run ant check before converting"
+            f"Action: write that .md before converting (minimal example: doc/examples/MyStudy2026/my_dataset.md; guide: doc/DEPLOY_CONTAINERS.md, 'Convert your own .h5ad')"
         )
 
     # Fail fast on an unreadable DE sidecar: it is restored at the very end,
@@ -400,7 +400,7 @@ def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
         raise ConversionError(
             f"ERROR: [ant-convert] Empty metadata file\n"
             f"Location: {md_path}\n"
-            f"Action: Run 'ant check {h5ad_path}' to regenerate metadata"
+            f"Action: fill in the .md (minimal example: doc/examples/MyStudy2026/my_dataset.md; guide: doc/DEPLOY_CONTAINERS.md, 'Convert your own .h5ad')"
         )
     print("  ✓ Metadata loaded")
 

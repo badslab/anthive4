@@ -528,6 +528,11 @@ def test_stack_check_refuses_a_malformed_status_config(tmp_path, ant_stack):  # 
     assert 'dataset_agreements must be a mapping' in problems[0] and 'site.yaml' in problems[0]
     site['anthive'] = {'dataset_owners': {'x': 1}}
     assert 'dataset_owners must be a list' in ant_stack._check_dataset_status(site)[0]
+    site['anthive'] = {'dataset_internal_agreements': {'vib': 1}}
+    problems = ant_stack._check_dataset_status(site)
+    assert _ids(problems) == {'dataset_status_config': 'site'} and 'dataset_internal_agreements' in problems[0]
+    site['anthive'] = {'dataset_internal_agreements': 'vib, kuleuven'}             # a comma separated string is fine
+    assert ant_stack.dataset_status_config_problems(site) == []
     site['anthive'] = {}
     assert ant_stack.dataset_status_config_problems(site) == []
 

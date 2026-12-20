@@ -3138,15 +3138,17 @@ def restricted_data_problems(site: dict, restricted: list[str] | None, public: l
 
 
 def dataset_status_config_problems(site: dict) -> list[str]:
-    """A ``dataset_agreements`` (a mapping) or ``dataset_owners`` (a list) of the wrong type under ``anthive:``
-    in site.yaml. The api would treat it as empty lists (every agreement restricted), the deposit route would
-    refuse deposits with it: stop it at `check`."""
+    """A ``dataset_agreements`` (a mapping), ``dataset_owners`` or ``dataset_internal_agreements`` (a list or a
+    comma separated string) of the wrong type under ``anthive:`` in site.yaml. The api would treat it as empty
+    lists (every agreement restricted, every private dataset Private), the deposit route would refuse deposits
+    with it: stop it at `check`."""
     if str(REPO / 'lib') not in sys.path:
         sys.path.insert(0, str(REPO / 'lib'))
     import config as anthive_config  # noqa: PLC0415  (pure python, yaml only)
     out: list[str] = []
     block = site.get('anthive') or {}
-    for reader in (anthive_config.get_dataset_agreements, anthive_config.get_dataset_owners):
+    for reader in (anthive_config.get_dataset_agreements, anthive_config.get_dataset_owners,
+                   anthive_config.get_dataset_internal_agreements):
         try:
             reader(block)
         except anthive_config.ConfigError as exc:
