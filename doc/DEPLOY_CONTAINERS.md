@@ -4,7 +4,7 @@ This is the one supported way to run anthive: a docker compose stack,
 described by one file (`site.yaml`) and driven by one tool
 (`bin/ops/ant-stack`). Follow the steps in order.
 
-Every command below was run end to end on a fresh checkout for release 2.54.0.
+Every command below was run end to end on a fresh checkout for release 2.54.1.
 
 Plan about an hour, plus the time it takes to download the data.
 
@@ -379,7 +379,8 @@ It prints the resolved plan and ends with `OK: ready for ant-stack up`, or it
 lists each `PROBLEM` with the fix. Repeat until the only problems left are the
 two `image ... not present locally` lines (on a host that never had the images;
 step 5's `pull` fixes them). A `WARNING` about datasets without a local
-`.duckdb` is expected at this point; step 5 fixes it too.
+`.duckdb` is expected at this point; step 5 fixes it too. Without access (S3
+off) step 5 pulls nothing: `ant convert` builds them (see "Convert your own .h5ad").
 
 `check` also compares the keys of `site.yaml` with `site.example.yaml`. A key it
 does not know under `auth`, `tls`, `ports`, `s3`, `services`, `datasets` or
