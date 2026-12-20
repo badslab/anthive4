@@ -479,3 +479,19 @@ def test_the_artefact_service_presigns_in_the_collections_bucket(tmp_path):
         return location.bucket, location.key
     named = artefacts.ArtefactService(store, settings, locate=locate)
     assert named.object_place(rel) == ('ext', str(rel))
+
+
+def test_share_with_dataset_wins_over_collection(tmp_path):
+    import storage as storage_module
+
+    group = tmp_path / 'Group'
+    group.mkdir()
+    (group / 'index.md').write_text('---\ngroup: Group\nshare_with: [anthive, other]\n---\n')
+    (group / 'a.md').write_text('---\ntitle: a\n---\n')
+    (group / 'b.md').write_text('---\ntitle: b\nshare_with: []\n---\n')
+    (group / 'c.md').write_text('---\ntitle: c\nshare_with: anthive\n---\n')
+    assert storage_module.share_with_of(group / 'a.md') == ['anthive', 'other']
+    assert storage_module.share_with_of(group / 'b.md') == []
+    assert storage_module.share_with_of(group / 'c.md') == ['anthive']
+    (group / 'index.md').write_text('---\ngroup: Group\n---\n')
+    assert storage_module.share_with_of(group / 'a.md') == []

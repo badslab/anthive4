@@ -327,6 +327,33 @@ def is_copy(md_path: Path) -> bool:
     return isinstance(meta, dict) and isinstance(meta.get(SOURCE_FIELD), dict)
 
 
+SHARE_WITH_FIELD = 'share_with'
+
+
+def _site_list(value: Any) -> List[str]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
+def share_with_of(md_path: Path) -> List[str]:
+    """The sites that may copy a dataset (``share_with:`` of its ``.md``, else of its collection's
+    ``index.md``; the dataset's own list wins, also when empty). [] when neither names any."""
+    from metadata import parse_md_file  # noqa: PLC0415
+
+    md_path = Path(md_path)
+    for candidate in (md_path, md_path.parent / 'index.md'):
+        try:
+            meta, _body = parse_md_file(candidate)
+        except Exception:  # noqa: BLE001 - missing or unreadable: look further up
+            continue
+        if isinstance(meta, dict) and SHARE_WITH_FIELD in meta:
+            return _site_list(meta.get(SHARE_WITH_FIELD))
+    return []
+
+
 def write_refusal(md_path: Path, cfg: Optional[Dict[str, Any]] = None,
                   storage: Optional[Storage] = None) -> Optional[str]:
     """Why this site may not change a dataset's data, or None. Local checks only (the marker is the gate's):
