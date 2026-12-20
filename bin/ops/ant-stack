@@ -2390,7 +2390,7 @@ def copied_dataset_check(site: dict) -> list[str]:
     for row in share_lib.copy_status(Path(store), site_storage, client):
         for deviation in row.deviations:
             problems.append(Problem(f"{row.rel_md} (from site {row.source.get('site')}): {deviation.message}",
-                                    id=deviation.code, scope=ADVICE_SCOPE))
+                                    id=f'{deviation.code}', scope=ADVICE_SCOPE))
         if row.probe is not None and not row.probe.ok:
             problems.append(Problem(f"{row.rel_md} (from site {row.source.get('site')}) cannot be read in its "
                                     f"owner's bucket now ({row.probe.status}): {row.probe.detail}",
