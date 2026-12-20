@@ -342,8 +342,9 @@ def apply_move(plan: MovePlan, site_storage: storage.Storage, client: Any, cfg: 
         return {'copied': 0, 'skipped': 0, 'bytes': 0, 'committed': None}
     conflicts = [item.target_key for item in plan.items if item.action == 'conflict']
     if plan.readers and not force:
-        raise OperationRefused(f'{reader_text(plan.readers)}; moving breaks them until they follow with '
-                               f'`ant share copy --update`. Use --force to go on', code='readers_depend')
+        raise OperationRefused(f'{reader_text(plan.readers)}; moving does not break them, they keep reading the '
+                               f'old copy until drop-old, and follow by adding the new bucket (mode: ro) and '
+                               f'running `ant share copy --update`. Use --force to go on', code='readers_depend')
     if conflicts and not overwrite_differing:
         raise OperationRefused(f'{len(conflicts)} object(s) exist in bucket {plan.target!r} with other content '
                                f'(first: {conflicts[0]}); use --overwrite-differing to replace them',

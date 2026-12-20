@@ -2221,12 +2221,20 @@ def bucket_layout_advice(site: dict) -> list[str]:
     prefix = site_s3_prefix(site)
     bucket = (site.get('s3') or {}).get('bucket')
     if not prefix:
+        storage_block = site.get('_storage')
+        if storage_block is not None:
+            default_name = storage_block['default_bucket']
+            where = f"storage.buckets.{default_name}.prefix: {site['site']['name']!r}"
+            owner = f"the root of bucket {default_name!r}"
+        else:
+            where = f"s3.prefix: {site['site']['name']!r}"
+            owner = f"the root of bucket {bucket!r}"
         advice.append(Problem(
-            f"s3.prefix is empty: this site owns the root of bucket {bucket!r}. That is fine while no other site "
-            f"uses the bucket. A bucket used by two sites needs a prefix per site (e.g. s3.prefix: "
-            f"{site['site']['name']!r}): a site at the root lists every other site's keys (ant-sync and ant-ingest "
-            f"leave them alone and say so), and two sites without a prefix overwrite each other's catalogue "
-            f"manifest and watch the same __incoming/. See doc/DEPLOY_CONTAINERS.md, \"Buckets\"",
+            f"the prefix is empty: this site owns {owner}. That is fine while no other site "
+            f"uses the bucket. A bucket used by two sites needs a prefix per site (e.g. {where}): a site at the "
+            f"root lists every other site's keys (ant-sync and ant-ingest leave them alone and say so), and two "
+            f"sites without a prefix overwrite each other's catalogue manifest and watch the same "
+            f"__incoming/. See doc/DEPLOY_CONTAINERS.md, \"Buckets\"",
             id='s3_prefix_empty', scope=ADVICE_SCOPE))
         return advice
     incoming, catalog = watch_prefixes(site)
