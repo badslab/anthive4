@@ -1193,7 +1193,11 @@ def get_share_status_file(cfg: Optional[Dict[str, Any]] = None) -> Path:
     Key ``share_status_file`` / env ``ANTHIVE_SHARE_STATUS_FILE``, default ``<state_dir>/share_status.json``.
     """
     configured = _setting(cfg, 'share_status_file', 'ANTHIVE_SHARE_STATUS_FILE', None)
-    return resolve_path(configured) if configured else get_state_dir(cfg, create=False) / 'share_status.json'
+    return resolve_path(configured) if configured else get_state_dir(cfg, create=False) / SHARE_STATUS_FILE_NAME
+
+
+#: The share status file's name below ``state_dir`` (``ant-stack check`` reads it on the host as the api does).
+SHARE_STATUS_FILE_NAME = 'share_status.json'
 
 
 def get_webapp_dir(cfg: Optional[Dict[str, Any]] = None) -> Path:

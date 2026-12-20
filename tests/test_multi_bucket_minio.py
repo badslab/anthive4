@@ -234,7 +234,12 @@ def test_each_collection_goes_to_its_bucket_and_the_read_only_one_is_left_alone(
     lab.run('bin/ops/ant-storage', 'init-bucket', 'ext')
     refused = lab.run('bin/ops/ant-storage', 'init-bucket', 'part', check=False)
     assert refused.returncode == 1 and 'mode ro' in refused.stderr
-    assert lab.run('bin/ops/ant-storage', 'check').returncode == 0
+    # the markers agree with the config; the only errors are the prefixes of this layout (lab/ and part/ in one
+    # physical bucket), which the 2026-12-20 rule refuses on a site and lib/config still reads
+    checked = lab.run('bin/ops/ant-storage', 'check', check=False)
+    errors = [line for line in checked.stdout.splitlines() if line.startswith('ERROR')]
+    assert checked.returncode == 1 and errors
+    assert all(line.endswith(('[bucket_prefix_not_allowed]', '[bucket_shared_physical]')) for line in errors), errors
     part_before = world.snapshot(world.phys, 'part/')
     assert {'part/_anthive_bucket.json', 'part/PartG/ds.h5ad'} <= set(part_before)
 

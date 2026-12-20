@@ -231,6 +231,29 @@ def test_two_named_buckets_in_one_physical_bucket_are_refused(ant_stack, tmp_pat
     assert "'phys-lab'" in str(raised.value)
 
 
+def test_every_offending_bucket_entry_is_named_in_one_refusal(ant_stack, tmp_path, monkeypatch, capsys):
+    """Release check 2.54.1: the refusal named only the first entry, so a site fixed one entry per run."""
+    storage = json.loads(json.dumps(STORAGE))
+    storage['buckets']['partner']['prefix'] = 'p'
+    storage['buckets']['ext']['prefix'] = 'e/'
+    storage['buckets']['copy'] = {'endpoint': 'https://s3.example.org', 'bucket': 'phys-lab'}
+    storage['buckets']['again'] = {'endpoint': 's3.example.org', 'bucket': 'phys-lab'}
+    with pytest.raises(ant_stack.SiteProblems) as raised:
+        ant_stack.load_site(_write_site(tmp_path, storage=storage))
+    found = [(problem.id, str(problem)) for problem in raised.value.problems]
+    assert [problem_id for problem_id, _ in found] == ['bucket_shared_physical', 'bucket_prefix_not_allowed',
+                                                       'bucket_shared_physical', 'bucket_prefix_not_allowed']
+    text = str(raised.value)
+    for needle in ('storage.buckets.ext.prefix', 'storage.buckets.partner.prefix', 'storage.buckets.again and '
+                   'storage.buckets.copy', 'storage.buckets.again and storage.buckets.lab'):
+        assert needle in text
+    monkeypatch.setattr('sys.argv', ['ant-stack', '--site', str(tmp_path / 'site.yaml'), 'check'])
+    assert ant_stack.main() == 2
+    err = capsys.readouterr().err
+    assert 'site.yaml has 4 problem(s)' in err
+    assert err.count('PROBLEM  [bucket_prefix_not_allowed]') == 2 and err.count('PROBLEM  [bucket_shared_physical]') == 2
+
+
 def test_one_physical_name_at_two_endpoints_is_still_the_config_refusal(ant_stack, tmp_path):
     storage = json.loads(json.dumps(STORAGE))
     storage['buckets']['partner'].update(bucket='ext')            # ext lives at other.example.org
@@ -390,6 +413,78 @@ def test_a_legacy_site_still_checks_the_access_rule(ant_stack, tmp_path):
     ant_stack.ensure_secrets(site)
     _copy(site, access='public', source_access='internal')
     assert [item.id for item in ant_stack.copied_dataset_check(site)] == ['copy_access_more_open']
+
+
+def _keyless_site(ant_stack, tmp_path):
+    site = ant_stack.load_site(_write_site(tmp_path, s3={'enabled': False}))
+    ant_stack.ensure_secrets(site)
+    return site
+
+
+def _status_file(site, rows, checked_at=None):
+    """A host status file as ``ant share status --write-status`` writes it."""
+    import share
+    from datetime import datetime, timezone
+    now = checked_at or datetime.now(timezone.utc)
+    stamp = now.strftime('%Y-%m-%dT%H:%M:%SZ')
+    document = {'format': share.STATUS_FORMAT, 'site': 'unit', 'checked_at': stamp, 'copies': [
+        {'rel_md': rel, 'db_id': 'SHA/data', 'owner_site': 'partner-site', 'bucket': 'partner', 'probe': probe,
+         'deviations': [{'code': code, 'message': f'{code} message'} for code in codes], 'checked_at': stamp}
+        for rel, probe, codes in rows]}
+    path = ant_stack_status_path(site)
+    path.write_text(json.dumps(document))
+    return path
+
+
+def ant_stack_status_path(site):
+    return site['_state'] / 'share_status.json'
+
+
+def test_a_keyless_site_with_copies_reads_the_host_status_file(ant_stack, tmp_path):
+    """Release check 2.54.1: with S3 off, `check` compared nothing and said nothing about copies."""
+    site = _keyless_site(ant_stack, tmp_path)
+    _copy(site)
+    assert ant_stack.host_share_status_file(site) == ant_stack_status_path(site)
+    missing = ant_stack.copied_dataset_check(site)
+    assert [item.id for item in missing] == ['share_status_missing']
+    assert all(item.scope == ant_stack.ADVICE_SCOPE for item in missing)
+
+    _status_file(site, [('Shared/data.md', 'ok', ['source_data_changed', 'source_terms_changed'])])
+    advice = ant_stack.copied_dataset_check(site)
+    assert [item.id for item in advice] == ['source_data_changed', 'source_terms_changed']
+    assert 'Shared/data.md (from site partner-site): source_data_changed message' in advice[0]
+    assert ant_stack.blocking_for_up(advice) == [] and ant_stack.failing_for_check(advice) == []
+
+    _status_file(site, [('Shared/data.md', 'forbidden', [])])
+    assert [item.id for item in ant_stack.copied_dataset_check(site)] == ['copied_dataset_unavailable']
+
+    _status_file(site, [('Other/x.md', 'ok', [])])
+    assert [item.id for item in ant_stack.copied_dataset_check(site)] == ['share_status_missing']
+
+
+def test_a_stale_or_bad_status_file_is_advice(ant_stack, tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    import share
+    site = _keyless_site(ant_stack, tmp_path)
+    _copy(site)
+    old = datetime.now(timezone.utc) - share.STATUS_MAX_AGE - timedelta(hours=1)
+    _status_file(site, [('Shared/data.md', 'ok', ['source_data_changed'])], checked_at=old)
+    stale = ant_stack.copied_dataset_check(site)
+    assert [item.id for item in stale] == ['share_status_stale']           # its deviations are not passed on
+    ant_stack_status_path(site).write_text('{not json')
+    assert [item.id for item in ant_stack.copied_dataset_check(site)] == ['share_status_unreadable']
+
+
+def test_a_keyless_copy_more_open_than_its_owner_still_blocks(ant_stack, tmp_path):
+    site = _keyless_site(ant_stack, tmp_path)
+    _copy(site, access='public', source_access='internal')
+    ids = [item.id for item in ant_stack.copied_dataset_check(site)]
+    assert ids == ['copy_access_more_open', 'share_status_missing']
+
+
+def test_a_keyless_site_without_copies_has_no_status_advice(ant_stack, tmp_path):
+    assert ant_stack.copied_dataset_check(_keyless_site(ant_stack, tmp_path)) == []
 
 
 def test_probe_client_has_short_timeouts_and_one_attempt(ant_stack, monkeypatch):

@@ -191,6 +191,16 @@ class Problem(str):
 
 PROBLEM_ID_RE = re.compile(r'[a-z][a-z0-9]*(_[a-z0-9]+)*')
 
+
+class SiteProblems(SiteError):
+    """A site.yaml that every command refuses, with each fault as a :class:`Problem` (an id per entry). ``main``
+    prints them all as ``PROBLEM  [id] text`` lines and exits 2; ``str()`` holds every line too, for the callers
+    that print a SiteError as one message."""
+
+    def __init__(self, problems: list):
+        self.problems = list(problems)
+        super().__init__('; '.join(f"[{problem.id}] {problem}" for problem in self.problems))
+
 # Advice: `check` prints it as a WARNING with its id and still exits 0; `up` and `init` never stop for it
 # (for example an incoming prefix outside s3.prefix, ``bucket_layout_advice``).
 ADVICE_SCOPE = 'advice'
@@ -875,23 +885,13 @@ def _one_physical_bucket_each(buckets: dict) -> None:
     doc/DESIGN_multi_bucket.md): a prefix is refused (``bucket_prefix_not_allowed``), and so are two names for one
     endpoint and physical bucket (``bucket_shared_physical``). Checked on the raw ``storage.buckets`` before
     lib/config parses it, which still accepts prefixes (tests, and the legacy ``s3.prefix`` of a site without
-    ``storage:``, which keeps working); this is the site rule."""
-    import config as config_module  # noqa: PLC0415
-    places: dict[tuple[str, str], str] = {}
-    for name, entry in buckets.items():
-        if not isinstance(entry, dict):
-            continue                                   # lib/config reports the shape
-        prefix = str(entry.get('prefix') or '').strip().strip('/')
-        if prefix:
-            raise SiteError(f"storage.buckets.{name}.prefix is {prefix!r}: a named bucket is a physical bucket of its "
-                            f"own, used from its root; leave prefix out (bucket_prefix_not_allowed)")
-        physical = str(entry.get('bucket') or '').strip()
-        place = (config_module.endpoint_host(entry.get('endpoint')), physical)
-        if physical and place in places:
-            raise SiteError(f"storage.buckets.{places[place]} and storage.buckets.{name} name the same physical "
-                            f"bucket {physical!r}: give every named bucket a physical bucket of its own "
-                            f"(bucket_shared_physical)")
-        places[place] = name
+    ``storage:``, which keeps working); this is the site rule. The rule is ``storage.physical_bucket_findings``
+    (``ant storage check`` reports the same ids on a host config); every offending entry is named in one
+    :class:`SiteProblems`."""
+    import storage as storage_lib  # noqa: PLC0415  (pure python, yaml only)
+    findings = storage_lib.physical_bucket_findings(buckets)
+    if findings:
+        raise SiteProblems([Problem(text, id=problem_id) for problem_id, text in findings])
 
 
 def bucket_key_files(site: dict, name: str, access: str) -> list[tuple[str, str]]:
@@ -2425,6 +2425,8 @@ def copied_dataset_check(site: dict) -> list[str]:
         issue = share_lib.access_problem(md_path, Path(store))
         if issue:
             problems.append(Problem(f"{rel}: {issue}", id='copy_access_more_open'))
+    if not (site.get('s3') or {}).get('enabled'):
+        return problems + _host_share_status_check(site, copies)
     storage_block = _storage_block(site, 'ingest')
     if storage_block is None:
         return problems
@@ -2446,6 +2448,59 @@ def copied_dataset_check(site: dict) -> list[str]:
         if row.probe is not None and not row.probe.ok:
             problems.append(Problem(f"{row.rel_md} (from site {row.source.get('site')}) cannot be read in its "
                                     f"owner's bucket now ({row.probe.status}): {row.probe.detail}",
+                                    id='copied_dataset_unavailable', scope=ADVICE_SCOPE))
+    return problems
+
+
+def host_share_status_file(site: dict) -> Path:
+    """The share status file the api of this site reads: ``<state_dir>/share_status.json`` on the host (the api's
+    config leaves ``share_status_file`` at its default below its state_dir, which is this one)."""
+    import config as config_module  # noqa: PLC0415  (pure python, yaml only)
+    return Path(site['_state']) / config_module.SHARE_STATUS_FILE_NAME
+
+
+def _host_share_status_check(site: dict, copies: list) -> list[str]:
+    """A keyless site (``s3.enabled: false``) with copies: the deviations come from the host's
+    ``ant share status --write-status`` (doc/DEPLOY_CONTAINERS.md, "Keyless containers"), as the api shows them.
+    All advice: ``share_status_missing`` (no file, or a copy the last check did not see), ``share_status_stale``
+    (older than the api's limit, ``share.STATUS_MAX_AGE``; its deviations are not passed on),
+    ``share_status_unreadable``, and the file's deviations under their own ids (``source_data_changed`` and so on)
+    plus ``copied_dataset_unavailable`` for a probe that was not ok."""
+    import datetime as datetime_module  # noqa: PLC0415
+    import share as share_lib  # noqa: PLC0415
+    path = host_share_status_file(site)
+    fix = ("run `ant share status --write-status` on the host with the host config (the hourly cron of "
+           "\"Keyless containers\")")
+    try:
+        status = share_lib.read_status_file(path, max_age=datetime_module.timedelta(days=36500))
+    except FileNotFoundError:
+        return [Problem(f"{len(copies)} copied dataset(s), but no share status file at {path}: admins see no "
+                        f"deviations from the owners; {fix}", id='share_status_missing', scope=ADVICE_SCOPE)]
+    except share_lib.StatusFileError as exc:
+        return [Problem(f"the share status file {path} cannot be used ({exc}); the api ignores it; {fix}",
+                        id='share_status_unreadable', scope=ADVICE_SCOPE)]
+    if status.stale():
+        checked = status.checked_at.strftime('%Y-%m-%dT%H:%M:%SZ')
+        return [Problem(f"the share status file {path} was written {checked}, more than "
+                        f"{share_lib.STATUS_MAX_AGE} ago: the api ignores it and shows no deviations; {fix}",
+                        id='share_status_stale', scope=ADVICE_SCOPE)]
+    problems: list[str] = []
+    store = Path(site['_h5adstore'])
+    for md_path, source in copies:
+        rel = md_path.relative_to(store).as_posix()
+        entry = status.copies.get(rel)
+        owner = source.get('site')
+        if entry is None:
+            problems.append(Problem(f"{rel} (from site {owner}) is not in the share status file of "
+                                    f"{status.checked_at:%Y-%m-%dT%H:%M:%SZ}; {fix}", id='share_status_missing',
+                                    scope=ADVICE_SCOPE))
+            continue
+        for deviation in entry['deviations']:
+            problems.append(Problem(f"{rel} (from site {owner}): {deviation['message']} (host check of "
+                                    f"{entry['checked_at']})", id=deviation['code'], scope=ADVICE_SCOPE))
+        if entry['probe'] != 'ok':
+            problems.append(Problem(f"{rel} (from site {owner}) could not be read in its owner's bucket at the host "
+                                    f"check of {entry['checked_at']} ({entry['probe']})",
                                     id='copied_dataset_unavailable', scope=ADVICE_SCOPE))
     return problems
 
@@ -4147,6 +4202,12 @@ def main() -> int:
     }
     try:
         return handlers[args.command](args)
+    except SiteProblems as error:
+        print(f"[ant-stack] ERROR: site.yaml has {len(error.problems)} problem(s); nothing was done:",
+              file=sys.stderr)
+        for problem in error.problems:
+            print(problem_line(problem), file=sys.stderr)
+        return 2
     except SiteError as error:
         print(f"[ant-stack] ERROR: {error}", file=sys.stderr)
         return 2

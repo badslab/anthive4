@@ -713,6 +713,49 @@ def site_router(cfg: Optional[Dict[str, Any]] = None, store: Optional[Path] = No
     return router(from_config(cfg, store), **kwargs)
 
 
+#: The ids of :func:`physical_bucket_findings` (``ant-stack`` and ``ant storage check`` use the same ones).
+PREFIX_NOT_ALLOWED = 'bucket_prefix_not_allowed'
+SHARED_PHYSICAL = 'bucket_shared_physical'
+
+
+def physical_bucket_findings(entries: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """The rule of one physical bucket per named bucket, used from its root (Mark, 2026-12-20;
+    doc/DESIGN_multi_bucket.md): ``(id, text)`` for every entry with a prefix (:data:`PREFIX_NOT_ALLOWED`) and every
+    entry that names an endpoint and physical bucket an earlier entry names (:data:`SHARED_PHYSICAL`), all of them,
+    in name order. ``entries`` are the raw ``storage.buckets`` mappings (site.yaml, a host config) or
+    :class:`Bucket` objects; a malformed entry is left to :func:`config.parse_storage_block`. The one definition:
+    ``ant-stack`` refuses a site.yaml with any of these when it loads it, and ``ant storage check`` reports them as
+    errors for a hand-written or host config (a keyless site's buckets live only there). ``parse_storage_block``
+    itself still accepts prefixes (the legacy ``s3.prefix`` of a site without ``storage:``, and tests)."""
+    findings: List[Tuple[str, str]] = []
+    places: Dict[Tuple[str, str], str] = {}
+    for name in sorted(entries):
+        entry = entries[name]
+        if isinstance(entry, Bucket):
+            entry = {'prefix': entry.prefix, 'bucket': entry.bucket, 'endpoint': entry.endpoint}
+        if not isinstance(entry, dict):
+            continue
+        prefix = str(entry.get('prefix') or '').strip().strip('/')
+        if prefix:
+            findings.append((PREFIX_NOT_ALLOWED, f"storage.buckets.{name}.prefix is {prefix!r}: a named bucket is a "
+                                                 f"physical bucket of its own, used from its root; leave prefix out"))
+        physical = str(entry.get('bucket') or '').strip()
+        place = (config_module.endpoint_host(entry.get('endpoint')), physical)
+        if physical and place in places:
+            findings.append((SHARED_PHYSICAL, f"storage.buckets.{places[place]} and storage.buckets.{name} name the "
+                                              f"same physical bucket {physical!r}: give every named bucket a physical "
+                                              f"bucket of its own"))
+        else:
+            places.setdefault(place, name)
+    return findings
+
+
+def storage_findings(storage: Storage) -> List[Tuple[str, str]]:
+    """:func:`physical_bucket_findings` of a parsed config; none for a site without ``storage:`` (its one bucket
+    ``home`` keeps its ``s3.prefix``)."""
+    return [] if storage.legacy else physical_bucket_findings(storage.buckets)
+
+
 def bucket_rows(storage: Storage) -> Iterable[Dict[str, Any]]:
     """One public row per bucket (``ant storage status``)."""
     for name in sorted(storage.buckets):

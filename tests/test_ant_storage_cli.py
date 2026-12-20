@@ -70,18 +70,58 @@ def test_init_bucket_writes_the_marker_and_refuses_a_read_only_bucket(tool, tmp_
     assert tool.main(['init-bucket', 'nope']) == 1
 
 
+def _physical_site(tmp_path, monkeypatch, tool):
+    """Two named buckets, each a physical bucket of its own used from its root (the 2026-12-20 rule)."""
+    from script_import_closure import DiskS3
+    store = tmp_path / 'store'
+    store.mkdir()
+    cfg = {'h5adstore': str(store), 'state_dir': str(tmp_path / 'state'), 'datasets_deposit_site_id': 'lab-site',
+           'storage': {'default_bucket': 'lab', 'buckets': {
+               'lab': {'bucket': 'phys-lab', 'access_key_id': 'K', 'secret_access_key': 'S'},
+               'part': {'bucket': 'phys-part', 'mode': 'ro'}}}}
+    path = tmp_path / 'anthive.yaml'
+    path.write_text(yaml.safe_dump(cfg))
+    monkeypatch.setenv('ANTHIVE_CONFIG', str(path))
+    client = DiskS3(tmp_path / 's3')
+    monkeypatch.setattr(tool, '_client', lambda site_storage, probing=False: client)
+    storage.forget_cached_markers()
+    return store, client
+
+
 def test_check_exits_1_on_another_writer(tool, tmp_path, monkeypatch, capsys):
-    store, client = _site(tmp_path, monkeypatch, tool)
-    client.put('lab/_anthive_bucket.json', storage.marker_body('lab', 'rogue'))
-    client.put('part/_anthive_bucket.json', storage.marker_body('part', 'partner'))
+    store, client = _physical_site(tmp_path, monkeypatch, tool)
+    client.put('phys-lab', '_anthive_bucket.json', storage.marker_body('lab', 'rogue'))
+    client.put('phys-part', '_anthive_bucket.json', storage.marker_body('part', 'partner'))
     _collection(store, 'Lost', 'bucket: gone\n')
     assert tool.main(['check']) == 1
     out = capsys.readouterr().out
     assert 'ERROR    lab:' in out and '[other_writer]' in out and 'INFO     part:' in out
     assert "name bucket 'gone'" in out
     storage.forget_cached_markers()
-    client.put('lab/_anthive_bucket.json', storage.marker_body('lab', 'lab-site'))
+    client.put('phys-lab', '_anthive_bucket.json', storage.marker_body('lab', 'lab-site'))
     assert tool.main(['check']) == 0
+    assert 'bucket_prefix_not_allowed' not in capsys.readouterr().out
+
+
+def test_check_and_status_report_prefixes_and_shared_physical_buckets(tool, tmp_path, monkeypatch, capsys):
+    """A keyless site's buckets live only in the host config, which ant-stack never reads: ant storage check
+    applies the one-physical-bucket rule there, with ant-stack's ids (release check 2.54.1)."""
+    store, client = _site(tmp_path, monkeypatch, tool)          # lab/ and part/ in one physical bucket phys
+    client.put('lab/_anthive_bucket.json', storage.marker_body('lab', 'lab-site'))
+    client.put('part/_anthive_bucket.json', storage.marker_body('part', 'partner'))
+    assert tool.main(['check']) == 1
+    out = capsys.readouterr().out
+    assert out.count('[bucket_prefix_not_allowed]') == 2 and out.count('[bucket_shared_physical]') == 1
+    assert 'storage.buckets.lab.prefix is' in out and 'storage.buckets.part.prefix is' in out
+    assert "storage.buckets.lab and storage.buckets.part name the same physical bucket 'phys'" in out
+    assert tool.main(['status', '--no-markers']) == 0
+    assert capsys.readouterr().out.count('ERROR  ') == 3
+
+
+def test_a_legacy_prefix_is_not_reported(tool, tmp_path, monkeypatch, capsys):
+    _site(tmp_path, monkeypatch, tool, storage_block=False)
+    tool.main(['check'])
+    assert 'bucket_prefix_not_allowed' not in capsys.readouterr().out
 
 
 def test_status_never_prints_keys(tool, tmp_path, monkeypatch, capsys):

@@ -122,3 +122,21 @@ def test_ant_storage_status_and_check_stay_in_their_header(tmp_path):
     _clean(result)
     assert result['results'] == {'status': 0, 'check': 0}, result['stderr']
 
+
+def test_ant_stack_copied_check_of_a_keyless_site_stays_in_its_header(tmp_path):
+    import json
+    from datetime import datetime, timezone
+    world, config_path = _world(tmp_path)
+    _copy(world)
+    result = run_scenario('ant-stack', world, config_path)
+    _clean(result)
+    assert result['results']['ids'] == ['share_status_missing'], result['stderr']
+    stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    (world / 'state' / 'share_status.json').write_text(json.dumps({
+        'format': share.STATUS_FORMAT, 'site': 'read-site', 'checked_at': stamp, 'copies': [
+            {'rel_md': 'PartG/ds.md', 'probe': 'ok', 'checked_at': stamp,
+             'deviations': [{'code': 'source_data_changed', 'message': 'changed'}]}]}))
+    result = run_scenario('ant-stack', world, config_path)
+    _clean(result)
+    assert result['results']['ids'] == ['source_data_changed'], result['stderr']
+

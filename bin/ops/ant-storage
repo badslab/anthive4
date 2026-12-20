@@ -11,7 +11,8 @@ the h5adstore. Output: text on stdout; ``init-bucket`` writes one marker object,
 Usage::
 
     ant storage status                  # buckets (never keys), collections per bucket, markers
-    ant storage check                   # markers compared with the config; exit 1 on a contradiction
+    ant storage check                   # markers compared with the config; exit 1 on a contradiction, and on a
+                                        # bucket with a prefix or two names for one physical bucket
     ant storage init-bucket NAME        # write NAME's marker with this site as its writer (--dry-run)
     ant storage stamp [--dry-run]       # add `bucket: <default>` to every collection index.md without one
     ant storage move GROUP --to BUCKET [--apply] [--force] [--overwrite-differing] [--no-commit]
@@ -29,7 +30,8 @@ collection lists sites in ``share_with``; every deletion goes through lib/s3_gat
 
 ``init-bucket`` never overwrites a marker; a wrong one is removed by an admin by hand after checking it.
 ``stamp`` makes verified minimal edits (lib/md_edit.py) and one git commit in the store (``--no-commit``
-leaves the files changed and uncommitted). On a container site run it as ``ant-stack ingest -- ant storage ...``.
+leaves the files changed and uncommitted). On a container site run it as ``ant-stack ingest -- ant storage ...``;
+on a keyless site (S3 off in site.yaml) run it on the host with ``ANTHIVE_CONFIG`` naming the host config.
 """
 from __future__ import annotations
 
@@ -88,6 +90,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     for name in unknown:
         print(f"  {name:<16} NOT CONFIGURED: {', '.join(collections[name][:5])} "
               f"({len(collections[name])} collection(s) not served or synced)")
+    for problem_id, text in storage.storage_findings(site_storage):
+        print(f'  ERROR  {text} [{problem_id}] (`ant storage check` exits 1 on it)')
     return 0
 
 
@@ -97,6 +101,9 @@ def cmd_check(args: argparse.Namespace) -> int:
         print('This site has no bucket.')
         return 0
     failed = 0
+    for problem_id, text in storage.storage_findings(site_storage):
+        print(f'ERROR    {text} [{problem_id}]')
+        failed += 1
     for level, name, verdict in storage.marker_report(site_storage, _client(site_storage, probing=True)):
         print(f'{level.upper():<8} {name}: {verdict.message} [{verdict.code}]')
         failed += level == 'error'
