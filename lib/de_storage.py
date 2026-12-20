@@ -246,6 +246,10 @@ class DEWriter:
         ant_serve_url: Optional[str] = None,
     ):
         self.duckdb_path = Path(duckdb_path)
+        from storage import copy_refusal  # noqa: PLC0415
+        copied = copy_refusal(self.duckdb_path)
+        if copied:
+            raise DEWriterError(f"refusing to open {self.duckdb_path}: {copied}")
         if not self.duckdb_path.exists():
             raise DEWriterError(f"duckdb not found: {self.duckdb_path}")
         self.db_id = db_id

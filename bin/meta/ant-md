@@ -44,6 +44,7 @@ script_dir = Path(__file__).parent.resolve()
 lib_dir = script_dir.parent.parent / 'lib'
 sys.path.insert(0, str(lib_dir))
 
+from share import owner_field_refusal
 from metadata import ANNOTATION_FIELDS, ANNOTATION_LIST_FIELDS, parse_md_file, validate_annotation_field, write_md_file
 from obscol_tags import (
     ObsColTagError, known_tags, tag_description,
@@ -96,6 +97,10 @@ def _apply_updates_to_file(file_path: Path, updates: dict) -> int:
         return 1
 
     for key, value in updates.items():
+        refusal = owner_field_refusal(metadata, key, value)
+        if refusal:
+            print(f"ERROR: {file_path.name}: {refusal}", file=sys.stderr)
+            return 1
         if key.startswith('annotation.') or key in ANNOTATION_FIELDS:
             # POST-2026-06: annotation fields no longer live in .md frontmatter.
             # Direct the user at the new location instead of silently writing
@@ -247,6 +252,11 @@ def _delete_keys_from_file(file_path: Path, keys: list[str]) -> int:
         print(f"Error reading file: {e}", file=sys.stderr)
         return 1
 
+    for key in keys:
+        refusal = owner_field_refusal(metadata, key, deleting=True)
+        if refusal:
+            print(f"ERROR: {file_path.name}: {refusal}", file=sys.stderr)
+            return 1
     deleted = []
     for key in keys:
         if key in ANNOTATION_FIELDS:

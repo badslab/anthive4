@@ -44,6 +44,7 @@ script_dir = Path(__file__).parent.resolve()
 lib_dir = script_dir.parent.parent / 'lib'
 sys.path.insert(0, str(lib_dir))
 
+import storage  # noqa: E402
 from anthive_db import (  # noqa: E402
     AnnotationWriter,
     AnnotationWriterError,
@@ -125,6 +126,10 @@ def _read_tsv(path: Path, kind: str) -> pd.Series:
 
 def cmd_add(args, kind: str) -> int:
     duckdb_path = Path(args.duckdb).resolve()
+    copied = storage.copy_refusal(duckdb_path)
+    if copied:
+        print(f"ERROR: {duckdb_path.name}: {copied}", file=sys.stderr)
+        return 4
     tsv_path = Path(args.tsv).resolve()
     if not duckdb_path.exists():
         print(f"ERROR: duckdb not found: {duckdb_path}", file=sys.stderr)
@@ -207,6 +212,10 @@ def cmd_status(args) -> int:
 
 def cmd_rollback(args) -> int:
     duckdb_path = Path(args.duckdb).resolve()
+    copied = storage.copy_refusal(duckdb_path)
+    if copied:
+        print(f"ERROR: {duckdb_path.name}: {copied}", file=sys.stderr)
+        return 4
     if not duckdb_path.exists():
         print(f"ERROR: duckdb not found: {duckdb_path}", file=sys.stderr)
         return 3

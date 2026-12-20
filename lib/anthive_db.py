@@ -2749,6 +2749,12 @@ class AnnotationWriter:
             )
 
         self.duckdb_path = Path(duckdb_path)
+        # A dataset copied from another site is never written here (doc/DESIGN_multi_bucket.md), checked
+        # before any file is opened.
+        from storage import copy_refusal  # noqa: PLC0415
+        copied = copy_refusal(self.duckdb_path)
+        if copied:
+            raise AnnotationWriterError(f"refusing to open {self.duckdb_path}: {copied}")
         if not self.duckdb_path.exists():
             raise AnnotationWriterError(f"duckdb not found: {self.duckdb_path}")
         self.verbatim_names = verbatim_names

@@ -103,6 +103,7 @@ from geneset import (                  # type: ignore
     Experiment, Geneset, GenesetRegistry,
 )
 from h5adstore import H5adEntry, find_h5ad   # type: ignore
+import storage          # type: ignore
 from metadata import parse_md_file           # type: ignore
 from celltype_scope import cell_type_groups, group_summary, module_scope  # type: ignore
 from scores_parquet import delete_scores, read_scores, upsert_scores  # type: ignore
@@ -554,6 +555,9 @@ def main() -> int:
     entry = find_h5ad(h5ad_root, args.db_id)
     if entry is None:
         sys.exit(f'ERROR: dataset {args.db_id!r} not found in h5adstore ({h5ad_root})')
+    _copied = storage.copy_refusal(entry.md_path)
+    if _copied:
+        sys.exit(f'ERROR: {entry.db_id}: {_copied}')
 
     if not entry.duckdb_path.exists():
         sys.exit(

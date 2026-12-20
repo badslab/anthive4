@@ -104,6 +104,42 @@ def stricter_access(reader_value: str, owner_value: str) -> bool:
     return access_openness(reader_value) >= access_openness(owner_value)
 
 
+def owner_field_refusal(metadata: Dict[str, Any], key: str, value: Any = None, deleting: bool = False) -> Optional[str]:
+    """Why ``ant-md`` may not set (or delete) ``key`` of a copied dataset's ``.md``, or None. The owner's fields
+    (:data:`OWNER_TERMS`) and the ``source:`` block are never edited here, and ``access`` only to something at
+    least as strict as ``source.access``. An own dataset (no ``source:`` block) has no such rule."""
+    source = metadata.get(SOURCE_FIELD)
+    if not isinstance(source, dict):
+        return None
+    site = str(source.get('site') or 'another site')
+    top = key.split('.', 1)[0]
+    if top == SOURCE_FIELD:
+        return f'{key} is the record of the copy from site {site}; it changes only with `ant share copy --update`'
+    if top in OWNER_TERMS:
+        return f'{key} belongs to site {site} (copied from there); change it there and copy again'
+    if top == 'access' and not deleting and not stricter_access(_normal(value), str(source.get('access') or '')):
+        return (f'access {_normal(value)!r} is more open than {str(source.get("access") or "not public")!r}, '
+                f'the owner\'s (site {site}); a copy may be stricter, never more open')
+    return None
+
+
+def mus_terms_refusal(source: Optional[Dict[str, Any]], existing: Dict[str, Any],
+                      client_fields: Dict[str, Any]) -> Optional[str]:
+    """Why a ``.h5ad.mus`` edit of a copied dataset is refused, or None: a changed owner term, or an ``access``
+    more open than ``source.access``. ``source`` None (an own dataset) never refuses."""
+    if not isinstance(source, dict):
+        return None
+    site = str(source.get('site') or 'another site')
+    for name in OWNER_TERMS:
+        if name in client_fields and _normal(client_fields[name]) != _normal(existing.get(name)):
+            return f'{name} belongs to site {site} (copied from there); change it there and copy again'
+    if 'access' in client_fields and _normal(client_fields['access']) != _normal(existing.get('access')) \
+            and not stricter_access(_normal(client_fields['access']), str(source.get('access') or '')):
+        return (f'access {_normal(client_fields["access"])!r} is more open than the owner\'s '
+                f'{str(source.get("access") or "not public")!r} (site {site}); a copy may be stricter, never more open')
+    return None
+
+
 # ── bucket probes ──────────────────────────────────────────────────────────────
 
 

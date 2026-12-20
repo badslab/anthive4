@@ -43,6 +43,7 @@ is reported as S3-only and never deleted automatically.
 import argparse
 import contextlib
 import fnmatch
+import hashlib
 import re
 import shutil as _shutil
 import sys
@@ -59,6 +60,7 @@ from h5adstore import catalog_dataset_mds, iter_catalog_entries  # noqa: E402
 from metadata import get_priority, parse_md_file, PRIORITY_DEFAULT  # noqa: E402
 from s3_etag import etag_matches_file, md5_file, sha256_file  # noqa: E402
 import s3_gate  # noqa: E402
+import share as share_lib  # noqa: E402
 import storage as storage_lib  # noqa: E402
 
 # Only these extensions are ever pushed/pulled.
@@ -676,6 +678,58 @@ def _rebuild_module_variability_if_stale(
 
 
 
+def _push_shared_mus(client, data_folder: Path, prefix: str, bucket: str, pattern: Optional[str], dry_run: bool,
+                     gates: Dict[str, 's3_gate.S3Gate']) -> int:
+    """Upload the ``.h5ad.mus`` of every own dataset (no ``source:`` block) whose ``share_with`` is not empty
+    when its sha256 differs from the bucket's copy (doc/DESIGN_multi_bucket.md, "Copied once, never refreshed;
+    deviations warn"): a reader compares its copy with the owner's terms and annotation there. Every upload is
+    gate-checked like the others. Returns the number uploaded (or that would be)."""
+    count = 0
+    for md_path in sorted(data_folder.glob('*/*.md')):
+        if md_path.name in ('index.md', 'README.md') or md_path.parent.name.startswith(('_', '.')):
+            continue
+        mus_path = md_path.with_suffix('.h5ad.mus')
+        rel = str(mus_path.relative_to(data_folder))
+        if not mus_path.is_file() or (pattern and not fnmatch.fnmatch(rel, pattern)):
+            continue
+        if storage_lib.is_copy(md_path) or not storage_lib.share_with_of(md_path):
+            continue
+        if not _writable(rel)[0]:
+            continue
+        local_sha = sha256_file(mus_path)
+        target_bucket, s3_key = _bucket_for(rel, bucket), _s3_key(rel, prefix)
+        try:
+            head = client.head_object(Bucket=target_bucket, Key=s3_key)
+            remote_sha = (head.get('Metadata') or {}).get(SHA_METADATA_KEY, '')
+            if not remote_sha:
+                remote_sha = hashlib.sha256(client.get_object(Bucket=target_bucket, Key=s3_key)['Body'].read()).hexdigest()
+        except Exception as exc:  # noqa: BLE001 - absent: upload; any other failure: say so, push the rest
+            if share_lib.classify_error(exc) != 'missing':
+                print(f'[ERROR] {rel}: cannot read the bucket copy ({exc})')
+                continue
+            remote_sha = ''
+        if remote_sha == local_sha:
+            continue
+        count += 1
+        if dry_run:
+            print(f'[would {"UPDATE" if remote_sha else "UPLOAD"}] {rel}  (shared with {", ".join(storage_lib.share_with_of(md_path))})')
+            continue
+        try:
+            gate = gates.get(target_bucket)
+            if gate is None:
+                gate = gates[target_bucket] = s3_gate.gate_for(client, target_bucket, store=data_folder)
+            gate.check_write(s3_key)
+        except s3_gate.GateRefused as exc:
+            print(f'[REFUSED] {rel}: {exc.reason}')
+            count -= 1
+            continue
+        print(f'[{"UPDATE" if remote_sha else "UPLOAD"}] {rel}  (shared)')
+        client.upload_file(str(mus_path), target_bucket, s3_key,
+                           ExtraArgs={'Metadata': {MTIME_METADATA_KEY: str(_local_mtime(mus_path)),
+                                                   SHA_METADATA_KEY: local_sha}})
+    return count
+
+
 def cmd_push(args, s3_cfg: dict, data_folder: Path) -> None:
     # Slaves are read-only mirrors — pushing would propagate local
     # divergence back to the primary, defeating the point of the mode.
@@ -709,6 +763,11 @@ def cmd_push(args, s3_cfg: dict, data_folder: Path) -> None:
     skipped = 0
     not_ours = 0
     for local_path, rel in local_files:
+        copied = storage_lib.copy_refusal(local_path)
+        if copied:
+            # a dataset copied from another site: its data are the owner's, refused before the file is read
+            print(f'[REFUSED] {rel}: {copied}')
+            continue
         writable, why_not = _writable(rel)
         if not writable:
             not_ours += 1
@@ -763,6 +822,9 @@ def cmd_push(args, s3_cfg: dict, data_folder: Path) -> None:
 
     if not_ours:
         print(f'\n{not_ours} file(s) not pushed: their bucket is not writable by this site')
+    mus_pushed = _push_shared_mus(client, data_folder, prefix, bucket, args.filter, dry_run, gates)
+    if mus_pushed:
+        print(f'{mus_pushed} .h5ad.mus of shared dataset(s) {"would be " if dry_run else ""}uploaded')
     if dry_run:
         print(f'\nDry run (nothing uploaded).  Would upload: {uploaded},  skipped (up-to-date): {skipped}')
     else:

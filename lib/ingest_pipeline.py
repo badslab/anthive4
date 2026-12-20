@@ -1056,9 +1056,9 @@ class Pipeline:
         not name or reads only, or the dataset is a copy of another site's (phase 1). None otherwise; a new
         collection goes to the default bucket."""
         storage = self.config.storage
-        if storage is None:
-            return None
         import storage as storage_module  # noqa: PLC0415
+        if storage is None:
+            return storage_module.copy_refusal(store_md)
         if store_md.exists():
             return storage_module.write_refusal(store_md, storage=storage)
         if store_group.is_dir() and storage.enabled:
@@ -2245,6 +2245,11 @@ class Pipeline:
             outcome.state, outcome.detail = 'failed', f'{db_id} is not in the store'
             return outcome
         outcome.db_id = db_id
+        import storage as storage_module  # noqa: PLC0415
+        copied = storage_module.copy_refusal(md)
+        if copied:
+            outcome.state, outcome.detail = 'failed', f'{db_id}: {copied}'
+            return outcome
         store_dir, basename = md.parent, md.stem
         data_project = md.relative_to(self.config.store_root).parts[0]
         if data_project != deposit.get('data_project'):

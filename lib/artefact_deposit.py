@@ -624,6 +624,8 @@ class ArtefactDepositService(DepositService):
         if scope_db_id is not None and (context.dataset_folder.get(scope_db_id) != data_project
                                         or not context.policy.dataset_visible(scope_db_id, context.viewer)):
             raise DepositError(422, 'invalid_scope', f'{scope} is not a dataset of {data_project}')
+        if scope_db_id is not None:
+            self.refuse_copied(scope_db_id)
         kind = block.get('kind')
         if kind not in artefacts.KINDS:
             raise DepositError(422, 'invalid_kind', f'kind is one of {", ".join(artefacts.KINDS)}')
@@ -875,6 +877,7 @@ class ArtefactDepositService(DepositService):
         """Review N1: DE tables change the dataset (a patch version and new DE studies), so a de_table (and
         the de_only alias) needs the right to update the dataset, as the 2.46 DE-only route did. Obs-columns
         deposits need the same right."""
+        self.refuse_copied(db_id)
         if not self.may_update_dataset(identity, db_id):
             raise DepositError(403, 'not_owner', f'{what} are added to {db_id} by its owner or an admin '
                                                  f'(datasets_deposit_update_policy: own); ask an admin to record '
