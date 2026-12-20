@@ -292,7 +292,7 @@ s3:
   # Anthive maintainers together with the keys (doc/DEPLOY_CONTAINERS.md,
   # "Where the data comes from"). The examples are placeholders.
   enabled: false
-  endpoint: null     # e.g. s3.example.org (host name only, no https://)
+  endpoint: null     # e.g. s3.example.org (https:// is assumed; a full URL such as http://127.0.0.1:9000 works too)
   region: null       # e.g. example-region
   bucket: null       # e.g. example-bucket
   # This site's folder in the bucket. Everything the site writes goes below it (datasets, the catalogue
@@ -323,7 +323,10 @@ s3:
 # bucket, run `ant-stack ingest -- ant storage init-bucket <name>` once on the site that writes it.
 # To show a dataset another site holds, name that site's bucket with mode: ro (a read pair in the secrets)
 # and copy the dataset's metadata with `ant share copy` (doc/DEPLOY_CONTAINERS.md "Sharing a dataset with
-# another site"); the owner lists this site in share_with in the dataset's .md.
+# another site"); the owner lists this site in share_with in the dataset's .md. A site with copies needs
+# s3.api_access: read and a read pair for every bucket of the site (its own default bucket too); without
+# api_access read a copy is listed as unavailable. A bucket entry may set use_path_style: true (MinIO and
+# similar) and an http:// endpoint.
 # storage:
 #   default_bucket: lab
 #   buckets:

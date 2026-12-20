@@ -502,10 +502,13 @@ def pick(endpoints, auth=None):
 - `_scan_databases` reads the `.md` files; keys come from `storage.locate`, no bucket is listed. `_probe_remote`
   HEADs the duckdb of every dataset not held locally (`SCAN_PROBE_THREADS`), and for a copy (a `source:` block)
   also reads the owner's `.h5ad.mus` (cached by ETag) and compares it with the copy (`share.deviations`). A bucket
-  whose endpoint did not answer is not asked again in one scan.
+  whose endpoint did not answer is not asked again in one scan. A copy is decided by the `.md` `source:` block
+  alone, also when its `.duckdb` is local (a pulled file never makes it an own dataset: `served_from`, deviation
+  checks and the 409 refusals still apply; it is served from the local file).
 - Own dataset with no duckdb anywhere: dropped, as before. A copy with a missing object, or any dataset with an
   unreachable endpoint or a refused key: listed with `available: false` and `unavailable_reason` (`missing`,
-  `unreachable`, `forbidden`); an unconfigured bucket counts as `forbidden`. They come back at the next scan.
+  `unreachable`, `forbidden`); an unconfigured bucket counts as `forbidden`, and so does a copy on a site whose api has no S3
+  access (`s3.api_access: none`). They come back at the next scan.
   `ConnectionPool.unavailable` (by db url) makes `get_connection` raise `UnavailableDatabaseError`, and
   `_UnavailableDatasetGuard` (registered inside `_DatasetAccessGuard`, so a hidden dataset still answers 404)
   answers data routes with 503; `''`, `info`, `source`, `source.mus` and the journal stay open.
