@@ -476,6 +476,29 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
     `api_url` for a tools listener a keyless site never has, and restarted the api from cron without `--site`
     and every hour. New `ant sync pull --placed-marker FILE`; the cron job restarts the api only when the file
     is there.
+- Second round of the release check (2026-12-20):
+  - Security: a host config without `api_url` made every host tool POST rescan, release and restore to
+    `http://localhost:8080` with the site's internal secret, to whatever listens there on a keyless host. New
+    `api_url: off` (also `none`, `no`, `false`, YAML's boolean off, and `ANTHIVE_API_URL=off`). The rule lives in
+    lib/config.py: `api_url_off`, `get_api_url` returns `API_OFF_URL` (an `.invalid` host, so a forgotten caller
+    resolves nothing), `internal_auth_headers` returns `{}`, and `api_call_allowed(url, what)` is the one check
+    every POST helper calls (ant-sync `_admin_post`, `anthive_db._post_ant_serve` and so AnnotationWriter and
+    DEWriter, `ingest_pipeline.ApiClient` (raises `ApiOff`), ant-drop-indexes, ant-migrate-to-parquet, ant-score
+    `_run_rescan`, ant-de-fill-base-mean, both fleet scorers, ant-refresh-views). It prints
+    `ant-serve: api_url is off, no rescan/release asked` once per process. `ant ingest` and `ant ingest-watch`
+    refuse to start with the api off (publishing needs it). ant-share and ant-storage make no api call.
+  - Decision on the implicit default: kept. With neither `api_url` nor `ANTHIVE_API_URL` the tools still call
+    `http://localhost:<rest_api_port>` with the secret, because a shared dev host (`local_tools_trusted: false`,
+    GitLab #97) needs the secret on loopback and `rest_api_port` always has a value from the defaults, so "no
+    port configured" cannot be told apart. The default never leaves the machine. `api_call_allowed` warns once
+    per process when it sends the secret to that implicit default; the guide's host config sets `api_url: off`.
+  - ant-sync tells `skipped (ant-serve not reachable at <url>)` from a 401 or 403 (`WARNING: the api at <url>
+    refused the internal secret`), flushes stdout before its `Error:` line and counts unlistable buckets and
+    unplaced files apart in it (`_failure_line`).
+  - `ant-stack check` on a keyless site: datasets without a local .duckdb point at the host cron
+    (`missing_duckdb_advice`), not at `s3.api_access: read` or `ant-stack ingest -- ant sync pull`. The stale
+    status message formats its age (`share.format_age`) and says it is judged on `checked_at`. A YAML syntax
+    error in site.yaml is one line with file, line and column (`yaml_error_line`), exit 2.
 
 ## ant-serve (from bin/api/CLAUDE.md)
 

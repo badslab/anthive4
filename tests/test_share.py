@@ -375,10 +375,20 @@ def test_a_stale_status_file_is_refused(world, tmp_path):
     then = datetime(2026, 12, 20, 10, tzinfo=timezone.utc)
     share.write_status_file(tmp_path / 's.json', share.copy_status(reader, site_storage, client), 'anthive', now=then)
     assert share.read_status_file(tmp_path / 's.json', now=then + timedelta(days=1)).copies
-    with pytest.raises(share.StatusFileError, match='stale'):
+    # judged on checked_at, never the file's mtime (a fresh file with an old check is stale)
+    with pytest.raises(share.StatusFileError,
+                       match=r'^stale: checked_at 2026-12-20T10:00:00Z, more than 2 days ago$'):
         share.read_status_file(tmp_path / 's.json', now=then + share.STATUS_MAX_AGE + timedelta(minutes=1))
     with pytest.raises(FileNotFoundError):
         share.read_status_file(tmp_path / 'absent.json')
+
+
+@pytest.mark.parametrize('age, text', [
+    ({'days': 2}, '2 days'), ({'days': 1, 'hours': 3}, '1 day 3 hours'), ({'hours': 5}, '5 hours'),
+    ({'minutes': 1}, '1 minute'), ({'minutes': 40, 'seconds': 59}, '40 minutes'), ({'hours': 1}, '1 hour')])
+def test_format_age(age, text):
+    from datetime import timedelta
+    assert share.format_age(timedelta(**age)) == text
 
 
 def test_the_default_path_is_below_state_dir_and_env_wins(tmp_path, monkeypatch):

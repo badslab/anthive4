@@ -80,7 +80,11 @@ dataset with a KEEP sidecar whole in its local version (row status KEEP). A prim
 checked against the real free space before every download, `--evict` or not. Downloads run in try/finally so a released duckdb is always restored
 and the catalog rescanned, also after a failed download. A generic pull that overwrites a `.duckdb`
 releases it first and rescans after. The ant-serve URL is `config.get_api_url` (`ANTHIVE_API_URL` / `api_url`);
-a compose-only host such as `http://api:8080` used outside a container is warned about once. Tests:
+a compose-only host such as `http://api:8080` used outside a container is warned about once. `_admin_post` asks
+`config.api_call_allowed` first: with `api_url: off` it returns `API_OFF` (no request, no secret), and `_rescan`
+says `skipped (api_url is off)`, `skipped (ant-serve not reachable at <url>)` or, for a 401 or 403, a WARNING that
+the api refused the internal secret (`_rescan_outcome`). A pull that exits 1 prints one `Error:` line after
+flushing stdout, buckets that could not be listed and unplaced files counted apart (`_failure_line`). Tests:
 `tests/test_ant_sync_dry_run.py` (recording fake S3 that allows only list/HEAD).
 
 Artefacts (2.47.0): `push` never touches `<Group>/static/artefacts/`; `pull` runs `lib/artefact_sync.py` after

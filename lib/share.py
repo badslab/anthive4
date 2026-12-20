@@ -737,6 +737,21 @@ def _stamp(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+def format_age(age: timedelta) -> str:
+    """``2 days``, ``1 day 3 hours``, ``5 hours`` or ``40 minutes``: an age for a message, never ``2 days, 0:00:00``."""
+    def unit(count: int, name: str) -> str:
+        return f'{count} {name}' + ('' if count == 1 else 's')
+
+    minutes = max(int(age.total_seconds() // 60), 0)
+    days, rest = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(rest, 60)
+    if days:
+        return unit(days, 'day') + (f' {unit(hours, "hour")}' if hours else '')
+    if hours:
+        return unit(hours, 'hour')
+    return unit(minutes, 'minute')
+
+
 def probe_outcome(row: CopyStatus) -> str:
     """``ok``, ``missing``, ``forbidden`` or ``unreachable`` of one row; a bucket this config does not name could
     not be probed and counts as ``forbidden``, as in ant-serve's scan."""
@@ -798,7 +813,7 @@ def read_status_file(path: Path, now: Optional[datetime] = None,
     checked_at = _parse_stamp(document.get('checked_at'))
     age = (now or datetime.now(timezone.utc)) - checked_at
     if age > max_age:
-        raise StatusFileError(f'stale: checked {_stamp(checked_at)}, more than {max_age} ago')
+        raise StatusFileError(f'stale: checked_at {_stamp(checked_at)}, more than {format_age(max_age)} ago')
     if not isinstance(document.get('copies'), list):
         raise StatusFileError('copies is not a list')
     status = HostStatus(checked_at=checked_at)

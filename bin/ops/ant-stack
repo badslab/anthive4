@@ -263,6 +263,15 @@ def site_path(args: argparse.Namespace) -> Path:
     return Path(raw).expanduser().resolve()
 
 
+def yaml_error_line(path: Path, exc: Exception) -> str:
+    """One line for a YAML syntax error: ``<file>:<line>:<column>: YAML syntax error: <problem>`` (1-based)."""
+    mark = getattr(exc, 'problem_mark', None)
+    where = f"{path}:{mark.line + 1}:{mark.column + 1}" if mark is not None else str(path)
+    problem = getattr(exc, 'problem', None) or str(exc).splitlines()[0]
+    context = getattr(exc, 'context', None)
+    return f"{where}: YAML syntax error: {problem}" + (f" ({context})" if context else '')
+
+
 def load_site(path: Path, allow_root: bool = False) -> dict:
     """Read and validate site.yaml. Every command loads the site through here, so this is where a site
     whose containers would run as root is refused (``refuse_root``); only commands that neither write
@@ -270,7 +279,10 @@ def load_site(path: Path, allow_root: bool = False) -> dict:
     if not path.exists():
         raise SiteError(f"{path} not found; run `ant-stack init` first")
     defaults = yaml.safe_load(EXAMPLE.read_text()) or {}
-    user = yaml.safe_load(path.read_text()) or {}
+    try:
+        user = yaml.safe_load(path.read_text()) or {}
+    except yaml.YAMLError as exc:
+        raise SiteError(yaml_error_line(path, exc)) from None
     if not isinstance(user, dict):
         raise SiteError(f"{path} must be a YAML mapping (site:, data:, auth:, ...)")
     _drop_removed_site_keys(user)
@@ -2396,6 +2408,37 @@ def bucket_holds_advice(site: dict) -> list[str]:
                     scope=ADVICE_SCOPE) for finding in findings]
 
 
+def missing_duckdb_advice(site: dict, mds: list) -> list[str]:
+    """``check``'s lines about datasets without a local .duckdb, split into copies and own datasets. With S3
+    off (keyless) the host cron places both, so the advice names that job, never `ant-stack ingest`."""
+    lines: list[str] = []
+    missing = [p for p in mds if not p.with_suffix('.duckdb').exists()]
+    remote = bool(site['s3'].get('enabled') and site['s3']['api_access'] != 'none')
+    # A copy is read from the owner's bucket and is never pulled: it needs the api's S3 read access.
+    import storage as storage_lib  # noqa: PLC0415
+    missing_copies = [p for p in missing if storage_lib.is_copy(p)]
+    missing_own = [p for p in missing if p not in missing_copies]
+    keyless = not site['s3'].get('enabled')
+    host_pull = ("S3 is off (keyless): the host cron places them (`ant sync pull --include-duckdb "
+                 "--include-copies` with the host config, see \"Keyless containers\" in "
+                 "doc/DEPLOY_CONTAINERS.md); they are unavailable until then")
+    if missing_copies and keyless:
+        lines.append(f"{len(missing_copies)} copied dataset(s) have no local .duckdb. {host_pull}")
+    elif missing_copies and not remote:
+        lines.append(f"{len(missing_copies)} copied dataset(s) are read from the owning site's bucket, which the "
+                     f"api cannot reach (s3.api_access: none): they are listed as unavailable. A site with "
+                     f"copies needs s3.api_access: read and a read key pair for every bucket of the site")
+    if missing_own and keyless:
+        lines.append(f"{len(missing_own)} of {len(mds)} datasets have no local .duckdb. {host_pull}")
+    elif missing_own:
+        lines.append(f"{len(missing_own)} of {len(mds)} datasets have no local .duckdb: they are "
+                     + ("served from S3 (slow)" if remote else
+                        "not served (the api has no S3 access, s3.api_access: none)")
+                     + "; pull them with `ant-stack ingest -- ant sync pull --include-duckdb` (on a site with "
+                       "sync_policy.mode: priority: `ant-stack ingest -- ant sync pull`)")
+    return lines
+
+
 def copied_dataset_check(site: dict) -> list[str]:
     """Datasets copied from another site (a ``source:`` block, ``ant share copy``), doc/DESIGN_multi_bucket.md:
 
@@ -2465,7 +2508,8 @@ def _host_share_status_check(site: dict, copies: list) -> list[str]:
     """A keyless site (``s3.enabled: false``) with copies: the deviations come from the host's
     ``ant share status --write-status`` (doc/DEPLOY_CONTAINERS.md, "Keyless containers"), as the api shows them.
     All advice: ``share_status_missing`` (no file, or a copy the last check did not see), ``share_status_stale``
-    (older than the api's limit, ``share.STATUS_MAX_AGE``; its deviations are not passed on),
+    (its ``checked_at``, not the file's mtime, older than the api's limit, ``share.STATUS_MAX_AGE``; its
+    deviations are not passed on),
     ``share_status_unreadable``, and the file's deviations under their own ids (``source_data_changed`` and so on)
     plus ``copied_dataset_unavailable`` for a probe that was not ok."""
     import datetime as datetime_module  # noqa: PLC0415
@@ -2483,8 +2527,9 @@ def _host_share_status_check(site: dict, copies: list) -> list[str]:
                         id='share_status_unreadable', scope=ADVICE_SCOPE)]
     if status.stale():
         checked = status.checked_at.strftime('%Y-%m-%dT%H:%M:%SZ')
-        return [Problem(f"the share status file {path} was written {checked}, more than "
-                        f"{share_lib.STATUS_MAX_AGE} ago: the api ignores it and shows no deviations; {fix}",
+        return [Problem(f"the share status file {path} has checked_at {checked}, more than "
+                        f"{share_lib.format_age(share_lib.STATUS_MAX_AGE)} ago: the api ignores it and shows no "
+                        f"deviations; {fix}",
                         id='share_status_stale', scope=ADVICE_SCOPE)]
     problems: list[str] = []
     store = Path(site['_h5adstore'])
@@ -3093,22 +3138,8 @@ def check(site: dict, running: bool = False) -> list[str]:
             _warn(f"no datasets yet: {store} has no dataset .md files, so the catalog is empty "
                   f"(clone the h5adstore repo there, see doc/DEPLOY_CONTAINERS.md)")
         else:
-            missing = [p for p in mds if not p.with_suffix('.duckdb').exists()]
-            remote = bool(site['s3'].get('enabled') and site['s3']['api_access'] != 'none')
-            # A copy is read from the owner's bucket and is never pulled: it needs the api's S3 read access.
-            import storage as storage_lib  # noqa: PLC0415
-            missing_copies = [p for p in missing if storage_lib.is_copy(p)]
-            missing_own = [p for p in missing if p not in missing_copies]
-            if missing_copies and not remote:
-                _warn(f"{len(missing_copies)} copied dataset(s) are read from the owning site's bucket, which the "
-                      f"api cannot reach (s3.api_access: none): they are listed as unavailable. A site with "
-                      f"copies needs s3.api_access: read and a read key pair for every bucket of the site")
-            if missing_own:
-                _warn(f"{len(missing_own)} of {len(mds)} datasets have no local .duckdb: they are "
-                      + ("served from S3 (slow)" if remote else
-                         "not served (the api has no S3 access, s3.api_access: none)")
-                      + "; pull them with `ant-stack ingest -- ant sync pull --include-duckdb` (on a site with "
-                        "sync_policy.mode: priority: `ant-stack ingest -- ant sync pull`)")
+            for line in missing_duckdb_advice(site, mds):
+                _warn(line)
     _check_caddy_readable(site)
     problems += _check_extra_mounts(site)
     _check_symlinks(site)

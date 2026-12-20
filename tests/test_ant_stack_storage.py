@@ -254,6 +254,19 @@ def test_every_offending_bucket_entry_is_named_in_one_refusal(ant_stack, tmp_pat
     assert err.count('PROBLEM  [bucket_prefix_not_allowed]') == 2 and err.count('PROBLEM  [bucket_shared_physical]') == 2
 
 
+def test_a_yaml_syntax_error_is_one_line_with_file_line_and_column(ant_stack, tmp_path, monkeypatch, capsys):
+    """Release check 2.54.1: a site.yaml with a syntax error ended `check` in a traceback."""
+    path = tmp_path / 'site.yaml'
+    path.write_text('site:\n  name: lab\ns3:\n  enabled: false\n   bucket: [oops\n')
+    monkeypatch.setattr('sys.argv', ['ant-stack', '--site', str(path), 'check'])
+    assert ant_stack.main() == 2
+    out = capsys.readouterr()
+    lines = out.err.strip().splitlines()
+    assert len(lines) == 1 and 'Traceback' not in out.err + out.out
+    assert lines[0].startswith(f'[ant-stack] ERROR: {path}:5:')
+    assert 'YAML syntax error' in lines[0]
+
+
 def test_one_physical_name_at_two_endpoints_is_still_the_config_refusal(ant_stack, tmp_path):
     storage = json.loads(json.dumps(STORAGE))
     storage['buckets']['partner'].update(bucket='ext')            # ext lives at other.example.org
@@ -472,6 +485,8 @@ def test_a_stale_or_bad_status_file_is_advice(ant_stack, tmp_path):
     _status_file(site, [('Shared/data.md', 'ok', ['source_data_changed'])], checked_at=old)
     stale = ant_stack.copied_dataset_check(site)
     assert [item.id for item in stale] == ['share_status_stale']           # its deviations are not passed on
+    assert 'has checked_at ' in stale[0] and 'more than 2 days ago' in stale[0]
+    assert '0:00:00' not in stale[0]
     ant_stack_status_path(site).write_text('{not json')
     assert [item.id for item in ant_stack.copied_dataset_check(site)] == ['share_status_unreadable']
 
@@ -485,6 +500,38 @@ def test_a_keyless_copy_more_open_than_its_owner_still_blocks(ant_stack, tmp_pat
 
 def test_a_keyless_site_without_copies_has_no_status_advice(ant_stack, tmp_path):
     assert ant_stack.copied_dataset_check(_keyless_site(ant_stack, tmp_path)) == []
+
+
+def _own_dataset(site):
+    folder = site['_h5adstore'] / 'Own'
+    folder.mkdir(exist_ok=True)
+    (folder / 'mine.md').write_text('---\nid: MIN\n---\n')
+    return folder / 'mine.md'
+
+
+def test_missing_duckdbs_on_a_keyless_site_point_at_the_host_cron(ant_stack, tmp_path):
+    """Release check 2.54.1 (J): with S3 off, check asked for s3.api_access: read and `ant-stack ingest -- ant
+    sync pull`, neither of which works on a keyless site."""
+    site = _keyless_site(ant_stack, tmp_path)
+    mds = [_copy(site) / 'data.md', _own_dataset(site)]
+    lines = ant_stack.missing_duckdb_advice(site, mds)
+    assert len(lines) == 2
+    assert lines[0].startswith('1 copied dataset(s) have no local .duckdb. S3 is off (keyless): the host cron')
+    assert lines[1].startswith('1 of 2 datasets have no local .duckdb. S3 is off (keyless): the host cron')
+    for line in lines:
+        assert '`ant sync pull --include-duckdb --include-copies` with the host config' in line
+        assert 'unavailable until then' in line
+        assert 'api_access' not in line and 'ant-stack ingest' not in line
+
+
+def test_missing_duckdbs_on_a_site_with_s3_keep_their_advice(ant_stack, tmp_path):
+    site = ant_stack.load_site(_write_site(tmp_path, s3={'enabled': True, 'endpoint': 's3.example.org',
+                                                         'bucket': 'b'}))
+    ant_stack.ensure_secrets(site)
+    mds = [_copy(site) / 'data.md', _own_dataset(site)]
+    lines = ant_stack.missing_duckdb_advice(site, mds)
+    assert 'needs s3.api_access: read' in lines[0]
+    assert '`ant-stack ingest -- ant sync pull --include-duckdb`' in lines[1]
 
 
 def test_probe_client_has_short_timeouts_and_one_attempt(ant_stack, monkeypatch):
