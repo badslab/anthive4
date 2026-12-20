@@ -2342,6 +2342,28 @@ def bucket_collection_advice(site: dict) -> list[str]:
             for name, folders in sorted(missing.items())]
 
 
+def bucket_holds_advice(site: dict) -> list[str]:
+    """Advice ``bucket_holds_mismatch``: a dataset whose agreement class or access does not fit the ``holds:`` of
+    its bucket (a restricted agreement in a bucket marked open or public, a public dataset in one marked
+    restricted; lib/storage_holds.py). A check only: the curator decides which bucket a collection is in."""
+    store = site.get('_h5adstore')
+    storage = site.get('_storage')
+    if storage is None or not store or not Path(store).is_dir():
+        return []
+    holds = {name: entry.get('holds', 'any') for name, entry in storage['buckets'].items()}
+    if not any(value != 'any' for value in holds.values()):
+        return []
+    if str(REPO / 'lib') not in sys.path:
+        sys.path.insert(0, str(REPO / 'lib'))
+    import dataset_status  # noqa: PLC0415
+    import storage_holds  # noqa: PLC0415
+    findings = storage_holds.holds_findings(Path(store), storage['default_bucket'], holds,
+                                            agreements=dataset_status.known_agreements(site.get('anthive') or {}))
+    return [Problem(finding.message + " (holds: is a check, not a placement rule; move the collection with "
+                    "`ant storage move`, or correct the agreement or access)", id='bucket_holds_mismatch',
+                    scope=ADVICE_SCOPE) for finding in findings]
+
+
 def _check_s3(site: dict) -> list[str]:
     """S3 key files for ingest (always the read-write pair) and for the api
     (none, the read-only pair, or the read-write pair; s3.api_access)."""
@@ -2911,6 +2933,7 @@ def check(site: dict, running: bool = False) -> list[str]:
         problems += bucket_layout_advice(site)
         problems += bucket_marker_check(site)
         problems += bucket_collection_advice(site)
+        problems += bucket_holds_advice(site)
     problems += _check_datasets(site)
     problems += _check_artefacts(site)
     problems += _check_journal(site)

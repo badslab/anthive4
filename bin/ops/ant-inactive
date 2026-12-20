@@ -1,17 +1,18 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
-# dependencies = []
+# dependencies = ["pyyaml"]
 # ///
 
 """
 ant-inactive — mark/unmark datasets as inactive.
 
-Inactive datasets are skipped by the REST API and by ant-sync.
+Inactive datasets are skipped by the REST API and by ant-sync. A dataset whose share_with lists sites (other
+sites copied or may copy its metadata and read its data from the bucket) is marked only with --force.
 The .duckdb is deleted on mark; the .h5ad and .md are never touched.
 A <basename>.inactive sidecar file records the state.
 
 Usage:
-  ant-inactive mark   <path> [path ...]   Mark inactive, delete .duckdb
+  ant-inactive mark   <path> [path ...] [--force]   Mark inactive, delete .duckdb
   ant-inactive unmark <path> [path ...]   Mark active again
   ant-inactive list   [folder]            List all inactive datasets
 
@@ -26,6 +27,9 @@ Usage:
 import argparse
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'lib'))
+import storage  # noqa: E402
 
 DATA_EXTENSIONS = {'.h5ad', '.duckdb', '.md', '.inactive'}
 
@@ -56,7 +60,9 @@ def _find_md_files(input_path: Path) -> list[Path]:
     return []
 
 
-def cmd_mark(paths: list[str]) -> None:
+def cmd_mark(paths: list[str], force: bool = False) -> int:
+    """Mark datasets inactive. Returns 1 when a dataset was skipped because sites read it (no ``--force``)."""
+    skipped = 0
     for raw_path in paths:
         for md_path in _find_md_files(Path(raw_path)):
             inactive_sidecar = md_path.with_suffix('.inactive')
@@ -64,6 +70,12 @@ def cmd_mark(paths: list[str]) -> None:
 
             if inactive_sidecar.exists():
                 print(f'  already inactive: {md_path}')
+                continue
+            readers = storage.share_with_of(md_path)
+            if readers and not force:
+                print(f'  kept: {md_path.stem} is shared with {", ".join(readers)}; they read its data from the '
+                      f'bucket. Use --force to retire it anyway')
+                skipped += 1
                 continue
 
             inactive_sidecar.touch()
@@ -74,6 +86,7 @@ def cmd_mark(paths: list[str]) -> None:
                 print(f'  deleted .duckdb:  {duckdb_path.name}')
             else:
                 print(f'  no .duckdb to delete')
+    return 1 if skipped else 0
 
 
 def cmd_unmark(paths: list[str]) -> None:
@@ -123,6 +136,8 @@ def main() -> None:
 
     mark_parser = subparsers.add_parser('mark', help='Mark inactive, delete .duckdb')
     mark_parser.add_argument('paths', nargs='+', help='Files or directories to mark')
+    mark_parser.add_argument('--force', action='store_true',
+                             help='also datasets whose share_with lists sites that read them')
 
     unmark_parser = subparsers.add_parser('unmark', help='Mark active again')
     unmark_parser.add_argument('paths', nargs='+', help='Files or directories to unmark')
@@ -134,7 +149,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == 'mark':
-        cmd_mark(args.paths)
+        sys.exit(cmd_mark(args.paths, args.force))
     elif args.command == 'unmark':
         cmd_unmark(args.paths)
     elif args.command == 'list':
