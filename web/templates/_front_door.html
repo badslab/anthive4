@@ -1,7 +1,7 @@
 {# Shared pieces of the front door, the search results and the browse pages (2026-10-26; preview views
    search, browse-disease, browse-celltype; front-door approved 2026-10-27). The look follows the collection list (index.html):
    one wide rounded search box, plain rows, muted metadata. #}
-{% from "_macros.html" import tier_badge, pi_chip %}
+{% from "_macros.html" import tier_badge, pi_chip, source_badge, unavailable_badge %}
 
 {% macro fd_styles() -%}
 <style>
@@ -103,7 +103,7 @@
     {%- if row.designation == 'reanalysis' %}<span class="sep">·</span><span title="These cells are also served by another dataset">reanalysis</span>{% endif -%}
   </div>
   {#- access tier badge + PI chip (API 2.54: access_tier, owner); nothing from an older API #}
-  {%- if row.access_tier %}<div class="fd-status tier-row">{{ tier_badge(row.access_tier, small=True) }}{{ pi_chip(row.owner|owner_label, small=True) }}</div>{% endif %}
+  {%- if row.access_tier or (row.source and (row.source.site or not row.source.available)) %}<div class="fd-status tier-row">{% if row.access_tier %}{{ tier_badge(row.access_tier, small=True) }}{{ pi_chip(row.owner|owner_label, small=True) }}{% endif %}{{ source_badge(row.source, small=True) }}{{ unavailable_badge(row.source, small=True) }}</div>{% endif %}
   {%- if row.matched %}<div class="why">found in {{ row.matched|join(', ') }}</div>{% endif %}
 </li>
 {%- endmacro %}

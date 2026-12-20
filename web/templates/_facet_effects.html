@@ -296,7 +296,7 @@
                 });
             }
             if (!r.ok) throw new Error(r.status === 404 ? 'not available' : 'HTTP ' + r.status);
-            return r.json();
+            return r.json().then(function (body) { window.antSkipped.add(body && body.skipped_unavailable); return body; });
         });
     }
     // permutation count of this unit's module run (from the run manifest via
@@ -572,7 +572,7 @@ window.antFx = window.antFx || (function () {
                 });
             }
             if (!r.ok) throw new Error(r.status === 404 ? 'not available' : 'HTTP ' + r.status);
-            return r.json();
+            return r.json().then(function (body) { window.antSkipped.add(body && body.skipped_unavailable); return body; });
         });
     }
     function donors(u) {

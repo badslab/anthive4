@@ -270,6 +270,7 @@ Optional mv_ctx keys:
       </select>
     </div>
   </div>
+  <div data-skip-slot></div>
   <div class="mv-summary-row"><span class="mv-summary"></span></div>
   <div class="mv-cap-badge" role="status" aria-live="polite"></div>
   <div class="mv-state muted" style="font-size:12px">loading…</div>
@@ -1195,6 +1196,7 @@ Optional mv_ctx keys:
         var _alg = currentAlg();
         var _algo = _alg === 'scanpy' ? 'geneset' : _alg;   // 'geneset' | 'ucell' | 'both'
         SKIPPED = d.skipped_datasets || {};
+        window.antSkipped.add(d.skipped_unavailable);
         ALL_ROWS = (d.rows || []).filter(function (r) {
           if (r.source === 'starcat') return false;
           // legacy aucell rows in the parquet fold into 'ucell' for display

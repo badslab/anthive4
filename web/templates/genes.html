@@ -175,6 +175,7 @@
   {{ gene }}
   <span class="muted" style="font-size:13px;font-weight:normal;margin-left:8px">expression across the catalogue</span>
 </h1>
+<div data-skip-slot></div>
 <form class="gv-lookup" id="gv-lookup" action="/genes" method="get" role="search">
   <input type="search" name="q" id="gv-lookup-q" placeholder="e.g. TREM2 or APOE,TREM2" aria-label="Gene symbol" autocomplete="off" spellcheck="false" autocapitalize="characters"{% if not gene %} autofocus{% endif %}>
   <button type="submit">look up</button>
@@ -1004,6 +1005,7 @@
       })
       .then(function (data) {
         clean();
+        window.antSkipped.add(data && data.skipped_unavailable);
         loading.style.display = 'none';
         if (MULTI) {
           document.getElementById('gv-hm-controls').style.display = '';

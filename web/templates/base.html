@@ -531,6 +531,10 @@
                                 border-radius: 4px; border: 1px solid; white-space: nowrap; cursor: help; vertical-align: middle; }
         .src-badge { color: #3b3f6b; background: #f1f1fa; border-color: #c9cbe6; }
         .na-badge { color: #8a3a3b; background: #fbf4f4; border: 1px dashed #d9a9a9; }
+        .skip-note { margin: 6px 0; font-size: 12px; color: var(--muted, #6b7280); }
+        .skip-note summary { cursor: pointer; }
+        .skip-note .skip-body { margin: 4px 0 0 14px; }
+        .skip-note ul { margin: 2px 0 4px; padding-left: 16px; }
         .src-badge.src-sm, .na-badge.na-sm { font-size: 10.5px; padding: 0 5px; }
         .tier-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; }
         .st-ref { color: var(--text-muted); font-size: .95em; }
@@ -713,6 +717,34 @@
     {# The one HTML escape for text and attribute values that page scripts put into innerHTML or
        attributes (GitLab #95); templates call window.antEsc instead of defining their own. #}
     <script id="ant-esc">window.antEsc = function (value) { return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };</script>
+    {# The JS twin of the skipped_note macro (_macros.html): a closed one-line note that datasets were left out of a
+       cross-dataset answer because their data cannot be read now (API field skipped_unavailable). add(ids) merges
+       the ids of every answer of the page and draws one note into the element marked data-skip-slot. #}
+    <script id="ant-skipped">window.antSkipped = (function () {
+      var esc = window.antEsc, seen = {};
+      function link(id) { return '<li><a href="/browse/' + String(id).split('/').map(encodeURIComponent).join('/') + '">' + esc(id) + '</a></li>'; }
+      function html(ids) {
+        if (!ids || !ids.length) return '';
+        var one = ids.length === 1;
+        return '<details class="skip-note" id="skipped-note"><summary>' + ids.length + ' dataset' + (one ? ' was' : 's were') + ' left out because '
+          + (one ? 'its data cannot' : 'their data cannot') + ' be read right now</summary><div class="skip-body"><ul>' + ids.map(link).join('')
+          + '</ul><a href="/help#copied-datasets">What unavailable means</a></div></details>';
+      }
+      function add(ids) {
+        if (!Array.isArray(ids) || !ids.length) return;
+        ids.forEach(function (id) { seen[id] = 1; });
+        var slot = document.querySelector('[data-skip-slot]');
+        if (!slot) return;
+        if (slot.getAttribute('data-skip-ids')) {
+          try { JSON.parse(slot.getAttribute('data-skip-ids')).forEach(function (id) { seen[id] = 1; }); } catch (error) { /* seed unreadable: ignore */ }
+          slot.removeAttribute('data-skip-ids');
+        }
+        var open = slot.querySelector('details') && slot.querySelector('details').open;
+        slot.innerHTML = html(Object.keys(seen).sort());
+        if (open) slot.querySelector('details').open = true;
+      }
+      return { html: html, add: add };
+    })();</script>
     {{ effect_bar_assets() }}
     {{ plot_icons_js() }}
     {# parts of the UI this site shows (site.yaml ui:); page scripts read window.antUi #}
@@ -734,7 +766,14 @@
           + ' title="' + window.antEsc(known ? PI_TIP : PI_UNKNOWN_TIP) + '" data-glossary="pi"><span class="pi-k">PI:</span> '
           + window.antEsc(known || 'unknown') + '</span>';
       }
-      return { badge: badge, pi: pi, labels: LABELS, tips: TIPS, tierOf: tierOf };
+      // "from <site>" badge of a dataset copied from another site (the JS twin of the source_badge macro)
+      function source(site, opts) {
+        if (!site) return '';
+        return '<span class="src-badge' + ((opts || {}).small ? ' src-sm' : '') + '" tabindex="0" role="button" title="'
+          + window.antEsc({{ copied_site_tip|tojson }}.replace('{site}', site)) + '" data-help-topic="copied-datasets" data-help-label="What a dataset from another site is">from '
+          + window.antEsc(site) + '</span>';
+      }
+      return { badge: badge, pi: pi, source: source, labels: LABELS, tips: TIPS, tierOf: tierOf };
     })();</script>
     <script>window.antUi = {facets: {{ 'true' if ui.facets else 'false' }}, caveats: {{ 'true' if ui.caveats else 'false' }}, api: {{ 'true' if ui.api else 'false' }}, mcp: {{ 'true' if ui.mcp else 'false' }}};</script>
 </head>

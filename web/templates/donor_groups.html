@@ -26,7 +26,7 @@
   .dg-toc a { margin-right: 12px; white-space: nowrap; }
 </style>
 
-{% from "_macros.html" import breadcrumb, doc_block, doc_toggle %}
+{% from "_macros.html" import breadcrumb, doc_block, doc_toggle, skipped_note %}
 {{ breadcrumb([("donor groups", None)]) }}
 
 <h1 class="page-title">Donor groups{{ doc_toggle('dg-about', 'About donor groups') }}</h1>
@@ -52,6 +52,7 @@
     {% if g.n_cells is not none %}<span>{{ '{:,}'.format(g.n_cells) }} cells in primary datasets</span>{% endif %}
     <span>{{ 'donor ids published' if g.has_donor_uid else 'no shared donor ids' }}</span>
   </div>
+  {{ skipped_note(group_skipped.get(g.donor_group|string), id='skipped-note-' ~ g.donor_group) }}
   <div class="table-wrap">
   <table class="dg-table">
     <thead><tr><th>Dataset</th><th>Designation</th>{% if g.n_reanalysis %}<th>Reanalysis of</th>{% endif %}<th class="num">Cells</th></tr></thead>

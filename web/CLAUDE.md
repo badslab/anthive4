@@ -675,6 +675,18 @@ user can claim any identity, which is only acceptable on a single-user host.
   plain sentence per deviation code (`DEVIATION_TEXT`). The web UI has no annotate, rescore or obs-column controls on
   the dataset page (the admin editor only edits the `.md` and `.h5ad.mus`, which a copy may edit), so nothing else is
   hidden on copies; keep it that way or hide on `status.source.site`. Tests: `tests/test_web_copied_datasets.py`.
+  Lists (round 2): search dataset rows and `fd_dataset_row` (browse lists) get `row.source = copied_source(row)` and draw
+  the same two macros; collection cards and the collection table draw `collection_badges(collection_source(status))`
+  (one "from <site>" badge, "N unavailable"), counts from `collection_status` (`copied_sites`, `n_unavailable`);
+  gene and gene set dataset names get the badge through `_view_db_map` `from_site` and `window.antTier.source`.
+  About page: `#about-unavailable` tile, admins only. "Left out" note: the API field `skipped_unavailable` of a
+  cross-dataset answer is drawn as one closed `details.skip-note` (macro `skipped_note`, JS twin `window.antSkipped`
+  in base.html, which merges ids from every answer of the page into the first `[data-skip-slot]`; `skip_slot` seeds it
+  from the server). Server places: `/facets`, `/facets/{name}` (slot), the `effects-table` fragment (hidden
+  `data-skip-ids` marker that facet.html hands to the script), `/donor-groups` (per group, `donors.skipped_unavailable`).
+  Script places: `_views.html` and `_facet_effects.html` `getJson`, `genes.html` (`/gene_stats_all`),
+  `_module_view.html`, `geneset_variability.html`, `geneset_study.html` (`/module-variability`). `/genes/{g}/detection`
+  is not called by the web UI. Tests: `tests/test_web_buckets_lists.py`.
 - **dataset.html top layout (2026-06):** breadcrumb → **`.id-strip`** (copy-paste
   ids: data_project · group_id · dataset_id · db_id, each `user-select:all`, hover
   explains; admin **`.id-edit`** ✎ at the right) → **`.ds-prov`** provenance row

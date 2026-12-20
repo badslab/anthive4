@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import review_banner, doc_block, doc_toggle, tier_badge, pi_chip %}
+{% from "_macros.html" import review_banner, doc_block, doc_toggle, tier_badge, pi_chip, source_badge, unavailable_badge %}
 {% from "_front_door.html" import fd_styles, fd_search %}
 
 {% block title %}{{ only_title ~ ' · ' if only_title }}Search · anthive{% endblock %}
@@ -33,7 +33,7 @@
     <ul class="fd-list">
       {% for row in group.rows %}
       <li><a class="t" href="{{ row.href }}">{{ row.title|no_dash }}</a>{% if row.mark %} <span class="fd-mark">{{ row.mark }}</span>{% endif %}
-        {% if row.tiers %}<div class="fd-status tier-row">{% for tier in row.tiers %}{{ tier_badge(tier, small=True) }}{% endfor %}{% for pi in row.pis[:3] %}{{ pi_chip(pi, small=True) }}{% endfor %}{% if row.pis|length > 3 %}<span class="muted" style="font-size:11px">+{{ row.pis|length - 3 }} PIs</span>{% endif %}</div>{% endif %}
+        {% if row.tiers or (row.source and (row.source.site or not row.source.available)) %}<div class="fd-status tier-row">{% for tier in row.tiers %}{{ tier_badge(tier, small=True) }}{% endfor %}{% for pi in row.pis[:3] %}{{ pi_chip(pi, small=True) }}{% endfor %}{% if row.pis|length > 3 %}<span class="muted" style="font-size:11px">+{{ row.pis|length - 3 }} PIs</span>{% endif %}{{ source_badge(row.source, small=True) }}{{ unavailable_badge(row.source, small=True) }}</div>{% endif %}
         {% if row.meta %}<div class="m">{% for item in row.meta %}<span>{{ item|truncate(160)|no_dash }}</span>{% if not loop.last %}<span class="sep">·</span>{% endif %}{% endfor %}</div>{% endif %}
         {% if row.note %}<div class="why">{{ row.note }}</div>{% endif %}
         {% if row.passages %}<ul class="fd-passages">{% for passage in row.passages %}<li><span class="snip">{{ passage.snippet }}</span>{% if passage.section or passage.pages %} <span class="where">{{ passage.section }}{% if passage.section and passage.pages %}, {% endif %}{{ passage.pages }}</span>{% endif %}</li>{% endfor %}</ul>

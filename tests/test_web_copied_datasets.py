@@ -1,5 +1,6 @@
 """Web UI of the multi-bucket design: "from <site>" and "unavailable" badges, the admin Data location block."""
 import copy
+import re
 
 import pytest
 
@@ -81,7 +82,7 @@ def test_collection_table_marks_copied_and_unavailable_rows(copied_client):
 
 
 def test_collection_without_copies_has_no_badges(own_client):
-    html = own_client.get('/browse/GroupB', headers=USER).text
+    html = re.sub(r'<script.*?</script>', '', own_client.get('/browse/GroupB', headers=USER).text, flags=re.S)
     assert '<span class="src-badge' not in html and '<span class="na-badge' not in html
 
 
