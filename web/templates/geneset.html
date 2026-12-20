@@ -39,6 +39,7 @@
 </details>
 {% endif %}
 {% endif %}
+<div data-skip-slot></div>
 <div class="tab-bar vw-tabs-bar" id="vw-tabs" role="tablist">
   <button type="button" class="tab-btn {{ view_class('geneset-expression') }}" title="{{ view_tip('geneset-expression', 'Where the gene set ranks among all gene sets scored in a dataset, per cell type') }}" data-vtab="expression" data-hash="expression" role="tab">Expression</button>
   <button type="button" class="tab-btn {{ view_class('geneset-score') }}" title="{{ view_tip('geneset-score', 'The earlier expression table: rank among gene sets and spread of the score') }}" data-vtab="score" data-hash="module-score" data-alias="geneset-view" role="tab">Module score</button>

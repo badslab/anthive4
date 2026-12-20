@@ -1282,6 +1282,10 @@ DEVIATION_TEXT = {code: Markup(text) for code, text in {
 }.items()}
 
 
+COPIED_SITE_TIP = ('The data of this dataset are held and maintained by site {site}. This site shows a copy of '
+                   'its description, so the dataset cannot be annotated or changed here.')
+
+
 def copied_from_site(db: Dict[str, Any]) -> str:
     """The site that holds a copied dataset's data (`served_from.site`), '' for a dataset of this site."""
     served_from = db.get('served_from')
@@ -1296,8 +1300,7 @@ def copied_source(db: Dict[str, Any]) -> Dict[str, Any]:
     location = db.get('data_location') if isinstance(db.get('data_location'), dict) else None
     return {
         'site': site,
-        'site_tip': (f'The data of this dataset are held and maintained by site {site}. This site shows a copy of '
-                     'its description, so the dataset cannot be annotated or changed here.') if site else '',
+        'site_tip': COPIED_SITE_TIP.format(site=site) if site else '',
         'available': available,
         'unavailable_reason': reason,
         'unavailable_tip': UNAVAILABLE_TEXT.get(reason, UNAVAILABLE_FALLBACK) if not available else '',
@@ -1308,6 +1311,29 @@ def copied_source(db: Dict[str, Any]) -> Dict[str, Any]:
                            for code in (location.get('source_deviations') or [])],
         } if location else None),
     }
+
+
+def collection_source(status: Dict[str, Any]) -> Dict[str, Any]:
+    """What the quiet badges of a collection card need, from ``collection_status``: one "from <site>" badge (several
+    owning sites read "from 2 sites") when any dataset is a copy, and the number of unreadable datasets."""
+    sites = status.get('copied_sites') or []
+    label = sites[0] if len(sites) == 1 else (f'{len(sites)} sites' if sites else '')
+    return {
+        'site': label,
+        'site_tip': ('Some datasets of this collection are held and maintained by ' + (
+            f'site {sites[0]}' if len(sites) == 1 else 'other sites') + '. This site shows a copy of their description, '
+            'so those datasets cannot be annotated or changed here.') if sites else '',
+        'n_unavailable': int(status.get('n_unavailable') or 0),
+        'unavailable_tip': ('The data files of some datasets in this collection cannot be read at the moment. '
+                            'They stay listed, with their description and caveats.'),
+    }
+
+
+def skipped_ids(payload: Any) -> List[str]:
+    """The dataset ids an API answer reports as left out because their data cannot be read now
+    (``skipped_unavailable``); an empty list for anything else."""
+    found = payload.get('skipped_unavailable') if isinstance(payload, dict) else None
+    return [str(item) for item in found] if isinstance(found, list) else []
 
 
 def _status_text(value: Any) -> str:
@@ -1417,9 +1443,13 @@ def collection_status(dbs: List[Dict[str, Any]]) -> Dict[str, Any]:
         'owners': owners,
         'pis': [{'label': '' if item['label'] == STATUS_NOT_SET else item['label'], 'n': item['n']}
                 for item in owners],
+        'copied_sites': sorted({site for site in (copied_from_site(db) for db in dbs) if site}),
+        'n_unavailable': sum(1 for db in dbs if db.get('available') is False),
     }
 
 
+templates.env.globals['collection_source'] = collection_source
+templates.env.globals['copied_site_tip'] = COPIED_SITE_TIP
 templates.env.filters['agreement_label'] = agreement_label
 templates.env.filters['owner_label'] = owner_label
 templates.env.filters['visibility_word'] = visibility_word
@@ -3161,7 +3191,7 @@ def _search_rows(kind: str, result: Dict[str, Any]) -> List[Dict[str, Any]]:
             rows.append({'title': row.get('title') or row.get('db_id'), 'href': _search_dataset_href(row),
                          'meta': [m for m in meta if m], 'note': ('found in ' + ', '.join(matched)) if matched else '',
                          'mark': 'reanalysis' if row.get('designation') == 'reanalysis' else '',
-                         **_search_status(row)})
+                         'source': copied_source(row), **_search_status(row)})
         elif kind == 'collections':
             n, hit = row.get('n_datasets') or 0, row.get('n_matching') or 0
             meta = ['analysis collection' if row.get('kind') == 'analysis' else f"{n} dataset{'' if n == 1 else 's'}",
@@ -3283,7 +3313,7 @@ def _browse_view(request: Request, kind: str, key: Optional[str] = None) -> HTML
             return _error_page(request, f"No dataset you can see is recorded with the {meta['noun']} '{key}'.",
                                hint=f"See all {meta['nouns']} with datasets.",
                                back=(meta['path'], meta['title']))
-        rows = [dict(row, href=_search_dataset_href(row))
+        rows = [dict(row, href=_search_dataset_href(row), source=copied_source(row))
                 for row in catalog_search.browse_datasets(databases, kind, wanted)]
     for item in counts['entries']:
         item['href'] = meta['path'] + '/' + url_quote(item['key'], safe='')
@@ -4695,9 +4725,11 @@ def about_view(request: Request):
     """Static 'about anthive' page — logo, what-it-is, live catalogue counts."""
     api_url = _api_url(request)
     n_datasets = n_collections = api_version = None
+    n_unavailable = 0
     try:
         databases = _all_databases(api_url)
         n_datasets = len(databases)
+        n_unavailable = sum(1 for db in databases if db.get('available') is False)
         n_collections = len({
             (db.get('group_id') or db['id'].split('/')[0]) for db in databases
         })
@@ -4711,6 +4743,7 @@ def about_view(request: Request):
         "logo_data_uri": _LOGO_DATA_URI,
         "n_datasets": n_datasets,
         "n_collections": n_collections,
+        "n_unavailable": n_unavailable if _is_admin(request) else 0,
         "api_version": api_version,
         "genesets_available": getattr(request.app.state, 'genesets_available', False),
     })
@@ -5246,8 +5279,10 @@ def facets_index(request: Request):
     error: Optional[str] = None
     facets: List[Dict[str, Any]] = []
     definitions_status: Dict[str, Any] = {}
+    skipped_unavailable: List[str] = []
     try:
         payload = _api_get(api_url, "/facets")
+        skipped_unavailable = skipped_ids(payload)
         facets = payload.get("facets") or []
         definitions_status = payload.get("definitions_status") or {}
     except Exception as exc:
@@ -5264,6 +5299,7 @@ def facets_index(request: Request):
         "hidden_facets": hidden_facets,
         "is_admin": _is_admin(request),
         "definitions_status": definitions_status,
+        "skipped_unavailable": skipped_unavailable,
         "error": error,
     })
 
@@ -5283,6 +5319,7 @@ def donor_groups_view(request: Request):
     return templates.TemplateResponse(request, "donor_groups.html", {
         "groups": groups,
         "n_ungrouped": payload.get("n_ungrouped"),
+        "group_skipped": {str(g.get("donor_group")): skipped_ids(g.get("donors")) for g in groups},
         "error": error,
     })
 
@@ -5357,6 +5394,7 @@ def facet_detail_view(request: Request, facet_name: str):
         "definition": facet_data.get("definition") or {},
         "definitions_status": facet_data.get("definitions_status") or {},
         "non_carriers": non_carriers,
+        "skipped_unavailable": skipped_ids(facet_data),
         "n_non_carriers_hinted": sum(1 for d in non_carriers if d.get("candidate_columns")),
         "n_non_carriers_declared": sum(1 for d in non_carriers if d.get("declared")),
         "error": error,
@@ -5383,7 +5421,8 @@ def facet_effects_table(request: Request, facet_name: str):
         return HTMLResponse('<p class="fx-none">No effects are shown for this facet.</p>', status_code=404)
     effects = _facet_tests_across(_api_url(request), variant, scope)
     return templates.TemplateResponse(request, "_facet_effects_across.html", {
-        "facet_effects": effects, "facet_scope": scope})
+        "facet_effects": effects, "facet_scope": scope,
+        "skipped_unavailable": (effects or {}).get('skipped_unavailable') or []})
 
 
 def _facet_hidden_page(request: Request, facet_name: str, visible: List[str]) -> HTMLResponse:
@@ -5617,6 +5656,8 @@ def _view_db_map(api_url: str) -> Dict[str, Dict[str, Any]]:
             # access tier badge and PI of the dataset rows (antViews.dsName, window.antTier)
             'tier': dataset_tier(db),
             'pi': owner_label(db.get('owner')),
+            # "from <site>" badge for a copied dataset ('' on this site's own datasets)
+            'from_site': copied_from_site(db),
         }
     return result
 
@@ -7238,6 +7279,7 @@ def _facet_tests_across(api_url: str, facet_name: str, scope: Optional[str] = No
         'rows': rows,
         'n_datasets_tested': payload.get('n_datasets_tested') or 0,
         'not_tested': payload.get('not_tested') or [],
+        'skipped_unavailable': skipped_ids(payload),
     }
 
 

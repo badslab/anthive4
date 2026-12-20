@@ -104,6 +104,7 @@
 })();
 </script>
 
+<div data-skip-slot></div>
 <div class="mv-ctrls">
   <div>
     <label for="mv-tag">obs column</label>
@@ -357,6 +358,7 @@
         return r.json();
       })
       .then(function (d) {
+        window.antSkipped.add(d.skipped_unavailable);
         // starCAT temporarily hidden from the interface, drop its rows even
         // when "all sources" is selected. Toggle in browser.py's
         // STARCAT_UI_ENABLED to re-expose.

@@ -5,6 +5,7 @@
 {% if facet_effects is none %}
 <p class="fx-none" id="fx-across-error">The per dataset results could not be loaded. Try again in a moment.</p>
 {% else %}
+{% if skipped_unavailable %}<span hidden data-skip-ids="{{ skipped_unavailable|tojson|forceescape }}"></span>{% endif %}
 {% if facet_effects.rows %}
 <h3 class="subsection-head">Units tested {% if facet_effects.scope %}<span class="fx-scope" data-scope="{{ facet_effects.scope }}" title="Results are counted within one scope; scopes are never mixed.">{{ facet_scope_label(facet_effects.scope) }}</span> {% endif %}<span class="muted">({{ facet_effects.rows|length }} {{ 'dataset and cell type' if facet_effects.rows|length == 1 else 'dataset and cell type combinations' }} in {{ facet_effects.n_datasets_tested }} {{ 'dataset' if facet_effects.n_datasets_tested == 1 else 'datasets' }}, most donors first)</span></h3>
 {{ fx_table(facet_effects.rows, 'fx-table-across', show_dataset=True) }}

@@ -93,6 +93,7 @@
   }
 </style>
 
+<div data-skip-slot></div>
 <div class="title-row">
   <h1 class="page-title">{{ study }}</h1>
   {% if organisms %}
@@ -244,6 +245,7 @@
         var p = fetch('/api/module-variability?' + params, { credentials: 'same-origin' })
             .then(function (r) { return r.ok ? r.json() : { rows: [] }; })
             .then(function (data) {
+                window.antSkipped.add(data.skipped_unavailable);
                 var byMod = {};
                 (data.rows || []).forEach(function (row) {
                     var src = row.source;

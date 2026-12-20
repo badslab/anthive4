@@ -147,6 +147,8 @@
   {% endif %}
 </div>
 
+{% from "_macros.html" import skip_slot %}
+{{ skip_slot(skipped_unavailable) }}
 {% if hidden_by_config %}
 <p class="audit-note" id="facet-hidden-admin">Only admins see this page. The facet is outside the site's <code>facets_visible</code> list while the facet audit decisions are pending.</p>
 {% endif %}
@@ -219,6 +221,8 @@
             return response.text();
         }).then(function (html) {
             slot.innerHTML = html;
+            var skipMarker = slot.querySelector('[data-skip-ids]');
+            if (skipMarker) { try { window.antSkipped.add(JSON.parse(skipMarker.getAttribute('data-skip-ids'))); } catch (error) { /* marker unreadable: ignore */ } skipMarker.remove(); }
             if (window.antFxBind) window.antFxBind(slot);
             if (scrollToHash && location.hash && document.querySelector(location.hash)) document.querySelector(location.hash).scrollIntoView();
         }).catch(function () {

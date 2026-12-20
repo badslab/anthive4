@@ -3,7 +3,7 @@
 {% block title %}Datasets · anthive{% endblock %}
 
 {% block content %}
-{% from "_macros.html" import tier_badge, pi_chip %}
+{% from "_macros.html" import tier_badge, pi_chip, collection_badges %}
 <style>
   /* ── index-page-specific styles ────────────────────────────────────────── */
   .summary-row { display:flex; gap:14px; align-items:center; margin:2px 0 6px; font-size:12px; color:var(--text-muted); flex-wrap:wrap; }
@@ -315,6 +315,7 @@
         {%- for item in _st.tiers or [] %}{{ tier_badge(item.tier, n=item.n if (_st.tiers|length) > 1 else None, small=True) }}{% endfor -%}
         {%- for item in _pis[:3] %}{{ pi_chip(item.label, small=True) }}{% endfor -%}
         {%- if _pis|length > 3 %}<span class="cat-pi-more" title="{{ _pis[3:]|map(attribute='label')|map('default', 'unknown', true)|join(', ') }}">+{{ _pis|length - 3 }} PIs</span>{% endif -%}
+        {{ collection_badges(collection_source(_st)) }}
       </div>
     </div>
     <div class="cat-side">
@@ -393,7 +394,7 @@
       data-search="{{ _search_blob|lower }}">
       <td data-label="ID" class="muted-2 mono" style="font-size:11px">{{ folder.group_id or "" }}</td>
       <td class="card-title">
-        {% if _icon.glyph %}<span class="ap-icon" style="color:{{ _icon.color }}" title="{{ _icon.tooltip }}">{{ _icon.glyph|safe }}</span>{% endif %}<a href="/browse/{{ folder.browse_id }}"{% if folder.summary and folder.summary != 'na' %} title="{{ folder.summary }}"{% endif %}><strong>{{ folder.name }}</strong></a>{% if folder.has_secondary %}<span class="badge-secondary" title="This collection contains one or more secondary datasets (cells that also appear in other deposits). Do not double-count if pooling with other collections.">(2)</span>{% endif %}
+        {% if _icon.glyph %}<span class="ap-icon" style="color:{{ _icon.color }}" title="{{ _icon.tooltip }}">{{ _icon.glyph|safe }}</span>{% endif %}<a href="/browse/{{ folder.browse_id }}"{% if folder.summary and folder.summary != 'na' %} title="{{ folder.summary }}"{% endif %}><strong>{{ folder.name }}</strong></a>{% if folder.has_secondary %}<span class="badge-secondary" title="This collection contains one or more secondary datasets (cells that also appear in other deposits). Do not double-count if pooling with other collections.">(2)</span>{% endif %} {{ collection_badges(collection_source(folder.status or {})) }}
       </td>
       <td data-label="Datasets" class="muted">{{ folder.dataset_count }}</td>
       <td data-label="Cells" class="muted mono" style="font-size:11px">{{ format_count(folder.total_cells) or "" }}</td>

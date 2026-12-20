@@ -337,7 +337,7 @@ window.antViews = window.antViews || (function () {
         });
       }
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      return response.json();
+      return response.json().then(function (body) { window.antSkipped.add(body && body.skipped_unavailable); return body; });
     });
   }
   // the text of a load error: the warming-up note, else `fallback`
@@ -775,7 +775,7 @@ window.antViews = window.antViews || (function () {
     var cat = CATEGORIES[db.category];
     var details = [cat && db.category !== 'unclassified' ? cat.label : '', db.modality, card.organism, card.tissue, card.region, card.disease, card.technology,
                    db.n_cells != null ? compact(db.n_cells) + (db.category === 'bulk' ? ' samples' : ' cells') : ''].filter(Boolean);
-    var tierLine = (db.tier && window.antTier) ? '<div class="vx-card-line tier-row">' + window.antTier.badge(db.tier, { small: true }) + window.antTier.pi(db.pi, { small: true }) + '</div>' : '';
+    var tierLine = (db.tier && window.antTier) ? '<div class="vx-card-line tier-row">' + window.antTier.badge(db.tier, { small: true }) + window.antTier.pi(db.pi, { small: true }) + (db.from_site ? window.antTier.source(db.from_site, { small: true }) : '') + '</div>' : '';
     return '<div class="vx-card-title">' + esc(db.title || dbId) + '</div>' + tierLine +
       (card.basename ? '<div class="vx-card-line">' + esc(card.basename) + '</div>' : '') +
       '<div class="vx-card-line">' + esc([card.collection, dbId].filter(Boolean).join(' / ')) + '</div>' +
@@ -789,6 +789,7 @@ window.antViews = window.antViews || (function () {
     // the access tier badge sits after the link (never inside it: a click on it opens its meaning, not the dataset)
     var db = DATASETS[dbId];
     var tier = db && db.tier && window.antTier ? ' ' + window.antTier.badge(db.tier, { small: true }) : '';
+    if (db && db.from_site && window.antTier) tier += ' ' + window.antTier.source(db.from_site, { small: true });
     return '<span class="vx-ds-name" data-card="' + esc(dbId) + '"><a href="' + dbLink(dbId) + '"><span class="vx-ds-text">' + esc(shown) + '</span> <span class="vx-ds-id">' + esc(dbId) + '</span></a><span class="vx-ds-i" tabindex="0" role="button" aria-label="Details of ' + esc(text) + '">&#9432;</span>' + tier + '</span>';
   }
   var cardsReady = false;

@@ -83,6 +83,10 @@
       <div class="num">{{ n_collections if n_collections is not none else '' }}</div>
       <div class="lbl">collections</div>
     </div>
+    {% if n_unavailable %}<div class="about-stat" id="about-unavailable">
+      <div class="num">{{ n_unavailable }}</div>
+      <div class="lbl">unavailable</div>
+    </div>{% endif %}
     <div class="about-stat">
       <div class="num">scRNA-seq</div>
       <div class="lbl">mostly human microglia</div>

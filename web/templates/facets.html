@@ -66,6 +66,8 @@
 {% endif %}
 {% endif %}
 
+{% from "_macros.html" import skipped_note %}
+{{ skipped_note(skipped_unavailable) }}
 {% if error %}<p style="color:#dc2626">{{ error }}</p>{% endif %}
 
 <div class="stats-row">
