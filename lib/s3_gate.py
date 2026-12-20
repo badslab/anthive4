@@ -18,6 +18,12 @@ dataset pushers (ant-sync push, the ingest pipeline's catalog push, the h5ad mer
 6. dataset keys only for a collection folder that exists in this site's store, whose ``bucket:`` is this
    bucket, and whose dataset has no ``source:`` block (a copy, phase 1).
 
+``ant storage move``, ``drop-old`` and ``drop-collection`` work on a collection while its ``bucket:`` names
+another bucket than the one they touch (the copy is made before the line changes, the old copy is removed after)
+or while its folder is gone from the store. They pass ``explicit_collections`` (``{collection: bucket name}``):
+for those collections the named bucket replaces the ``bucket:`` line and a missing folder is allowed. Every
+other rule (mode rw, a marker naming this site, no ``source:`` block, site-level keys) stays.
+
 Rule 6 makes a nested prefix harmless: a site at the bucket root never touches ``intern/...``, because its
 store has no ``intern`` collection. A key outside every named bucket in a bucket the site does not name as a
 data bucket (a central watcher's ingestion bucket) may be written as before, and deleted only below the
@@ -138,8 +144,11 @@ def _dataset_md(store: Path, rel_parts: List[str]) -> Optional[Path]:
 class S3Gate:
     """Checks and carries out writes and deletes for one site in one physical bucket."""
 
-    def __init__(self, s3: Any, bucket: str, identity: SiteIdentity, extra_roots: Iterable[str] = ()):
+    def __init__(self, s3: Any, bucket: str, identity: SiteIdentity, extra_roots: Iterable[str] = (),
+                 explicit_collections: Optional[Dict[str, str]] = None):
         self.s3 = s3
+        #: collection -> bucket name an operator command works on explicitly (see the module docstring)
+        self.explicit_collections = dict(explicit_collections or {})
         self.bucket = bucket
         self.identity = identity
         given = [normalise_prefix(value) for value in extra_roots if value is not None]
@@ -151,11 +160,13 @@ class S3Gate:
 
     @classmethod
     def for_config(cls, s3: Any, bucket: str, cfg: Optional[Dict[str, Any]] = None,
-                   extra_roots: Iterable[str] = (), store: Optional[Path] = None) -> 'S3Gate':
+                   extra_roots: Iterable[str] = (), store: Optional[Path] = None,
+                   explicit_collections: Optional[Dict[str, str]] = None) -> 'S3Gate':
         """The gate of the site the config describes. ``extra_roots`` are deletion roots a caller names for a
         bucket outside the site's named buckets (a central watcher's ingestion bucket); inside a named bucket the
         rules above decide alone. ``store`` is the h5adstore the dataset keys belong to (default: the config's)."""
-        return cls(s3, bucket, site_identity(cfg, store), extra_roots=extra_roots)
+        return cls(s3, bucket, site_identity(cfg, store), extra_roots=extra_roots,
+                   explicit_collections=explicit_collections)
 
     @property
     def storage(self) -> storage_module.Storage:
@@ -209,14 +220,15 @@ class S3Gate:
             return
         store = self.storage.store
         collection = store / parts[0] if store is not None else None
-        if collection is None or not collection.is_dir():
+        explicit = self.explicit_collections.get(parts[0])
+        if explicit is None and (collection is None or not collection.is_dir()):
             raise GateRefused(key, f'{parts[0]!r} is not a collection of this site\'s store; this site writes '
                                    f'and deletes only below its own collections', 'no_collection')
-        declared = storage_module.bucket_of(collection, self.storage.default_name)
+        declared = explicit or storage_module.bucket_of(collection, self.storage.default_name)
         if declared != named.name:
             raise GateRefused(key, f'collection {parts[0]!r} is in bucket {declared!r}, not in {named.name!r}',
                               'other_bucket')
-        md_path = _dataset_md(store, parts)
+        md_path = _dataset_md(store, parts) if store is not None else None
         if md_path is not None and storage_module.is_copy(md_path):
             raise GateRefused(key, f'{md_path.name} is a copied dataset; change it on the site that owns it',
                               'copied_dataset')
@@ -272,9 +284,10 @@ class S3Gate:
 
 
 def gate_for(s3: Any, bucket: str, cfg: Optional[Dict[str, Any]] = None, extra_roots: Iterable[str] = (),
-             store: Optional[Path] = None) -> S3Gate:
+             store: Optional[Path] = None, explicit_collections: Optional[Dict[str, str]] = None) -> S3Gate:
     """The gate of this site (config from ``cfg`` or the loaded anthive config)."""
-    return S3Gate.for_config(s3, bucket, cfg, extra_roots=extra_roots, store=store)
+    return S3Gate.for_config(s3, bucket, cfg, extra_roots=extra_roots, store=store,
+                             explicit_collections=explicit_collections)
 
 
 def delete_object(s3: Any, bucket: str, key: str, *, cfg: Optional[Dict[str, Any]] = None,

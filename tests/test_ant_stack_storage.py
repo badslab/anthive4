@@ -197,3 +197,41 @@ def test_an_explicit_s3_enabled_false_conflicts_but_the_default_does_not(ant_sta
     with pytest.raises(ant_stack.SiteError, match='storage_conflicts_s3'):
         ant_stack.load_site(_write_site(tmp_path, storage=STORAGE, s3={'enabled': False}))
     assert ant_stack.load_site(_write_site(tmp_path, storage=STORAGE))['s3']['enabled'] is True
+
+
+# ── holds ────────────────────────────────────────────────────────────────────────
+
+
+def _holds_storage(**holds):
+    block = json.loads(json.dumps(STORAGE))
+    for name, value in holds.items():
+        block['buckets'][name]['holds'] = value
+    return block
+
+
+def _dataset_in(store, group, bucket, agreement, access):
+    (store / group).mkdir()
+    (store / group / 'index.md').write_text(f'---\ngroup: {group}\nbucket: {bucket}\n---\n')
+    (store / group / 'ds.md').write_text('---\nid: ds\n---\n')
+    (store / group / 'ds.h5ad').write_bytes(b'')
+    (store / group / 'ds.h5ad.mus').write_text(f'agreement={agreement}\naccess={access}\n')
+
+
+def test_a_dataset_that_does_not_fit_its_buckets_holds_is_advice(ant_stack, tmp_path):
+    site = _storage_site(ant_stack, tmp_path, storage=_holds_storage(ext='open', partner='restricted'))
+    store = site['_h5adstore']
+    _dataset_in(store, 'Syn', 'ext', 'synapse', 'internal')          # restricted agreement in an open bucket
+    _dataset_in(store, 'Pub', 'partner', 'synapse', 'public')        # public dataset in a restricted bucket
+    _dataset_in(store, 'Fine', 'ext', 'cellxgene', 'internal')
+    advice = ant_stack.bucket_holds_advice(site)
+    assert [item.id for item in advice] == ['bucket_holds_mismatch', 'bucket_holds_mismatch']
+    text = ' '.join(advice)
+    assert 'Pub/ds' in text and 'Syn/ds' in text and 'Fine' not in text and 'not a placement rule' in text
+    assert all(item.scope == ant_stack.ADVICE_SCOPE for item in advice)
+    assert ant_stack.blocking_for_up(advice) == []
+
+
+def test_no_holds_means_no_check(ant_stack, tmp_path):
+    site = _storage_site(ant_stack, tmp_path)
+    _dataset_in(site['_h5adstore'], 'Syn', 'ext', 'synapse', 'public')
+    assert ant_stack.bucket_holds_advice(site) == []

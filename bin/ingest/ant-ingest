@@ -1120,7 +1120,7 @@ def cmd_prune(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
             folders = sorted({key[len(args.site_catalog_prefix):].split('/', 1)[0] for key in foreign_keys})
             print(f'  left alone:          {len(foreign_keys)} key(s) in folders this store does not have '
                   f'({", ".join(folders[:10])}{" ..." if len(folders) > 10 else ""}): another site on the bucket, '
-                  f'or a group removed here (delete those by hand)')
+                  f'or a group removed here (`ant storage drop-collection` deletes those, never prune)')
 
     if args.dry_run:
         for path in staging_files[:5]:
@@ -1263,6 +1263,14 @@ def cmd_purge(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
                                              catalog_prefix=args.catalog_prefix)
         if plan.blocked:
             kept.append(plan)
+        if plan.remove_versions and not args.local_only:
+            readers = storage_lib.share_with_of(entry['dataset_dir'] / f'{entry["basename"]}.md')
+            if readers and not args.force:
+                print(f'{plan.db_id}  kept: shared with {", ".join(readers)}, which read these versions from the '
+                      f'bucket; use --force to purge them anyway')
+                continue
+            if readers:
+                print(f'{plan.db_id}  --force over: shared with {", ".join(readers)}')
         if plan.remove_versions:
             plans.append(plan)
     for plan in kept:
@@ -1360,7 +1368,8 @@ def main() -> int:
                               help='remove archived versions (S3 and local) whose successor is a patch or minor '
                                    'version verified on S3; major predecessors stay')
     purge_parser.add_argument('--force', action='store_true',
-                              help="also versions an artefact's made_from or a facet result names (listed)")
+                              help="also versions an artefact's made_from or a facet result names (listed), and "
+                                   "datasets whose share_with lists sites that read them")
     purge_parser.add_argument('--catalog-prefix', default=None,
                               help="catalog prefix on S3 (default: the site's, ingest_watch.catalog_prefix else "
                                    "s3.prefix; '' = the bucket root)")

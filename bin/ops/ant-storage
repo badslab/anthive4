@@ -14,6 +14,18 @@ Usage::
     ant storage check                   # markers compared with the config; exit 1 on a contradiction
     ant storage init-bucket NAME        # write NAME's marker with this site as its writer (--dry-run)
     ant storage stamp [--dry-run]       # add `bucket: <default>` to every collection index.md without one
+    ant storage move GROUP --to BUCKET [--apply] [--force] [--overwrite-differing] [--no-commit]
+    ant storage drop-old GROUP --approved-by NAME [--apply] [--force]
+    ant storage drop-collection GROUP --bucket BUCKET --approved-by NAME [--apply]
+
+``move`` copies every object of a collection to another bucket of this site, verifies size and sha256, then
+changes ``bucket:`` in the collection's index.md (a one-line edit, committed by path); the old copy stays and is
+recorded in ``<state_dir>/storage_moves.json``. ``drop-old`` removes that old copy once the new bucket holds every
+object identically. ``drop-collection`` deletes all objects of a collection in one bucket (the only command that
+deletes a collection's data; the collection must be gone from the store). These three are dry runs unless
+``--apply`` is given (``stamp`` and ``init-bucket`` change little and act unless ``--dry-run``); applied runs
+append to ``<state_dir>/storage_audit.jsonl``. ``move`` and ``drop-old`` need ``--force`` while a dataset of the
+collection lists sites in ``share_with``; every deletion goes through lib/s3_gate.py.
 
 ``init-bucket`` never overwrites a marker; a wrong one is removed by an admin by hand after checking it.
 ``stamp`` makes verified minimal edits (lib/md_edit.py) and one git commit in the store (``--no-commit``
@@ -33,6 +45,8 @@ sys.path.insert(0, str(_SCRIPT_DIR.parent.parent / 'lib'))
 import config  # noqa: E402
 import s3_gate  # noqa: E402
 import storage  # noqa: E402
+import storage_holds  # noqa: E402
+import storage_ops  # noqa: E402
 
 
 def _storage(args: argparse.Namespace) -> storage.Storage:
@@ -88,6 +102,10 @@ def cmd_check(args: argparse.Namespace) -> int:
     for name in sorted(set(collections) - set(site_storage.buckets)):
         print(f"WARNING  collection(s) {', '.join(collections[name][:5])} name bucket {name!r}, which this site "
               f"does not configure [bucket_not_configured]")
+    if site_storage.store and site_storage.store.is_dir():
+        for finding in storage_holds.holds_findings(site_storage.store, site_storage.default_name,
+                                                    storage_holds.holds_of(site_storage), cfg=config.get_config()):
+            print(f'WARNING  {finding.message} [{finding.code}]')
     return 1 if failed else 0
 
 
@@ -108,15 +126,7 @@ def cmd_init_bucket(args: argparse.Namespace) -> int:
 
 def _git_commit(store: Path, paths: List[Path], message: str) -> Optional[str]:
     """One commit of ``paths`` in the store repo (by explicit path). Returns an error text, or None."""
-    if not (store / '.git').exists():
-        return f'{store} is not a git checkout; the files are changed but not committed'
-    rel = [str(path.relative_to(store)) for path in paths]
-    for command in (['git', '-C', str(store), 'add', '--', *rel],
-                    ['git', '-C', str(store), 'commit', '-m', message, '--', *rel]):
-        done = subprocess.run(command, capture_output=True, text=True)
-        if done.returncode != 0:
-            return f"{' '.join(command[:4])} failed: {(done.stderr or done.stdout).strip()[:300]}"
-    return None
+    return storage_ops.git_commit(store, paths, message)
 
 
 def cmd_stamp(args: argparse.Namespace) -> int:
@@ -160,6 +170,97 @@ def cmd_stamp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _size(count: int) -> str:
+    size = float(count)
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if size < 1024 or unit == 'TB':
+            return f'{size:.0f} {unit}' if unit == 'B' else f'{size:.1f} {unit}'
+        size /= 1024
+    return f'{count} B'
+
+
+def _operation(args: argparse.Namespace, run) -> int:
+    """Run an operation: ``run(site_storage, client, cfg, state_dir)``; a refusal is exit 1."""
+    cfg = config.get_config()
+    site_storage = _storage(args)
+    if not site_storage.enabled:
+        print('ERROR: this site has no bucket', file=sys.stderr)
+        return 2
+    try:
+        return run(site_storage, _client(site_storage), cfg, config.get_state_dir(cfg))
+    except (storage.StorageError, s3_gate.GateRefused) as exc:
+        print(f'ERROR: {exc}', file=sys.stderr)
+        return 1
+
+
+def cmd_move(args: argparse.Namespace) -> int:
+    def run(site_storage, client, cfg, state_dir):
+        plan = storage_ops.plan_move(site_storage, client, args.group, args.to, state_dir)
+        if plan.done:
+            print(f'{args.group} is in bucket {plan.target!r} already; nothing to move')
+            return 0
+        print(f'move {args.group}: bucket {plan.source!r} -> {plan.target!r}: {plan.count("copy")} object(s) to '
+              f'copy ({_size(plan.copy_bytes)}), {plan.count("skip")} already there, {plan.count("conflict")} '
+              f'differ in the target')
+        for item in plan.items:
+            if item.action != 'skip':
+                print(f'  [{item.action}] {item.key} -> {item.target_key}')
+        if plan.readers:
+            print(f'WARNING: {storage_ops.reader_text(plan.readers)}; --force is needed to move')
+        if not args.apply:
+            print('(dry run: nothing copied; add --apply to move)')
+            return 0
+        result = storage_ops.apply_move(plan, site_storage, client, cfg, state_dir, force=args.force,
+                                        commit=not args.no_commit, overwrite_differing=args.overwrite_differing)
+        print(f'copied {result["copied"]} object(s), {result["skipped"]} were there; index.md now says '
+              f'bucket: {plan.target}; the old copy in {plan.source!r} stays until `ant storage drop-old '
+              f'{args.group} --approved-by NAME --apply`')
+        if result['committed']:
+            print(f'WARNING: {result["committed"]}', file=sys.stderr)
+            return 1
+        return 0
+    return _operation(args, run)
+
+
+def cmd_drop_old(args: argparse.Namespace) -> int:
+    def run(site_storage, client, cfg, state_dir):
+        plan = storage_ops.plan_drop_old(site_storage, client, args.group, args.approved_by, state_dir)
+        total = sum(item.size for item in plan.keys)
+        print(f'drop-old {args.group}: {len(plan.keys)} object(s) ({_size(total)}) in bucket {plan.old!r}; the '
+              f'collection now lives in {plan.new!r}')
+        for problem in plan.problems:
+            print(f'  PROBLEM {problem}')
+        if plan.readers:
+            print(f'WARNING: {storage_ops.reader_text(plan.readers)}; --force is needed')
+        if not args.apply:
+            print('(dry run: nothing deleted; add --apply to delete)')
+            return 1 if plan.problems else 0
+        result = storage_ops.apply_drop_old(plan, site_storage, client, cfg, state_dir, args.approved_by,
+                                            force=args.force)
+        print(f'deleted {result["deleted"]} object(s) from bucket {plan.old!r}, {len(result["errors"])} error(s)')
+        return 1 if result['errors'] else 0
+    return _operation(args, run)
+
+
+def cmd_drop_collection(args: argparse.Namespace) -> int:
+    def run(site_storage, client, cfg, state_dir):
+        plan = storage_ops.plan_drop_collection(site_storage, client, args.group, args.bucket, args.approved_by)
+        print(f'drop-collection {args.group}: {len(plan.keys)} object(s), {_size(plan.total_bytes)}, in bucket '
+              f'{plan.bucket!r}')
+        for item in plan.keys[:10]:
+            print(f'  {item.key}')
+        if len(plan.keys) > 10:
+            print(f'  ... and {len(plan.keys) - 10} more')
+        if not args.apply:
+            print('(dry run: nothing deleted; add --apply to delete)')
+            return 0
+        result = storage_ops.apply_drop_collection(plan, site_storage, client, cfg, state_dir, args.approved_by)
+        print(f'deleted {result["deleted"]} object(s) ({_size(plan.total_bytes)}) from bucket {plan.bucket!r}, '
+              f'{len(result["errors"])} error(s); audit line in {config.get_state_dir(cfg) / storage_ops.AUDIT_FILE}')
+        return 1 if result['errors'] else 0
+    return _operation(args, run)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog='ant-storage', description=__doc__.split('\n\n')[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -175,10 +276,29 @@ def main(argv: Optional[List[str]] = None) -> int:
     stamp.add_argument('--bucket', default=None, help='the bucket name to write (default: the default bucket)')
     stamp.add_argument('--dry-run', action='store_true', help='list the collections, change nothing')
     stamp.add_argument('--no-commit', action='store_true', help='change the files but do not commit them')
+    move = commands.add_parser('move', help='copy a collection to another bucket and change its bucket: line')
+    move.add_argument('group', help='the collection (top-level folder of the store)')
+    move.add_argument('--to', required=True, help='the target bucket name (mode rw, marker naming this site)')
+    move.add_argument('--apply', action='store_true', help='do it (default: a dry run)')
+    move.add_argument('--force', action='store_true', help='go on although share_with lists readers')
+    move.add_argument('--overwrite-differing', action='store_true',
+                      help='replace objects that exist in the target with other content')
+    move.add_argument('--no-commit', action='store_true', help='change index.md but do not commit it')
+    drop_old = commands.add_parser('drop-old', help='delete the old copy a move left, after verifying the new one')
+    drop_old.add_argument('group')
+    drop_old.add_argument('--approved-by', required=True, help='who approved the deletion (goes into the audit line)')
+    drop_old.add_argument('--apply', action='store_true', help='delete (default: a dry run)')
+    drop_old.add_argument('--force', action='store_true', help='go on although share_with lists readers')
+    drop = commands.add_parser('drop-collection', help="delete all of a collection's objects in one bucket")
+    drop.add_argument('group')
+    drop.add_argument('--bucket', required=True, help='the bucket to delete from (rw, marker naming this site)')
+    drop.add_argument('--approved-by', required=True, help='who approved the deletion (goes into the audit line)')
+    drop.add_argument('--apply', action='store_true', help='delete (default: a dry run)')
     args = parser.parse_args(argv)
     try:
-        return {'status': cmd_status, 'check': cmd_check, 'init-bucket': cmd_init_bucket,
-                'stamp': cmd_stamp}[args.command](args)
+        return {'status': cmd_status, 'check': cmd_check, 'init-bucket': cmd_init_bucket, 'stamp': cmd_stamp,
+                'move': cmd_move, 'drop-old': cmd_drop_old,
+                'drop-collection': cmd_drop_collection}[args.command](args)
     except config.ConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 2
