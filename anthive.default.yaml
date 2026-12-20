@@ -604,29 +604,33 @@ s3:
   # Set false (default) for AWS-style virtual-hosted (bucket.s3.region.amazonaws.com)
   use_path_style: false
 
-# Several sites on one bucket, sharing datasets (doc/DESIGN_shared_bucket.md,
-# doc/DEPLOY_CONTAINERS.md "Two sites, one bucket").
-#   enabled             this site takes part: it registers itself in
-#                       _shared/_sites/<site id>.json and writes
-#                       <s3.prefix>_catalog/shared_refs.json whenever it writes
-#                       its catalogue manifest, and `ant shared publish / adopt`
-#                       work. A site whose .md files point at shared folders
-#                       writes both even when this is false. The delete gate
-#                       (lib/s3_gate.py) is always on.
-#   gc_grace_days       `ant shared gc` deletes a shared folder only after it
-#                       has been unreferenced for this many days.
-#   refs_max_age_days   a registered site whose shared_refs.json is missing or
-#                       older than this blocks every gc sweep (fail closed).
-#   registry_cache_seconds  how long a process trusts its read of the site
-#                       registry before it lists _shared/_sites/ again.
-# The site id is datasets_deposit_site_id (ant-stack: site.name).
-# Env: ANTHIVE_SHARED_BUCKET_ENABLED, ANTHIVE_SHARED_BUCKET_GC_GRACE_DAYS,
-# ANTHIVE_SHARED_BUCKET_REFS_MAX_AGE_DAYS, ANTHIVE_SHARED_BUCKET_REGISTRY_CACHE_SECONDS.
-shared_bucket:
-  enabled: false
-  gc_grace_days: 30
-  refs_max_age_days: 7
-  registry_cache_seconds: 300
+# Named buckets (doc/DESIGN_multi_bucket.md, doc/DEPLOY_CONTAINERS.md "Buckets").
+# Leave null for one bucket: the s3 block above is then the one bucket named
+# "home" (rw, the default), and every key stays as it was. With storage set,
+# the s3 block's location (bucket, prefix, endpoint) comes from the default
+# bucket; leave it out of s3.
+#   default_bucket   where ingest, deposits, new collections and the
+#                    site-level folders (_catalog/, _library/, _facet_tests/,
+#                    caches) go
+#   buckets.<name>   endpoint, region, bucket, prefix, mode (rw | ro),
+#                    holds (any | open | restricted; checked later, phase 2),
+#                    use_path_style, access_key_id, secret_access_key.
+#                    The prefix belongs to the bucket and is the same on every
+#                    site that names it. A collection says where its files are
+#                    with `bucket: <name>` in its index.md (no line: the
+#                    default bucket).
+# Each bucket holds a marker <prefix>_anthive_bucket.json naming its one
+# writer site (`ant storage init-bucket`); a site writes or deletes in a
+# bucket only when the marker names it.
+# Example:
+#   storage:
+#     default_bucket: bds2
+#     buckets:
+#       bds2: {endpoint: fsn1.your-objectstorage.com, region: fsn1,
+#              bucket: anthive4a, prefix: '', mode: rw}
+#       bds1: {endpoint: fsn1.your-objectstorage.com, region: fsn1,
+#              bucket: anthive4a, prefix: intern/, mode: ro}
+storage: null
 
 # MCP Server Configuration (ant-mcp)
 # ------------------------------------

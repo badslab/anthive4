@@ -2,8 +2,9 @@
 
 Status: released in 2.52.0 (2026-12-18). Operator guide: `doc/DEPLOY_CONTAINERS.md`, "Two sites, one bucket",
 "Sharing a dataset between sites", "Cleaning up shared folders" and "Bucket versioning and lifecycle".
-Deprecated 2026-12-19: to be replaced by named buckets and linked stores (`doc/DESIGN_multi_bucket.md`);
-the shared folders, registry and gc are retired once that is built. No dataset uses them.
+Retired 2026-12-19 with phase 0 of named buckets (`doc/DESIGN_multi_bucket.md`): the shared folders, the
+registry `_shared/_sites/`, the reference lists and `ant shared` are gone from the code. Objects they left
+in a bucket are not deleted by any tool. This file is kept as the record of the 2.52 design.
 
 ## Goal
 

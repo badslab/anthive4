@@ -2854,8 +2854,8 @@ class AnnotationWriter:
         """Open the duckdb r/w. If we hit DuckDB's cross-process lock error,
         attempt to coordinate with ant-serve once and retry.
 
-        A duckdb that shares its inode with another name (a dataset adopted from another site's store by hard
-        link, doc/DESIGN_shared_bucket.md) is copied to its own inode first (``durable_io.break_hard_link``),
+        A duckdb that shares its inode with another name (an archived version under ``_versions/`` is a hard
+        link of the current files) is copied to its own inode first (``durable_io.break_hard_link``),
         and ant-serve is asked to let go of the old inode so it reopens the new one after the write."""
         from durable_io import break_hard_link  # noqa: PLC0415
         if break_hard_link(self.duckdb_path) and self.ant_serve_url and self.db_id and not self._released_db:

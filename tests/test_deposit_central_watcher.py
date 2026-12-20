@@ -217,9 +217,9 @@ class BucketCheckS3(DepositFakeS3):
         self.wrong = []
 
     def _check(self, bucket, key, write=False):
-        if not write and str(key).startswith('_shared/_sites/'):
-            # the delete gate reads the registry of the bucket it deletes in, both buckets have one, and this
-            # fake keeps one key space for both: a registry read is right in either bucket
+        if not write and str(key).endswith('_anthive_bucket.json'):
+            # the gate reads the marker of the named bucket it writes in; this fake keeps one key space for both
+            # buckets, so a marker read is right in either
             return
         expected = 'ingest' if str(key).startswith((PREFIX, '__deposits/')) else 'data'
         if bucket != expected:

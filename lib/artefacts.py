@@ -1078,10 +1078,14 @@ class ArtefactService:
     """
 
     def __init__(self, store_root: Path, settings: Mapping[str, Any],
-                 s3_factory: Optional[Callable[[], Any]] = None, clock: Callable[[], float] = time.time):
+                 s3_factory: Optional[Callable[[], Any]] = None, clock: Callable[[], float] = time.time,
+                 locate: Optional[Callable[[str], Tuple[str, str]]] = None):
         self.store_root = Path(store_root)
         self.settings = dict(settings)
         self.s3_factory = s3_factory
+        #: store path -> (physical bucket, key) on a site with named buckets (lib/storage.py); None: every file
+        #: is ``<catalog_prefix><path>`` in ``settings['bucket']``
+        self.locate = locate
         self._s3 = None
         self._s3_lock = threading.Lock()
         self.verifier = LocalVerifier()
@@ -1099,7 +1103,14 @@ class ArtefactService:
             return self._s3
 
     def object_key(self, rel: PurePosixPath) -> str:
-        return s3_key(str(self.settings.get('catalog_prefix') or ''), rel)
+        return self.object_place(rel)[1]
+
+    def object_place(self, rel: PurePosixPath) -> Tuple[str, str]:
+        """``(physical bucket, key)`` of a store path: its collection's named bucket, or the configured bucket
+        below ``catalog_prefix``."""
+        if self.locate is not None:
+            return self.locate(str(rel))
+        return str(self.settings.get('bucket') or ''), s3_key(str(self.settings.get('catalog_prefix') or ''), rel)
 
     # lookups ---------------------------------------------------------------
     @staticmethod
@@ -1349,9 +1360,8 @@ class ArtefactService:
             log.error('artefacts: cannot build the S3 client: %s', exc)
             s3_problem = 'unavailable'
         if client is not None:
-            key = self.object_key(rel)
-            bucket = self.settings['bucket']
             try:
+                bucket, key = self.object_place(rel)
                 head = client.head_object(Bucket=bucket, Key=key)
                 stored_sha = ((head.get('Metadata') or {}).get('sha256') or '').lower()
                 if int(head.get('ContentLength', -1)) != size or (stored_sha and stored_sha != sha256):

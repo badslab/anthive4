@@ -286,3 +286,32 @@ def test_a_symlinked_static_folder_is_refused_and_a_symlinked_group_allowed(tmp_
     os.symlink(mirror, store / 'Mirror2026')
     assert artefact_sync.checked_path(store, 'Mirror2026/static/artefacts/int/figure/x/v1/files/a.png')
 
+
+def test_named_buckets_locate_every_download(tmp_path, clock):
+    """On a site with named buckets ant-sync hands ``locate`` (lib/storage.py): each download names the physical
+    bucket and key of its collection, and apply reads from that bucket."""
+    _service, s3, _publisher = _primary(tmp_path, clock)
+    second = _checkout(tmp_path)
+    located = []
+
+    def locate(rel):
+        located.append(rel)
+        return 'collection-bucket', f'{CATALOG}{rel}'
+
+    actions = [action for action in artefact_sync.plan(second, s3, BUCKET, CATALOG, INLINE_MAX, locate=locate)
+               if action.action == 'download']
+    assert actions and all(action.bucket == 'collection-bucket' for action in actions)
+    assert sorted(action.rel for action in actions) == sorted(located)
+    read_from = []
+
+    class Recording:
+        def get_object(self, Bucket, Key, **kwargs):  # noqa: N803
+            read_from.append(Bucket)
+            return s3.get_object(Bucket=Bucket, Key=Key, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(s3, name)
+
+    counts = artefact_sync.apply(actions, second, Recording(), BUCKET, log=lambda message: None)
+    assert counts['failed'] == 0 and set(read_from) == {'collection-bucket'}
+

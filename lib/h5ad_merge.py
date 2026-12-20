@@ -237,8 +237,12 @@ class H5adMerger:
                  git_identity: str = 'anthive ingest-watch <noreply@anthive.local>',
                  run: Optional[Callable[..., Any]] = None, stop_requested: Callable[[], bool] = lambda: False,
                  clock: Callable[[], _dt.datetime] = _dt.datetime.now, keep_local_versions: bool = True,
-                 busy: Optional[Callable[[], Optional[str]]] = None, s3_endpoint: Optional[str] = None):
+                 busy: Optional[Callable[[], Optional[str]]] = None, s3_endpoint: Optional[str] = None,
+                 storage: Any = None):
         self.store_root = Path(store_root)
+        #: the site's named buckets (lib/storage.py); a collection in another bucket than the default one has
+        #: its keys there. None: every key in ``bucket`` below ``catalog_prefix`` (one bucket, as before)
+        self.storage = storage
         self.state_dir = Path(state_dir)
         self.journal_dir = self.state_dir / JOURNAL_DIR
         self.s3 = s3
@@ -267,6 +271,24 @@ class H5adMerger:
 
     def in_window(self) -> bool:
         return bool(self.window) and in_window(self.clock(), self.window)
+
+    def _place(self, rel_dir: str) -> Tuple[str, str]:
+        """``(physical bucket, prefix)`` of the collection of ``rel_dir`` (store-relative): its named bucket, or
+        ``(bucket, catalog_prefix)`` for the default bucket and on a site with one bucket."""
+        if self.storage is not None and self.storage.enabled:
+            import storage as storage_module  # noqa: PLC0415
+            name = storage_module.bucket_of(self.store_root / rel_dir.split('/')[0], self.storage.default_name)
+            if name != self.storage.default_name:
+                bucket = self.storage.bucket(name)
+                return bucket.bucket, bucket.prefix
+        return self.bucket, self.catalog_prefix
+
+    def _refusal(self, md: Path) -> Optional[str]:
+        """Why the merge may not change this dataset's data (a copy, or a collection in a read-only bucket)."""
+        if self.storage is None:
+            return None
+        import storage as storage_module  # noqa: PLC0415
+        return storage_module.write_refusal(md, storage=self.storage)
 
     # candidates ---------------------------------------------------------------
     def datasets(self) -> List[Tuple[str, Path]]:
@@ -374,6 +396,10 @@ class H5adMerger:
         h5ad, duckdb_path = md.with_suffix('.h5ad'), md.with_suffix('.duckdb')
         basename, dataset_dir = md.stem, md.parent
         rel_dir = dataset_dir.relative_to(self.store_root).as_posix()
+        refusal = self._refusal(md)
+        if refusal:
+            raise MergeError(f'not merged: {refusal}')
+        bucket, prefix = self._place(rel_dir)
         columns = sorted(str(row['col_name']) for row in pending)
         name = f'merge-{_safe_name(db_id)}'
         if (self.journal_dir / f'{name}.json').exists() or \
@@ -400,10 +426,6 @@ class H5adMerger:
         if meta.get('sha256') and str(meta['sha256']) != sha_before:
             raise MergeError(f'the store h5ad (sha256 {sha_before[:12]}) is not the published one '
                              f'({str(meta["sha256"])[:12]}); nothing merged')
-        # a dataset served from a shared folder: its own copy of every file the merge does not replace (layer
-        # parquets, scores, DE) is made now, while the .md still names the folder with the h5ad it was made
-        # from (lib/shared_data.py). The pointer leaves the .md in finish(), after the push is verified.
-        self._detach_shared(md)
         size = h5ad.stat().st_size
         if disk_free_bytes(dataset_dir) < size * 1.1 + 1024 ** 3:
             raise MergeError(f'not enough free disk next to the h5ad for a copy of {size / 1024 ** 3:.1f} GB')
@@ -441,8 +463,8 @@ class H5adMerger:
             for source, destination in links:
                 journal.link(source, destination)
             try:
-                ingest_versions.archive_s3(self.s3, self.bucket, self.catalog_prefix, rel_dir, basename, old_version,
-                                           [destination for _source, destination in links])
+                ingest_versions.archive_s3(self.s3, bucket, prefix, rel_dir, basename, old_version,
+                                           [destination for _source, destination in links], store=self.store_root)
             except Exception as exc:  # noqa: BLE001 - the S3 archive comes first: nothing swapped
                 journal.rollback()
                 raise MergeError(f'the previous version could not be archived on S3 ({exc}); nothing swapped')
@@ -469,20 +491,11 @@ class H5adMerger:
         if kept:
             result.warnings.append(f'{", ".join(kept)} changed in the duckdb while the merge ran; they stay pending '
                                    f'for the next merge')
-        # again here (a merge swapped before 2.50, or a copy interrupted by a stop): the .md now has the new
-        # sha256, so the pointer is stale, and the merge kept the matrix, so the rest of the folder still fits
-        detachment = self._detach_shared(md)
         h5ad_ok = self._push(md.with_suffix('.h5ad'), meta['sha_after'], result.warnings)
-        duckdb_ok = self._push(md.with_suffix('.duckdb'), None, result.warnings)
+        self._push(md.with_suffix('.duckdb'), None, result.warnings)
         if not h5ad_ok:
             raise MergeError('the new h5ad could not be pushed to the catalog and verified; retried at the next run '
                              '(the store already holds the new version)')
-        if detachment is not None:
-            import shared_data  # noqa: PLC0415
-            if not duckdb_ok:
-                raise MergeError('the duckdb of a shared dataset could not be pushed and verified; shared_folder stays '
-                                 'in the .md and the post steps run again at the next run')
-            shared_data.finish_detach(detachment, self.s3, self.bucket, restamp=False, log=self.log)
         commit_paths = [md]
         if self._restamp_sidecar(md, result.warnings):
             commit_paths.append(md.with_suffix('.h5ad.mus'))
@@ -496,9 +509,9 @@ class H5adMerger:
             except Exception as exc:  # noqa: BLE001
                 result.warnings.append(f'rescan failed ({exc})')
         if not self.keep_local_versions:
+            bucket, prefix = self._place(meta['rel_dir'])
             removed, why = ingest_versions.drop_local_if_verified(md.parent, meta['basename'], meta['old_version'],
-                                                                  self.s3, self.bucket, self.catalog_prefix,
-                                                                  meta['rel_dir'])
+                                                                  self.s3, bucket, prefix, meta['rel_dir'])
             if not removed:
                 result.warnings.append(f'local copy of {meta["old_version"]} kept: {why}')
         (self.journal_dir / 'resume' / f'merge-{_safe_name(db_id)}.json').unlink(missing_ok=True)
@@ -572,12 +585,14 @@ class H5adMerger:
         sidecar = md.with_suffix('.h5ad.mus')
         if not sidecar.is_file():
             return False
-        key = f'{self.catalog_prefix}{md.parent.relative_to(self.store_root).as_posix()}/{md.stem}.h5ad'
+        rel_dir = md.parent.relative_to(self.store_root).as_posix()
+        bucket, prefix = self._place(rel_dir)
+        key = f'{prefix}{rel_dir}/{md.stem}.h5ad'
         try:
-            head = self.s3.head_object(Bucket=self.bucket, Key=key)
-            url = f'https://{self.s3_endpoint}/{self.bucket}/{key}' if self.s3_endpoint else f's3://{self.bucket}/{key}'
+            head = self.s3.head_object(Bucket=bucket, Key=key)
+            url = f'https://{self.s3_endpoint}/{bucket}/{key}' if self.s3_endpoint else f's3://{bucket}/{key}'
             write_sidecar_atomic(sidecar, restamp_s3_block(
-                sidecar.read_text(encoding='utf-8'), bucket=self.bucket, key=key, url=url,
+                sidecar.read_text(encoding='utf-8'), bucket=bucket, key=key, url=url,
                 etag=str(head.get('ETag', '')).strip('"'),
                 uploaded_at=_dt.datetime.now(_dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')))
         except Exception as exc:  # noqa: BLE001
@@ -586,35 +601,22 @@ class H5adMerger:
         self._push(sidecar, None, warnings)
         return True
 
-    def _detach_shared(self, md: Path) -> Any:
-        """The copy phase of copy-on-write for a dataset served from a shared folder (lib/shared_data.py): every
-        file of the folder except the h5ad and the duckdb the merge pushes is copied below this site's prefix
-        (also from a stale pointer: the merge adds obs columns and keeps the matrix, so the layer, score and DE
-        files still fit). Files already copied are left alone. Returns the detachment (None without a pointer);
-        a failure is a MergeError, so nothing is pushed into the own prefix without the rest of the dataset."""
-        import shared_data  # noqa: PLC0415
-        try:
-            return shared_data.detach_for_push(md, self.store_root, self.s3, self.bucket, self.catalog_prefix,
-                                               [md.with_suffix('.h5ad'), md.with_suffix('.duckdb')],
-                                               copy_stale=True, log=self.log)
-        except Exception as exc:  # noqa: BLE001
-            raise MergeError(f'the own copy of the shared dataset could not be made ({exc}); retried at the next '
-                             f'run') from exc
-
     def _push(self, path: Path, sha: Optional[str], warnings: List[str]) -> bool:
-        """Upload one store file to the catalog with its sha256; verified by HEAD (size and sha256)."""
+        """Upload one store file to its collection's bucket with its sha256; verified by HEAD (size and sha256)."""
         from ingest_pipeline import _transfer_config, writer_lock  # noqa: PLC0415
-        key = f'{self.catalog_prefix}{path.parent.relative_to(self.store_root).as_posix()}/{path.name}'
+        rel_dir = path.parent.relative_to(self.store_root).as_posix()
+        bucket, prefix = self._place(rel_dir)
+        key = f'{prefix}{rel_dir}/{path.name}'
         try:
             if path.suffix == '.duckdb':
                 with writer_lock(path, timeout=600):
                     sha = sha256_file(path)
                     size = path.stat().st_size
-                    self._upload(path, key, sha, _transfer_config())
+                    self._upload(path, key, sha, _transfer_config(), bucket)
             else:
                 size = path.stat().st_size
-                self._upload(path, key, sha or sha256_file(path), _transfer_config())
-            head = self.s3.head_object(Bucket=self.bucket, Key=key)
+                self._upload(path, key, sha or sha256_file(path), _transfer_config(), bucket)
+            head = self.s3.head_object(Bucket=bucket, Key=key)
         except Exception as exc:  # noqa: BLE001
             warnings.append(f'push of {path.name} failed ({exc})')
             return False
@@ -623,14 +625,15 @@ class H5adMerger:
             return False
         return True
 
-    def _upload(self, path: Path, key: str, sha: str, transfer: Any) -> None:
+    def _upload(self, path: Path, key: str, sha: str, transfer: Any, bucket: Optional[str] = None) -> None:
+        bucket = bucket or self.bucket
         kwargs: Dict[str, Any] = {'ExtraArgs': {'Metadata': {'sha256': sha,
                                                              'original-mtime': str(int(path.stat().st_mtime))}}}
         if transfer is not None:
             kwargs['Config'] = transfer
         import s3_gate  # noqa: PLC0415
-        s3_gate.check_write(self.s3, self.bucket, key)      # never below _shared/ or another site's prefix
-        self.s3.upload_file(str(path), self.bucket, key, **kwargs)
+        s3_gate.check_write(self.s3, bucket, key, store=self.store_root)   # lib/s3_gate.py rules
+        self.s3.upload_file(str(path), bucket, key, **kwargs)
 
     def _git(self, paths: Sequence[Path], message: str, warnings: List[str]) -> None:
         if not self.git_commit:

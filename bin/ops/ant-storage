@@ -1,0 +1,188 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["boto3", "pyyaml"]
+# ///
+"""ant-storage: the named buckets of this site (doc/DESIGN_multi_bucket.md, doc/DEPLOY_CONTAINERS.md "Buckets").
+
+Input: the site config (``storage:``, or the one bucket ``home`` of the ``s3`` block on a site without it) and
+the h5adstore. Output: text on stdout; ``init-bucket`` writes one marker object, ``stamp`` edits index.md files.
+
+Usage::
+
+    ant storage status                  # buckets (never keys), collections per bucket, markers
+    ant storage check                   # markers compared with the config; exit 1 on a contradiction
+    ant storage init-bucket NAME        # write NAME's marker with this site as its writer (--dry-run)
+    ant storage stamp [--dry-run]       # add `bucket: <default>` to every collection index.md without one
+
+``init-bucket`` never overwrites a marker; a wrong one is removed by an admin by hand after checking it.
+``stamp`` makes verified minimal edits (lib/md_edit.py) and one git commit in the store (``--no-commit``
+leaves the files changed and uncommitted). On a container site run it as ``ant-stack ingest -- ant storage ...``.
+"""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+from typing import List, Optional
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(_SCRIPT_DIR.parent.parent / 'lib'))
+
+import config  # noqa: E402
+import s3_gate  # noqa: E402
+import storage  # noqa: E402
+
+
+def _storage(args: argparse.Namespace) -> storage.Storage:
+    cfg = config.get_config()
+    store = Path(args.data_folder) if args.data_folder else config.get_data_folder(cfg)
+    return storage.from_config(cfg, store)
+
+
+def _client(site_storage: storage.Storage):
+    """The router over every named bucket (one key pair per bucket); a seam for tests."""
+    return storage.router(site_storage)
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    site_storage = _storage(args)
+    if not site_storage.enabled:
+        print('This site has no bucket (no s3.bucket and no storage: in its config).')
+        return 0
+    kind = 'one bucket from the s3 block (no storage: block)' if site_storage.legacy else 'storage: block'
+    print(f'site {site_storage.site or "(no name)"}: {kind}')
+    collections = site_storage.collections_by_bucket() if site_storage.store and site_storage.store.is_dir() else {}
+    verdicts = {}
+    if not args.no_markers:
+        try:
+            verdicts = {name: verdict for _level, name, verdict
+                        in storage.marker_report(site_storage, _client(site_storage))}
+        except Exception as exc:  # noqa: BLE001 - offline: the table still helps
+            print(f'markers not read: {exc}')
+    for row in storage.bucket_rows(site_storage):
+        where = f"s3://{row['bucket']}/{row['prefix']}"
+        flags = ', '.join(part for part in ('default' if row['default'] else '', row['mode'],
+                                            f"holds {row['holds']}", 'keys' if row['keys'] else 'no keys') if part)
+        print(f"  {row['name']:<16} {where:<40} {flags}")
+        print(f"  {'':<16} collections: {len(collections.get(row['name'], []))}"
+              + (f"; marker: {verdicts[row['name']].code}" if row['name'] in verdicts else ''))
+    unknown = sorted(name for name in collections if name not in site_storage.buckets)
+    for name in unknown:
+        print(f"  {name:<16} NOT CONFIGURED: {', '.join(collections[name][:5])} "
+              f"({len(collections[name])} collection(s) not served or synced)")
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    site_storage = _storage(args)
+    if not site_storage.enabled:
+        print('This site has no bucket.')
+        return 0
+    failed = 0
+    for level, name, verdict in storage.marker_report(site_storage, _client(site_storage)):
+        print(f'{level.upper():<8} {name}: {verdict.message} [{verdict.code}]')
+        failed += level == 'error'
+    collections = site_storage.collections_by_bucket() if site_storage.store and site_storage.store.is_dir() else {}
+    for name in sorted(set(collections) - set(site_storage.buckets)):
+        print(f"WARNING  collection(s) {', '.join(collections[name][:5])} name bucket {name!r}, which this site "
+              f"does not configure [bucket_not_configured]")
+    return 1 if failed else 0
+
+
+def cmd_init_bucket(args: argparse.Namespace) -> int:
+    site_storage = _storage(args)
+    try:
+        bucket = site_storage.bucket(args.name)
+        gate = s3_gate.S3Gate.for_config(_client(site_storage), bucket.bucket, config.get_config(),
+                                         store=site_storage.store)
+        result = gate.write_marker(args.name, dry_run=args.dry_run)
+    except (storage.StorageError, s3_gate.GateRefused) as exc:
+        print(f'ERROR: {exc}', file=sys.stderr)
+        return 1
+    action = {'exists': 'already marked', 'would_write': 'would write', 'written': 'wrote'}[result['action']]
+    print(f"{action} s3://{bucket.bucket}/{result['key']}: bucket {result['name']!r}, writer {result['writer']!r}")
+    return 0
+
+
+def _git_commit(store: Path, paths: List[Path], message: str) -> Optional[str]:
+    """One commit of ``paths`` in the store repo (by explicit path). Returns an error text, or None."""
+    if not (store / '.git').exists():
+        return f'{store} is not a git checkout; the files are changed but not committed'
+    rel = [str(path.relative_to(store)) for path in paths]
+    for command in (['git', '-C', str(store), 'add', '--', *rel],
+                    ['git', '-C', str(store), 'commit', '-m', message, '--', *rel]):
+        done = subprocess.run(command, capture_output=True, text=True)
+        if done.returncode != 0:
+            return f"{' '.join(command[:4])} failed: {(done.stderr or done.stdout).strip()[:300]}"
+    return None
+
+
+def cmd_stamp(args: argparse.Namespace) -> int:
+    site_storage = _storage(args)
+    store = site_storage.store
+    if store is None or not store.is_dir():
+        print(f'ERROR: no store at {store}', file=sys.stderr)
+        return 2
+    if site_storage.legacy and not args.bucket:
+        # 'home' is the internal name of the s3 block, not a name a storage: block has to use
+        print('ERROR: this site has no storage: block; name the bucket to write with --bucket (the default '
+              'bucket the site will have once storage: is set)', file=sys.stderr)
+        return 2
+    name = args.bucket or site_storage.default_name
+    if not config.BUCKET_NAME_RE.fullmatch(name):
+        print(f'ERROR: {name!r} is no bucket name (lower case letters, digits, "-" and "_")', file=sys.stderr)
+        return 2
+    if not site_storage.legacy and name not in site_storage.buckets:
+        print(f'ERROR: no bucket named {name!r} in this site\'s config', file=sys.stderr)
+        return 2
+    plan = storage.stamp_plan(store, name)
+    for item in plan:
+        if item.action == 'stamp':
+            print(f'[{"would stamp" if args.dry_run else "stamp"}] {item.collection}: bucket: {item.bucket}')
+        elif item.action == 'skip':
+            print(f'[skip] {item.collection}: {item.reason}')
+    todo = sum(item.action == 'stamp' for item in plan)
+    has = sum(item.action == 'has' for item in plan)
+    print(f'{todo} collection(s) to stamp, {has} name a bucket already')
+    if args.dry_run or not todo:
+        return 0
+    changed = storage.stamp_apply(store, plan)
+    if args.no_commit:
+        print(f'{len(changed)} index.md file(s) changed, not committed')
+        return 0
+    problem = _git_commit(store, changed, f'Name the bucket of {len(changed)} collection(s): bucket: {name}')
+    if problem:
+        print(f'WARNING: {problem}', file=sys.stderr)
+        return 1
+    print(f'{len(changed)} index.md file(s) changed and committed')
+    return 0
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog='ant-storage', description=__doc__.split('\n\n')[0],
+                                     formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    parser.add_argument('--data-folder', default=None, help='the h5adstore (default: the configured one)')
+    commands = parser.add_subparsers(dest='command', required=True)
+    status = commands.add_parser('status', help='buckets, collections per bucket and markers')
+    status.add_argument('--no-markers', action='store_true', help='do not read the markers (no S3 request)')
+    commands.add_parser('check', help='markers compared with the config; exit 1 on a contradiction')
+    init = commands.add_parser('init-bucket', help="write a bucket's marker naming this site as its writer")
+    init.add_argument('name', help='the bucket name in this site\'s config')
+    init.add_argument('--dry-run', action='store_true', help='say what would be written')
+    stamp = commands.add_parser('stamp', help='add bucket: to every collection index.md without one')
+    stamp.add_argument('--bucket', default=None, help='the bucket name to write (default: the default bucket)')
+    stamp.add_argument('--dry-run', action='store_true', help='list the collections, change nothing')
+    stamp.add_argument('--no-commit', action='store_true', help='change the files but do not commit them')
+    args = parser.parse_args(argv)
+    try:
+        return {'status': cmd_status, 'check': cmd_check, 'init-bucket': cmd_init_bucket,
+                'stamp': cmd_stamp}[args.command](args)
+    except config.ConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

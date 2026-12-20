@@ -157,11 +157,14 @@ def s3_client(s3_cfg: dict, retries: Optional[dict] = None, timeouts: Optional[d
     return client
 
 
-def s3_clients(cfg: dict, settings: dict, s3_cfg: dict):
+def s3_clients(cfg: dict, settings: dict, s3_cfg: dict, store_root: Optional[Path] = None):
     """``(client, listing client, incoming bucket)``: one key pair, or a router over the data bucket's and the
     ingestion bucket's pairs (copies between them streamed, ``copy_mode``). The ingestion bucket and its pair
-    come from ``datasets_deposit_s3`` (``ingest_watch.incoming_s3`` overrides; ``config.get_ingestion_s3``)."""
+    come from ``datasets_deposit_s3`` (``ingest_watch.incoming_s3`` overrides; ``config.get_ingestion_s3``).
+    On a site with named buckets (``storage:``) the router covers every named bucket with its own key pair,
+    and a write to a read-only one is refused before it is sent (lib/storage.py)."""
     from s3_router import BucketRouter  # noqa: PLC0415
+    import storage as storage_lib  # noqa: PLC0415
 
     try:
         ingestion = config.get_ingestion_s3(cfg)
@@ -169,6 +172,23 @@ def s3_clients(cfg: dict, settings: dict, s3_cfg: dict):
         sys.exit(str(exc))
     incoming = ({field: ingestion[field] for field in config.INCOMING_S3_FIELDS}
                 if ingestion['own_pair'] else None)
+    site_storage = storage_lib.from_config(cfg, store_root)
+    if not site_storage.legacy:
+        bucket = (incoming or {}).get('bucket') or ingestion['bucket'] or s3_cfg['bucket']
+        extra = {}
+        extra_list = {}
+        if bucket not in site_storage.physical_buckets():
+            pair = incoming or s3_cfg
+            extra[bucket] = s3_client(pair)
+            extra_list[bucket] = s3_client(pair, LIST_RETRIES, LIST_TIMEOUTS)
+        log(f'named buckets {", ".join(sorted(site_storage.buckets))}; ingestion bucket {bucket}; '
+            f'copies: {settings["copy_mode"]}')
+        return (storage_lib.router(site_storage, lambda named: s3_client(named.s3_block()), extra,
+                                   settings['copy_mode']),
+                storage_lib.router(site_storage,
+                                   lambda named: s3_client(named.s3_block(), LIST_RETRIES, LIST_TIMEOUTS),
+                                   extra_list, settings['copy_mode']),
+                bucket)
     main, lister = s3_client(s3_cfg), s3_client(s3_cfg, LIST_RETRIES, LIST_TIMEOUTS)
     if incoming is None:
         bucket = ingestion['bucket'] or s3_cfg['bucket']
@@ -273,7 +293,9 @@ def build(args: argparse.Namespace):
     if not s3_cfg.get('bucket'):
         sys.exit('ERROR: no s3.bucket in anthive.yaml')
     api_url = args.api_url or settings.get('api_url') or config.get_api_url(cfg)
-    client, list_client, incoming_bucket = s3_clients(cfg, settings, s3_cfg)
+    client, list_client, incoming_bucket = s3_clients(cfg, settings, s3_cfg, store_root)
+    import storage as storage_lib  # noqa: PLC0415
+    site_storage = storage_lib.from_config(cfg, store_root)
     global LOG_FILE
     LOG_FILE = state_dir / 'logs' / f'ingest_watch_{time.strftime("%Y%m%d")}.log'
     runner = SubprocessRunner(log_path=LOG_FILE)
@@ -291,7 +313,8 @@ def build(args: argparse.Namespace):
                        min_free_gb=settings['min_free_gb'],
                        require_update_marker=settings['require_update_marker'],
                        incoming_bucket=incoming_bucket,
-                       keep_local_versions=bool(settings.get('keep_local_versions', True))),
+                       keep_local_versions=bool(settings.get('keep_local_versions', True)),
+                       storage=site_storage),
         client, runner, ApiClient(api_url, config.internal_auth_headers()), log=log,
         stop_requested=lambda: _stop)
     pipeline.progress = progress
@@ -302,14 +325,14 @@ def build(args: argparse.Namespace):
                                    deposit_settings=deposit_settings(cfg, settings),
                                    artefact_publisher=artefact_publisher(cfg, settings, client, s3_cfg, db, store_root,
                                                                          state_dir, work_root, pipeline.api,
-                                                                         incoming_bucket),
+                                                                         incoming_bucket, site_storage),
                                    list_s3=list_client,
                                    remote=remote_sites(cfg, settings, client, incoming_bucket, state_dir))
-    watcher.h5ad_merger = h5ad_merger(settings, state_dir, store_root, client, s3_cfg, pipeline.api)
+    watcher.h5ad_merger = h5ad_merger(settings, state_dir, store_root, client, s3_cfg, pipeline.api, site_storage)
     return settings, state_dir, db, watcher, store_root
 
 
-def h5ad_merger(settings: dict, state_dir: Path, store_root: Path, client, s3_cfg: dict, api):
+def h5ad_merger(settings: dict, state_dir: Path, store_root: Path, client, s3_cfg: dict, api, site_storage=None):
     """The versioned merge of pending obs columns into the h5ad files (lib/h5ad_merge.py, design 26.3)."""
     import h5ad_merge  # noqa: PLC0415
 
@@ -320,7 +343,8 @@ def h5ad_merger(settings: dict, state_dir: Path, store_root: Path, client, s3_cf
             max_load=float(settings.get('merge_max_load') or 8), min_free_gb=float(settings.get('merge_min_free_gb') or 40),
             git_commit=settings['store_git_commit'], git_push=bool(settings['store_git_push']),
             git_identity=settings['git_identity'], stop_requested=lambda: _stop,
-            keep_local_versions=bool(settings.get('keep_local_versions', True)), s3_endpoint=s3_cfg.get('endpoint'))
+            keep_local_versions=bool(settings.get('keep_local_versions', True)), s3_endpoint=s3_cfg.get('endpoint'),
+            storage=site_storage)
     except ValueError as exc:
         sys.exit(f'ERROR: ingest_watch.{exc}')
 
@@ -405,7 +429,7 @@ def cmd_sites(args: argparse.Namespace) -> int:
 
 
 def artefact_publisher(cfg: dict, settings: dict, client, s3_cfg: dict, db, store_root: Path, state_dir: Path,
-                       work_root: Path, api, incoming_bucket: Optional[str] = None):
+                       work_root: Path, api, incoming_bucket: Optional[str] = None, site_storage=None):
     """The artefact route of this run (lib/artefact_pipeline.py): artefact and collection deposits, purges."""
     import artefact_pipeline  # noqa: PLC0415
 
@@ -420,7 +444,7 @@ def artefact_publisher(cfg: dict, settings: dict, client, s3_cfg: dict, db, stor
         notify_settings=settings.get('notify') or {}, stop_requested=lambda: _stop,
         site_id=config.deposit_site_id(cfg), server_version=_server_version(),
         update_policy=str(config.get_dataset_deposit_settings(cfg).get('update_policy') or 'own'),
-        git_push=bool(settings['store_git_push']))
+        git_push=bool(settings['store_git_push']), storage=site_storage)
 
 
 def _server_version() -> str:

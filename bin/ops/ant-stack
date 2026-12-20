@@ -192,7 +192,7 @@ class Problem(str):
 PROBLEM_ID_RE = re.compile(r'[a-z][a-z0-9]*(_[a-z0-9]+)*')
 
 # Advice: `check` prints it as a WARNING with its id and still exits 0; `up` and `init` never stop for it
-# (an empty s3.prefix on a bucket that may be shared, ``shared_bucket_advice``).
+# (an empty s3.prefix on a bucket that may be used by two sites, ``bucket_layout_advice``).
 ADVICE_SCOPE = 'advice'
 
 # Scopes that do not stop `up` / `init` (they only matter to `check` and `ingest`). ``users_file_move``:
@@ -265,6 +265,9 @@ def load_site(path: Path, allow_root: bool = False) -> dict:
         raise SiteError(f"{path} must be a YAML mapping (site:, data:, auth:, ...)")
     _drop_removed_site_keys(user)
     site = _deep_merge(defaults, user)
+    # the example's s3.enabled: false is a default; only one the user wrote conflicts with storage:
+    user_s3 = user.get('s3') if isinstance(user.get('s3'), dict) else {}
+    site['_s3_disabled_by_user'] = user_s3.get('enabled') is False
     # `users` lists replace rather than merge.
     if 'auth' in user and 'users' in (user.get('auth') or {}):
         site['auth']['users'] = user['auth']['users'] or []
@@ -312,15 +315,22 @@ def _drop_removed_site_keys(user: dict) -> None:
         if 'services.chat' not in _WARNED_REMOVED_KEYS:
             _WARNED_REMOVED_KEYS.add('services.chat')
             _warn(REMOVED_CHAT_SERVICE_MESSAGE)
+    s3 = user.get('s3')
+    if isinstance(s3, dict) and 'shared' in s3:
+        s3.pop('shared')
+        if 's3.shared' not in _WARNED_REMOVED_KEYS:
+            _WARNED_REMOVED_KEYS.add('s3.shared')
+            _warn(REMOVED_SHARED_BLOCK_MESSAGE)
 
 
 #: Sections whose unknown keys block `check` / `up` (a typo there silently changes security or
 #: what is served); unknown keys elsewhere are warnings.
 STRICT_SECTIONS = ('auth', 'tls', 'ports', 's3', 'services', 'datasets', 'data', 'ui')
 #: Valid keys that site.example.yaml only shows in a comment.
-EXTRA_SITE_KEYS = {'site': {'docs_base_url', 'home_collection'}}
-#: Mappings whose own keys are free-form (copied through or described elsewhere).
-FREE_FORM = {('anthive',), ('auth', 'smtp'), ('auth', 'users')}
+EXTRA_SITE_KEYS = {'site': {'docs_base_url', 'home_collection'}, '': {'storage'}}
+#: Mappings whose own keys are free-form (copied through or described elsewhere). storage: is checked by
+#: lib/config.parse_storage_block (storage_settings), strictly.
+FREE_FORM = {('anthive',), ('auth', 'smtp'), ('auth', 'users'), ('storage',)}
 
 
 def site_key_findings(user: dict, schema: dict) -> tuple[list[str], list[str]]:
@@ -485,7 +495,7 @@ def validate_site(site: dict, path: Path) -> dict:
     if api_access not in S3_API_ACCESS:
         raise SiteError(f"s3.api_access must be one of {', '.join(S3_API_ACCESS)}")
     s3['api_access'] = api_access
-    s3['shared'] = shared_settings(site)
+    site['_storage'] = storage_settings(site)
     datasets = site.get('datasets')
     if datasets is not None and not isinstance(datasets, dict):
         raise SiteError("datasets must be a mapping (upload_groups, max_gb, ...)")
@@ -814,30 +824,85 @@ def config_file(site: dict, role: str) -> Path:
     return stack_dir(site) / CONFIG_ROLES[role]
 
 
-#: s3.shared of site.yaml (datasets stored once under _shared/, doc/DESIGN_shared_bucket.md) -> the
-#: ``shared_bucket`` block of every rendered config (lib/config.get_shared_bucket_settings)
-SHARED_DEFAULTS = {'enabled': False, 'gc_grace_days': 30, 'refs_max_age_days': 7}
+REMOVED_SHARED_BLOCK_MESSAGE = (
+    "s3.shared in site.yaml is ignored: datasets stored once below _shared/ were retired with named buckets "
+    "(doc/DEPLOY_CONTAINERS.md, \"Buckets\"). Remove the block.")
 
 
-def shared_settings(site: dict) -> dict:
-    """s3.shared with defaults, checked (SiteError on a value lib/config would refuse)."""
-    block = (site.get('s3') or {}).get('shared')
-    if block is None:
-        block = {}
-    if not isinstance(block, dict):
-        raise SiteError("s3.shared must be a mapping (enabled, gc_grace_days, refs_max_age_days)")
-    settings = dict(SHARED_DEFAULTS)
-    settings['enabled'] = bool(block.get('enabled', False))
-    for key, least in (('gc_grace_days', 1.0), ('refs_max_age_days', 0.0)):
-        value = block.get(key, SHARED_DEFAULTS[key])
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            raise SiteError(f"s3.shared.{key} must be a number of days, not {value!r}") from None
-        if number < least or number <= 0:
-            raise SiteError(f"s3.shared.{key} must be {'at least 1' if least else 'above 0'}, not {value!r}")
-        settings[key] = int(number) if number == int(number) else number
-    return settings
+def storage_settings(site: dict) -> dict | None:
+    """site.yaml ``storage:`` (named buckets, doc/DESIGN_multi_bucket.md) checked with the rule lib/config
+    applies, or None. The s3 block then takes the default bucket's location (every s3.prefix reader keeps
+    working); an s3.bucket, s3.prefix or s3.endpoint that says otherwise is refused, and so are keys in
+    site.yaml (they belong in <state_dir>/secrets/s3_<name>_*)."""
+    block = site.get('storage')
+    if not block:
+        return None
+    import config as config_module  # noqa: PLC0415
+    if isinstance(block, dict) and isinstance(block.get('buckets'), dict):
+        for name, entry in block['buckets'].items():
+            if isinstance(entry, dict) and (entry.get('access_key_id') or entry.get('secret_access_key')):
+                raise SiteError(f"storage.buckets.{name}: keys never go into site.yaml; put them in "
+                                f"<state_dir>/secrets/s3_{name}_access_key_id and s3_{name}_secret_access_key")
+    try:
+        parsed = config_module.parse_storage_block(block)
+    except config_module.ConfigError as exc:
+        raise SiteError(str(exc).removeprefix('ERROR: [Config] ')) from None
+    default = parsed['buckets'][parsed['default_bucket']]
+    s3 = site['s3']
+    given_prefix = str(s3.get('prefix') or '').strip().strip('/')
+    if given_prefix and given_prefix + '/' != default['prefix']:
+        raise SiteError(f"s3.prefix {given_prefix!r} differs from the default bucket's prefix {default['prefix']!r}: "
+                        f"with storage: set, leave the location out of s3 (storage_conflicts_s3)")
+    if s3.get('bucket') and str(s3['bucket']) != default['bucket']:
+        raise SiteError(f"s3.bucket {s3['bucket']!r} differs from the default bucket {default['bucket']!r}: with "
+                        f"storage: set, leave the location out of s3 (storage_conflicts_s3)")
+    if s3.get('endpoint') and (config_module.endpoint_host(s3['endpoint'])
+                               != config_module.endpoint_host(default['endpoint'])):
+        raise SiteError("s3.endpoint differs from the default bucket's endpoint: with storage: set, leave the "
+                        "location out of s3 (storage_conflicts_s3)")
+    if site.get('_s3_disabled_by_user'):
+        raise SiteError("storage: is set but s3.enabled is false: leave s3.enabled out or set it true "
+                        "(storage_conflicts_s3)")
+    s3.update({'enabled': True, 'bucket': default['bucket'], 'prefix': default['prefix'].rstrip('/'),
+               'endpoint': default['endpoint'], 'region': default['region'],
+               'use_path_style': default['use_path_style']})
+    return parsed
+
+
+def bucket_key_files(site: dict, name: str, access: str) -> list[tuple[str, str]]:
+    """The secret file names that may hold a bucket's key pair, in order: ``s3_<name>_*`` (``_read_`` for the
+    read pair), and for the default bucket the site's ``s3_*`` pair."""
+    middle = '' if access == 'write' else 'read_'
+    files = [(f's3_{name}_{middle}access_key_id', f's3_{name}_{middle}secret_access_key')]
+    storage = site.get('_storage')
+    if storage is not None and name == storage['default_bucket']:
+        files.append(S3_KEY_FILES[access])
+    return files
+
+
+def bucket_keys(site: dict, name: str, access: str) -> tuple[str | None, str | None]:
+    """The first complete key pair of :func:`bucket_key_files`, or (None, None)."""
+    secrets_dir = site['_state'] / 'secrets'
+    for key_file, secret_file in bucket_key_files(site, name, access):
+        key_id, secret = _read_secret(secrets_dir / key_file), _read_secret(secrets_dir / secret_file)
+        if key_id and secret:
+            return key_id, secret
+    return None, None
+
+
+def _role_access(site: dict, role: str) -> str:
+    s3 = site.get('s3') or {}
+    return 'write' if role in ('ingest', 'watcher') else (s3['api_access'] if role == 'api' else 'none')
+
+
+def _bucket_access(site: dict, role: str, name: str) -> str:
+    """Which pair a role uses for one named bucket: ingest the read-write pair (a read-only bucket: the
+    read-write pair when there is one, else the read pair), the api its api_access pair."""
+    access = _role_access(site, role)
+    entry = site['_storage']['buckets'][name]
+    if access == 'write' and entry['mode'] == 'ro' and bucket_keys(site, name, 'write') == (None, None):
+        return 'read'
+    return access
 
 
 def _s3_block(site: dict, role: str) -> dict | None:
@@ -845,18 +910,38 @@ def _s3_block(site: dict, role: str) -> dict | None:
     s3 = site.get('s3') or {}
     if not s3.get('enabled'):
         return None
-    access = 'write' if role in ('ingest', 'watcher') else (s3['api_access'] if role == 'api' else 'none')
+    access = _role_access(site, role)
     if access == 'none':
         return None
-    key_id, secret_key = S3_KEY_FILES[access]
-    secrets_dir = site['_state'] / 'secrets'
+    if site.get('_storage') is not None:
+        key_id, secret = bucket_keys(site, site['_storage']['default_bucket'], access)
+    else:
+        key_file, secret_file = S3_KEY_FILES[access]
+        secrets_dir = site['_state'] / 'secrets'
+        key_id, secret = _read_secret(secrets_dir / key_file), _read_secret(secrets_dir / secret_file)
     return {
         'endpoint': s3.get('endpoint'), 'region': s3.get('region') or 'us-east-1',
         'bucket': s3.get('bucket'), 'prefix': s3.get('prefix') or '',
         'use_path_style': bool(s3.get('use_path_style')),
-        'access_key_id': _read_secret(secrets_dir / key_id),
-        'secret_access_key': _read_secret(secrets_dir / secret_key),
+        'access_key_id': key_id,
+        'secret_access_key': secret,
     }
+
+
+def _storage_block(site: dict, role: str) -> dict | None:
+    """The ``storage:`` block of one role's config: every named bucket with the key pair that role uses for
+    it, or None (no storage: in site.yaml, or a role without S3 access)."""
+    storage = site.get('_storage')
+    if storage is None or _s3_block(site, role) is None:
+        return None
+    buckets = {}
+    for name, entry in storage['buckets'].items():
+        key_id, secret = bucket_keys(site, name, _bucket_access(site, role, name))
+        buckets[name] = {'endpoint': entry['endpoint'], 'region': entry['region'], 'bucket': entry['bucket'],
+                         'prefix': entry['prefix'], 'mode': entry['mode'], 'holds': entry['holds'],
+                         'use_path_style': entry['use_path_style'], 'access_key_id': key_id,
+                         'secret_access_key': secret}
+    return {'default_bucket': storage['default_bucket'], 'buckets': buckets}
 
 
 #: The ui: switches of site.yaml (lib/config.UI_SWITCHES): parts of the web UI a site shows.
@@ -1094,8 +1179,6 @@ def render_anthive_yaml(site: dict, role: str = 'api') -> dict:
     cfg['datasets_upload_groups'] = [str(g) for g in (datasets.get('upload_groups') or ['admins', 'curators'])]
     cfg['datasets_deposit_enabled'] = _deposit_enabled(site)
     cfg['datasets_deposit_site_id'] = str(datasets.get('site_id') or site['site']['name'])
-    # datasets several sites use (s3.shared): every role, the s3 gate of each reads it
-    cfg['shared_bucket'] = shared_settings(site)
     incoming, catalog = watch_prefixes(site)
     # the api presigns into / reuses from the prefixes the watcher uses: one source for both
     cfg['ingest_watch'] = {'prefix': incoming, 'catalog_prefix': catalog}
@@ -1152,6 +1235,9 @@ def render_anthive_yaml(site: dict, role: str = 'api') -> dict:
     s3_block = _s3_block(site, role)
     if s3_block is not None:
         cfg['s3'] = s3_block
+    storage_block = _storage_block(site, role)
+    if storage_block is not None:
+        cfg['storage'] = storage_block
     cfg = _deep_merge(cfg, site.get('anthive') or {})
     if role == 'watcher':
         # The watcher runs on the host: host paths everywhere (the ingest role's
@@ -2127,22 +2213,20 @@ def _writable_by(path: Path, uid: int, gid: int) -> bool:
     return bool(info.st_mode & stat.S_IWOTH)
 
 
-def shared_bucket_advice(site: dict) -> list[str]:
-    """Advice (scope ``advice``: printed as a warning, never blocking) for a bucket that more than one site
-    may share (doc/DEPLOY_CONTAINERS.md, "Two sites, one bucket"). ant-stack cannot see the other sites, so
-    these are about this site's own layout: an empty s3.prefix, and an incoming or catalog prefix outside
-    s3.prefix."""
+def bucket_layout_advice(site: dict) -> list[str]:
+    """Advice (scope ``advice``: printed as a warning, never blocking) about this site's place in its (default)
+    bucket (doc/DEPLOY_CONTAINERS.md, "Buckets"). ant-stack cannot see the other sites, so these are about this
+    site's own layout: an empty prefix, and an incoming or catalog prefix outside it."""
     advice: list[str] = []
     prefix = site_s3_prefix(site)
     bucket = (site.get('s3') or {}).get('bucket')
     if not prefix:
         advice.append(Problem(
             f"s3.prefix is empty: this site owns the root of bucket {bucket!r}. That is fine while no other site "
-            f"uses the bucket. A bucket shared by two sites needs a prefix per site (e.g. s3.prefix: "
+            f"uses the bucket. A bucket used by two sites needs a prefix per site (e.g. s3.prefix: "
             f"{site['site']['name']!r}): a site at the root lists every other site's keys (ant-sync and ant-ingest "
-            f"leave them alone and say so), a group folder of this store named like another site's prefix would "
-            f"mix the two, and two sites without a prefix overwrite each other's catalogue manifest and watch the "
-            f"same __incoming/. See doc/DEPLOY_CONTAINERS.md, \"Two sites, one bucket\"",
+            f"leave them alone and say so), and two sites without a prefix overwrite each other's catalogue "
+            f"manifest and watch the same __incoming/. See doc/DEPLOY_CONTAINERS.md, \"Buckets\"",
             id='s3_prefix_empty', scope=ADVICE_SCOPE))
         return advice
     incoming, catalog = watch_prefixes(site)
@@ -2160,78 +2244,102 @@ def shared_bucket_advice(site: dict) -> list[str]:
     return advice
 
 
-#: the S3 client factory ``shared_registry_advice`` probes with (tests put a fake here). boto3 is in the script
-#: header (2.52.1: without it the probe never ran on a host); the import stays lazy so the other commands
-#: do not pay for it, and the advice says so when it is missing
-SHARED_PROBE_CLIENT = None
+#: the S3 client factory ``bucket_marker_check`` probes with, called with (site, bucket entry) (tests put a fake
+#: here). boto3 is in the script header; the import stays lazy so the other commands do not pay for it
+MARKER_PROBE_CLIENT = None
 
 
-def _probe_client(site: dict):
-    if SHARED_PROBE_CLIENT is not None:
-        return SHARED_PROBE_CLIENT(site)
+def _probe_client(site: dict, entry: dict):
+    if MARKER_PROBE_CLIENT is not None:
+        return MARKER_PROBE_CLIENT(site, entry)
     import boto3  # noqa: PLC0415
-    s3 = site['s3']
-    secrets_dir = site['_state'] / 'secrets'
-    key_id, secret_key = S3_KEY_FILES['write']
-    endpoint = s3.get('endpoint')
+    from botocore.config import Config as BotoConfig  # noqa: PLC0415
+    endpoint = entry.get('endpoint')
+    options = {'config': BotoConfig(s3={'addressing_style': 'path'})} if entry.get('use_path_style') else {}
     return boto3.client(
         's3', endpoint_url=(f'https://{endpoint}' if endpoint and '://' not in str(endpoint) else endpoint) or None,
-        region_name=s3.get('region') or 'us-east-1', aws_access_key_id=_read_secret(secrets_dir / key_id),
-        aws_secret_access_key=_read_secret(secrets_dir / secret_key))
+        region_name=entry.get('region') or 'us-east-1', aws_access_key_id=entry.get('access_key_id'),
+        aws_secret_access_key=entry.get('secret_access_key'), **options)
 
 
-def shared_registry_advice(site: dict) -> list[str]:
-    """Probe the registry of sites (``_shared/_sites/``) that every site's S3 delete gate reads (lib/s3_gate.py),
-    on every S3 site: a site at the bucket root refuses every S3 delete while it cannot read it.
-
-    - unreadable, or an object in it names no usable prefix: advice ``shared_registry_unreadable`` (the probe
-      needs the network and boto3, so it never blocks);
-    - this site's id is registered with another prefix: problem ``shared_site_id_taken``. Registration then
-      fails, so the other sites' gates do not know this site's prefix; give the site its own ``site.name``
-      (or ``datasets.site_id``)."""
-    s3 = site.get('s3') or {}
-    if not s3.get('enabled'):
-        return []
-    view = None
-    try:
-        import s3_gate  # noqa: PLC0415
-        view = s3_gate.read_registry(_probe_client(site), s3.get('bucket'))
-        error = view.error
-    except ImportError as exc:
-        error = f'the probe could not run ({exc}); run `ant-stack ingest -- ant shared status`'
-    except Exception as exc:  # noqa: BLE001 - a client that cannot even be built
-        error = f'cannot read the site registry ({exc})'
-    problems: list[str] = []
-    root = '' if site_s3_prefix(site) else (' This site has no s3.prefix, so it refuses every S3 delete '
-                                             '(deposit clean-up, version purge) until that is fixed.')
-    if error is None and view is not None and view.unusable:
-        error = f'{", ".join(view.unusable)} names no usable prefix'
-    if error is not None:
-        problems.append(Problem(f"the registry of sites in bucket {s3.get('bucket')!r}: {error}. The S3 delete gate "
-                                f"and `ant shared gc` read it; the ingest key pair needs list and get rights there."
-                                f"{root}", id='shared_registry_unreadable', scope=ADVICE_SCOPE))
-        return problems
+def site_name_for_markers(site: dict) -> str:
+    """The name a bucket marker must carry as writer for this site (lib/storage.site_name)."""
     import config as config_module  # noqa: PLC0415
     datasets = site.get('datasets') or {}
-    site_id = config_module.deposit_site_id(
-        {'datasets_deposit_site_id': str(datasets.get('site_id') or site['site']['name'])})
-    key = f'{s3_gate.SITES_DIR}{site_id}.json'
-    registered = view.prefixes.get(key)
-    mine = (site_s3_prefix(site), s3_gate.normalise_prefix(watch_prefixes(site)[1]))
-    if registered is not None and registered != mine:
-        problems.append(Problem(
-            f"site id {site_id!r} is registered in {key} with prefix {registered[0]!r}, this site has "
-            f"{mine[0]!r}: this site cannot register, so the other sites' delete gates do not know its prefix. "
-            f"Give each site on the bucket its own site.name (or datasets.site_id); remove a stale record with "
-            f"`ant-stack ingest -- ant shared forget-site {site_id} --apply`", id='shared_site_id_taken'))
-    claimed = s3_gate.claimed_by_another_site(view, mine[1], mine[0])
-    if claimed:
-        problems.append(Problem(
-            f"datasets.catalog_prefix {mine[1]!r} lies below the prefix of the site registered in "
-            f"{', '.join(claimed)}: this site would publish into that site's keys, and it cannot register. Remove "
-            f"datasets.catalog_prefix (it follows s3.prefix) or give it a prefix of this site's own",
-            id='shared_catalog_prefix_taken'))
+    try:
+        return config_module.deposit_site_id(
+            {'datasets_deposit_site_id': str(datasets.get('site_id') or site['site']['name'])})
+    except Exception:  # noqa: BLE001
+        return ''
+
+
+def bucket_marker_check(site: dict) -> list[str]:
+    """Compare every named bucket's marker (``<prefix>_anthive_bucket.json``) with site.yaml, on a site with
+    ``storage:`` (lib/storage.marker_report, the same verdicts ant-serve logs at start-up):
+
+    - a marker that names another bucket (``bucket_marker_wrong_name``) or cannot be parsed
+      (``bucket_marker_invalid``): problems, the site refuses every write there;
+    - a bucket with mode rw whose marker names another writer: problem ``bucket_marker_other_writer``;
+    - a bucket with mode rw and no marker yet: advice ``bucket_marker_missing`` (writes are allowed until the
+      marker exists; `ant storage init-bucket <name>` writes it);
+    - a marker that cannot be read (network, rights, boto3): advice ``bucket_marker_unreadable``.
+    A read-only bucket written by another site is the normal case and says nothing."""
+    storage_block = _storage_block(site, 'ingest')
+    if storage_block is None:
+        return []
+    try:
+        import storage as storage_lib  # noqa: PLC0415
+    except ImportError as exc:
+        return [Problem(f"bucket markers not checked ({exc})", id='bucket_marker_unreadable', scope=ADVICE_SCOPE)]
+    named_bucket = storage_lib.Bucket     # (an alias: the s3 gate's source scan reads `.Bucket(` as boto3's resource API)
+    buckets = {name: named_bucket(name=name, **entry) for name, entry in storage_block['buckets'].items()}
+    storage = storage_lib.Storage(buckets=buckets, default_name=storage_block['default_bucket'], legacy=False,
+                                  site=site_name_for_markers(site), store=None)
+    problems: list[str] = []
+    for name in sorted(buckets):
+        entry = storage_block['buckets'][name]
+        try:
+            client = _probe_client(site, entry)
+            state = storage_lib.read_marker(client, buckets[name])
+        except Exception as exc:  # noqa: BLE001 - a client that cannot even be built
+            state = storage_lib.MarkerState('unreadable', error=str(exc)[:200])
+        verdict = storage_lib.marker_verdict(state, buckets[name], storage.site)
+        writable = buckets[name].writable
+        if verdict.code == 'ok' or (verdict.code in ('other_writer', 'missing') and not writable):
+            continue
+        hint = {'missing': f"; run `ant-stack ingest -- ant storage init-bucket {name}` once on this site",
+                'other_writer': f"; set mode: ro for {name!r} here, or give the site that writes it its own bucket",
+                'wrong_name': "; use the same bucket name on every site, or point this name at the right bucket",
+                }.get(verdict.code, '')
+        scope = ADVICE_SCOPE if verdict.code in ('missing', 'unreadable') else 'site'
+        problems.append(Problem(verdict.message + hint, id=f'bucket_marker_{verdict.code}', scope=scope))
     return problems
+
+
+def bucket_collection_advice(site: dict) -> list[str]:
+    """Advice ``bucket_not_configured``: a collection of the store whose index.md names a bucket site.yaml does
+    not configure (its datasets are not served and not synced)."""
+    store = site.get('_h5adstore')
+    if not store or not Path(store).is_dir():
+        return []
+    try:
+        import storage as storage_lib  # noqa: PLC0415
+    except ImportError:
+        return []
+    storage = site.get('_storage')
+    names = set(storage['buckets']) if storage is not None else {'home'}
+    default = storage['default_bucket'] if storage is not None else 'home'
+    missing: dict[str, list[str]] = {}
+    for entry in sorted(Path(store).iterdir()):
+        if entry.name.startswith(('_', '.')) or not entry.is_dir():
+            continue
+        name = storage_lib.bucket_of(entry, default)
+        if name not in names:
+            missing.setdefault(name, []).append(entry.name)
+    return [Problem(f"collection(s) {', '.join(folders[:5])}{' ...' if len(folders) > 5 else ''} name bucket "
+                    f"{name!r}, which site.yaml does not configure (storage.buckets): their datasets are not served "
+                    f"or synced", id='bucket_not_configured', scope=ADVICE_SCOPE)
+            for name, folders in sorted(missing.items())]
 
 
 def _check_s3(site: dict) -> list[str]:
@@ -2245,7 +2353,9 @@ def _check_s3(site: dict) -> list[str]:
             _warn("s3.api_access is set but s3.enabled is false: the api gets no S3 access")
         return problems
     needed = {'write'} | ({s3['api_access']} - {'none'})
-    for access in sorted(needed):
+    if site.get('_storage') is not None:
+        problems += _check_bucket_keys(site, needed)
+    for access in ([] if site.get('_storage') is not None else sorted(needed)):
         for name in S3_KEY_FILES[access]:
             path = state / 'secrets' / name
             if not path.is_file() or not path.read_text().strip():
@@ -2263,6 +2373,25 @@ def _check_s3(site: dict) -> list[str]:
     if isinstance(extra.get('s3'), dict) and (extra['s3'].get('access_key_id') or extra['s3'].get('secret_access_key')):
         _warn("the `anthive:` block of site.yaml sets S3 keys: they are copied into EVERY rendered "
               "config (api, web, mcp); put keys in <state_dir>/secrets instead")
+    return problems
+
+
+def _check_bucket_keys(site: dict, needed: set[str]) -> list[Problem]:
+    """Every named bucket needs a key pair for each access a role uses on it (ingest: the read-write pair, a
+    read-only bucket may make do with the read pair; the api: its s3.api_access pair). Missing: problem
+    ``bucket_key_missing`` naming the files that may hold it."""
+    problems: list[Problem] = []
+    for name, entry in site['_storage']['buckets'].items():
+        for access in sorted(needed):
+            if bucket_keys(site, name, access) != (None, None):
+                continue
+            if entry['mode'] == 'ro' and access == 'write' and bucket_keys(site, name, 'read') != (None, None):
+                continue
+            files = ' or '.join(f"secrets/{key_file} + {secret_file}"
+                                for key_file, secret_file in bucket_key_files(site, name, access))
+            role = 'ingest' if access == 'write' else 'the api (s3.api_access)'
+            problems.append(Problem(f"bucket {name!r}: no {access} key pair for {role}; put it in {files} "
+                                    f"(chmod 600)", id='bucket_key_missing'))
     return problems
 
 
@@ -2779,8 +2908,9 @@ def check(site: dict, running: bool = False) -> list[str]:
             problems += _check_user_admin(site)
     problems += _check_s3(site)
     if (site.get('s3') or {}).get('enabled'):
-        problems += shared_bucket_advice(site)
-        problems += shared_registry_advice(site)
+        problems += bucket_layout_advice(site)
+        problems += bucket_marker_check(site)
+        problems += bucket_collection_advice(site)
     problems += _check_datasets(site)
     problems += _check_artefacts(site)
     problems += _check_journal(site)

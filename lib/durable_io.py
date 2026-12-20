@@ -129,9 +129,8 @@ def durable_replace(source: PathLike, target: PathLike) -> None:
 def break_hard_link(path: PathLike) -> bool:
     """Give ``path`` its own inode when another name shares it (``st_nlink > 1``), before an in-place writer
     (DuckDB opened read-write) touches it: copy the file next to it under a unique name, fsync, rename the
-    copy over ``path``. The other names keep the old inode untouched (the hard-link invariant of lib/CLAUDE.md;
-    a dataset adopted from another site's store on the same host, doc/DESIGN_shared_bucket.md, or an archived
-    version). Returns True when a copy was made, False when ``path`` was already the only name (or is absent).
+    copy over ``path``. The other names keep the old inode untouched (the hard-link invariant of lib/CLAUDE.md:
+    an archived version under ``_versions/``, a watcher cache file or an ingest-check scratch link). Returns True when a copy was made, False when ``path`` was already the only name (or is absent).
 
     The caller holds the file's writer lock; a reader that has the old inode open keeps reading the old
     content until it reopens the name (ant-serve: release and restore around the write).

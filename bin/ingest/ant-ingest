@@ -92,6 +92,7 @@ from ingest_pipeline import (                                       # noqa: E402
 from sidecar_merge import Conflict                                  # noqa: E402
 from checksum import sha256_file                                    # noqa: E402
 import s3_gate                                                      # noqa: E402
+import storage as storage_lib                                       # noqa: E402
 
 INCOMING_PREFIX = '__incoming/'
 LEGACY_STAGING_DIR_REL = '.staging'          # pre-2026-10-14 staging inside the store
@@ -200,6 +201,18 @@ class DEResult:
 # ─────────────────────────────────────────────────────────────────────────
 
 def _s3_client(s3_cfg: dict):
+    """The S3 client of this run: one key pair, or on a site with named buckets (``storage:``) a router over
+    every named bucket with its own pair; a write to a read-only bucket is refused before it is sent."""
+    site_storage = storage_lib.from_config(get_config())
+    if not site_storage.legacy and site_storage.enabled:
+        extra = {}
+        if s3_cfg.get('bucket') and s3_cfg['bucket'] not in site_storage.physical_buckets():
+            extra[s3_cfg['bucket']] = _boto_client(s3_cfg)
+        return storage_lib.router(site_storage, lambda named: _boto_client(named.s3_block()), extra)
+    return _boto_client(s3_cfg)
+
+
+def _boto_client(s3_cfg: dict):
     endpoint = s3_cfg.get('endpoint')
     # Adaptive retries with a bigger budget — Hetzner S3 in particular
     # returns transient 5xx / socket errors on large multipart downloads,
@@ -1017,7 +1030,8 @@ def cmd_run(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
                        store_git_commit=args.git_commit, route='manual', state_dir=state_dir,
                        s3_endpoint=s3_cfg.get('endpoint'),
                        min_free_gb=anthive_config.get_ingest_watch_settings()['min_free_gb'],
-                       require_update_marker=anthive_config.get_ingest_watch_settings()['require_update_marker']),
+                       require_update_marker=anthive_config.get_ingest_watch_settings()['require_update_marker'],
+                       storage=storage_lib.from_config(get_config(), data_folder)),
         client, SubprocessRunner(log_path=state_dir / 'logs' / f'ant_ingest_{time.strftime("%Y%m%d")}.log'),
         ApiClient(anthive_config.get_api_url(), anthive_config.internal_auth_headers(), retry_delays=(2, 5, 10)),
         log=lambda message: print(_dim(f'  {message}')))
@@ -1171,9 +1185,9 @@ def cmd_prune(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
 
 def _bulk_delete(client, bucket: str, keys: List[str], roots: Tuple[str, ...] = ()) -> set:
     """Delete S3 keys through the gate (lib/s3_gate.py), 1000 at a time (boto3 limit). A key the gate refuses
-    (``_shared/``, another site's prefix, outside this site's roots) is kept and named; a failed batch is
-    reported and the next batch still runs. ``roots`` are the incoming and catalog prefixes this run works
-    below. Returns the keys deleted."""
+    (a read-only or foreign bucket, a bucket marked for another writer, outside this site's roots) is kept and
+    named; a failed batch is reported and the next batch still runs. ``roots`` are the incoming and catalog
+    prefixes this run works below. Returns the keys deleted."""
     gate = s3_gate.gate_for(client, bucket, extra_roots=roots)
     allowed: List[str] = []
     for key in keys:

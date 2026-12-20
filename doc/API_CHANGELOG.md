@@ -62,6 +62,32 @@ can add the field and the filter; older clients keep working and ignore them.
   (exit 1, nothing written); `--allow-no-layers` builds such a dataset on purpose. Not a REST change, listed
   here because it is how a dataset without layers came to be served.
 
+## Unreleased: named buckets
+
+No REST, MCP or client change (`API_VERSION` unchanged). Phase 0 of `doc/DESIGN_multi_bucket.md`; operator guide
+`doc/DEPLOY_CONTAINERS.md`, "Buckets".
+
+* New optional config block `storage:` (`default_bucket`, `buckets.<name>` with endpoint, region, bucket,
+  prefix, `mode: rw|ro`, `holds`); a collection's `index.md` names its bucket with `bucket: <name>`. Without
+  `storage:` the `s3` block is the one bucket `home` and every key stays the same.
+* Each named bucket holds a marker `<prefix>_anthive_bucket.json` naming its one writer site. New tool
+  `ant storage` (`status`, `check`, `init-bucket`, `stamp`).
+* Every reader and writer finds a dataset's files in its collection's bucket: ant-serve's scan (one listing per
+  named bucket), DuckDB S3 secrets scoped per bucket, artefact presigning, `ant sync`, ingest, merge-pending,
+  artefacts, DE sidecars, the version archive, `ant-s3-check`.
+* `lib/s3_gate.py` rules replaced: writes and deletes only in writable buckets whose marker names this site,
+  dataset keys only below this site's collections in their own bucket, site-level keys only in the default
+  bucket. The client router refuses every write call on a `mode: ro` bucket before a request is sent.
+* Retired: the shared folders of 2.52.0 (`ant shared`, `lib/shared_data.py`, `lib/shared_gc.py`, the `.md`
+  field `shared_folder`, `s3.shared` in `site.yaml` and `shared_bucket` in `anthive.yaml`, both now ignored
+  with a warning) and the site registry `_shared/_sites/` (no longer read or written). Leftover objects below
+  `_shared/` are left alone; an admin may remove them.
+* `ant-stack check`: new ids `bucket_marker_missing`, `bucket_marker_unreadable` (advice),
+  `bucket_marker_other_writer`, `bucket_marker_wrong_name`, `bucket_marker_invalid`, `bucket_key_missing`,
+  `bucket_not_configured` (advice); `shared_site_id_taken`, `shared_catalog_prefix_taken` and
+  `shared_registry_unreadable` are gone. A `storage:` block that conflicts with the `s3` location stops loading
+  the site (`storage_conflicts_s3`).
+
 ## 2.53.0 (2026-12-20): dataset status (visibility, agreement, owner)
 
 Additive (`doc/DESIGN_dataset_status.md`). Metadata cache version 10. Clients: pyvark and vark add the

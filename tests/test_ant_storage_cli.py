@@ -1,0 +1,129 @@
+"""bin/ops/ant-storage (doc/DESIGN_multi_bucket.md): status, check, init-bucket through the s3 gate, and stamp
+(minimal edits, one commit by explicit path, never on a legacy site without --bucket). A fake S3 client, a
+temporary store and a temporary config; no network.
+"""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+import config
+import storage
+from ingest_watch_helpers import FakeS3
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture
+def tool():
+    loader = importlib.machinery.SourceFileLoader('ant_storage_cli_test', str(REPO / 'bin/ops/ant-storage'))
+    spec = importlib.util.spec_from_loader('ant_storage_cli_test', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def _site(tmp_path, monkeypatch, tool, storage_block=True, s3_client=None):
+    store = tmp_path / 'store'
+    store.mkdir()
+    cfg = {'h5adstore': str(store), 'state_dir': str(tmp_path / 'state'), 'datasets_deposit_site_id': 'lab-site'}
+    if storage_block:
+        cfg['storage'] = {'default_bucket': 'lab', 'buckets': {
+            'lab': {'bucket': 'phys', 'prefix': 'lab', 'access_key_id': 'K', 'secret_access_key': 'S'},
+            'part': {'bucket': 'phys', 'prefix': 'part', 'mode': 'ro'}}}
+    else:
+        cfg['s3'] = {'bucket': 'phys', 'prefix': 'old'}
+    path = tmp_path / 'anthive.yaml'
+    path.write_text(yaml.safe_dump(cfg))
+    monkeypatch.setenv('ANTHIVE_CONFIG', str(path))
+    assert config.get_data_folder(config.load_config()) == store
+    client = s3_client or FakeS3()
+    monkeypatch.setattr(tool, '_client', lambda site_storage: client)
+    storage.forget_cached_markers()
+    return store, client
+
+
+def _collection(store: Path, name: str, line: str = '') -> Path:
+    (store / name).mkdir()
+    index = store / name / 'index.md'
+    index.write_text(f'---\ngroup: {name}\n# keep me\n{line}---\nText.\n')
+    return index
+
+
+def test_init_bucket_writes_the_marker_and_refuses_a_read_only_bucket(tool, tmp_path, monkeypatch, capsys):
+    _store, client = _site(tmp_path, monkeypatch, tool)
+    assert tool.main(['init-bucket', 'lab', '--dry-run']) == 0
+    assert client.objects == {}
+    assert tool.main(['init-bucket', 'lab']) == 0
+    marker = json.loads(client.objects['lab/_anthive_bucket.json']['body'])
+    assert (marker['name'], marker['writer']) == ('lab', 'lab-site')
+    assert 'wrote s3://phys/lab/_anthive_bucket.json' in capsys.readouterr().out
+    assert tool.main(['init-bucket', 'lab']) == 0 and 'already marked' in capsys.readouterr().out
+    assert tool.main(['init-bucket', 'part']) == 1
+    assert 'mode ro' in capsys.readouterr().err
+    assert tool.main(['init-bucket', 'nope']) == 1
+
+
+def test_check_exits_1_on_another_writer(tool, tmp_path, monkeypatch, capsys):
+    store, client = _site(tmp_path, monkeypatch, tool)
+    client.put('lab/_anthive_bucket.json', storage.marker_body('lab', 'rogue'))
+    client.put('part/_anthive_bucket.json', storage.marker_body('part', 'partner'))
+    _collection(store, 'Lost', 'bucket: gone\n')
+    assert tool.main(['check']) == 1
+    out = capsys.readouterr().out
+    assert 'ERROR    lab:' in out and '[other_writer]' in out and 'INFO     part:' in out
+    assert "name bucket 'gone'" in out
+    storage.forget_cached_markers()
+    client.put('lab/_anthive_bucket.json', storage.marker_body('lab', 'lab-site'))
+    assert tool.main(['check']) == 0
+
+
+def test_status_never_prints_keys(tool, tmp_path, monkeypatch, capsys):
+    store, _client = _site(tmp_path, monkeypatch, tool)
+    _collection(store, 'G')
+    assert tool.main(['status', '--no-markers']) == 0
+    out = capsys.readouterr().out
+    assert 's3://phys/lab/' in out and 'default, rw' in out and 'no keys' in out
+    assert 'K' not in out.split() and 'S' not in out.split()
+
+
+def test_stamp_edits_one_line_and_commits_by_path(tool, tmp_path, monkeypatch, capsys):
+    store, _client = _site(tmp_path, monkeypatch, tool)
+    first = _collection(store, 'A')
+    _collection(store, 'B', 'bucket: part\n')
+    other = store / 'unrelated.txt'
+    for command in (['init', '-q'], ['config', 'user.email', 't@example.org'], ['config', 'user.name', 'T']):
+        subprocess.run(['git', '-C', str(store), *command], check=True)
+    subprocess.run(['git', '-C', str(store), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(store), 'commit', '-qm', 'start'], check=True)
+    other.write_text('not to be committed')
+    before = first.read_text()
+    assert tool.main(['stamp', '--dry-run']) == 0
+    assert first.read_text() == before and '[would stamp] A: bucket: lab' in capsys.readouterr().out
+    assert tool.main(['stamp']) == 0
+    after = first.read_text().splitlines()
+    assert [line for line in after if line != 'bucket: lab'] == before.splitlines()
+    assert after.count('bucket: lab') == 1
+    log = subprocess.run(['git', '-C', str(store), 'show', '--name-only', '--format=%s', 'HEAD'],
+                         capture_output=True, text=True, check=True).stdout.split('\n')
+    assert log[0] == 'Name the bucket of 1 collection(s): bucket: lab' and 'A/index.md' in log
+    status = subprocess.run(['git', '-C', str(store), 'status', '--porcelain'], capture_output=True, text=True,
+                            check=True).stdout
+    assert status.strip() == '?? unrelated.txt'
+    assert tool.main(['stamp', '--bucket', 'nope']) == 2
+
+
+def test_stamp_on_a_legacy_site_needs_a_bucket_name(tool, tmp_path, monkeypatch, capsys):
+    store, _client = _site(tmp_path, monkeypatch, tool, storage_block=False)
+    index = _collection(store, 'A')
+    assert tool.main(['stamp', '--no-commit']) == 2
+    assert 'no storage: block' in capsys.readouterr().err
+    assert tool.main(['stamp', '--bucket', 'Bad Name', '--no-commit']) == 2
+    assert tool.main(['stamp', '--bucket', 'lab', '--no-commit']) == 0
+    assert 'bucket: lab' in index.read_text()

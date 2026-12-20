@@ -6,9 +6,12 @@
 """
 ant-sync — push/pull .h5ad, .duckdb, .scores.parquet, layer-parquet
 sidecars, AND per-group `<Group>/static/**` (paper PDFs, supp tables)
-to/from S3. `.md` / `.h5ad.mus` frontmatter is git-tracked and never uploaded; the one edit is
-push on a shared dataset (lib/shared_data.py) with a changed file: `shared_folder` is removed from its `.md`
-and the `.h5ad.mus` s3 block restamped once its own copy exists and the pushed files are verified on S3.
+to/from S3. `.md` / `.h5ad.mus` frontmatter is git-tracked and never uploaded or edited here.
+
+On a site with named buckets (`storage:` in the config, doc/DESIGN_multi_bucket.md) every file goes to and
+comes from the bucket of its collection (`bucket:` in `<Group>/index.md`, else the default bucket); site-level
+files (root files, `_` folders) live in the default bucket. Push writes only to buckets this site may write
+(`mode: rw` and a marker that names this site); files of read-only buckets are skipped.
 
 Usage:
   ant-sync push   [FILTER]   Upload local files to S3
@@ -56,7 +59,7 @@ from h5adstore import catalog_dataset_mds, iter_catalog_entries  # noqa: E402
 from metadata import get_priority, parse_md_file, PRIORITY_DEFAULT  # noqa: E402
 from s3_etag import etag_matches_file, md5_file, sha256_file  # noqa: E402
 import s3_gate  # noqa: E402
-import shared_data  # noqa: E402
+import storage as storage_lib  # noqa: E402
 
 # Only these extensions are ever pushed/pulled.
 # .md files are intentionally excluded — they live in git (h5adstore repo), not S3.
@@ -121,7 +124,20 @@ MULTIPART_THRESHOLD = 256 * 1024 ** 2   # 256 MB
 MULTIPART_CHUNKSIZE = 256 * 1024 ** 2
 
 
+#: The named buckets of a site with ``storage:`` (set by main); None on a legacy site, where every key is
+#: ``<s3.prefix><rel>`` in ``s3.bucket``.
+_STORAGE: Optional['storage_lib.Storage'] = None
+
+
+def _multi() -> bool:
+    """True on a site with named buckets."""
+    return _STORAGE is not None and not _STORAGE.legacy
+
+
 def _s3_client(s3_cfg: dict):
+    if _multi():
+        # one client surface over every named bucket; a write to a read-only bucket is refused before it is sent
+        return storage_lib.router(_STORAGE)
     endpoint = s3_cfg.get('endpoint')
     return boto3.client(
         's3',
@@ -161,7 +177,31 @@ def _prefix_str(prefix: str) -> str:
 
 
 def _s3_key(relative_path: str, prefix: str) -> str:
+    """The key of a store path: in its collection's named bucket, or ``<s3.prefix><rel>`` on a legacy site.
+    Raises ``storage.BucketNotConfigured`` for a collection whose bucket this site does not configure."""
+    if _multi():
+        return _STORAGE.locate(relative_path).key
     return _prefix_str(prefix) + relative_path
+
+
+def _bucket_for(relative_path: str, bucket: str) -> str:
+    """The physical bucket of a store path (``bucket``, the ``s3`` block's, on a legacy site)."""
+    if _multi():
+        return _STORAGE.locate(relative_path).bucket
+    return bucket
+
+
+def _writable(relative_path: str) -> Tuple[bool, str]:
+    """Whether push may write a store path, and why not."""
+    if not _multi():
+        return True, ''
+    try:
+        location = _STORAGE.locate(relative_path)
+    except storage_lib.StorageError as exc:
+        return False, str(exc)
+    if not location.writable:
+        return False, f'bucket {location.name!r} is read-only on this site'
+    return True, ''
 
 
 def _rel_from_s3_key(s3_key: str, prefix: str) -> str:
@@ -169,70 +209,41 @@ def _rel_from_s3_key(s3_key: str, prefix: str) -> str:
     return s3_key[len(prefix_str):] if prefix_str and s3_key.startswith(prefix_str) else s3_key
 
 
-#: {store-relative path: full S3 key} of the files of shared datasets (``shared_folder`` in the .md,
-#: lib/shared_data.py), filled by the listings; every read (HEAD, download) goes through ``_read_key``.
-_SHARED_READ_KEYS: Dict[str, str] = {}
-
-
 def _read_key(rel: str, prefix: str) -> str:
-    """Where to read ``rel``: its shared folder for a shared dataset, else ``<prefix><rel>``. Writes always go
-    to ``_s3_key`` (the own prefix): nothing here writes below ``_shared/``."""
-    return _SHARED_READ_KEYS.get(rel) or _s3_key(rel, prefix)
+    """Where to read ``rel`` (the same key push writes)."""
+    return _s3_key(rel, prefix)
 
 
-def _shared_datasets(data_folder: Path) -> Dict[str, Tuple[Path, 'shared_data.Pointer']]:
-    """{dataset stem (``G1/a``): (.md path, pointer)} of the catalogued datasets with a ``shared_folder``,
-    inactive ones included: push sends their files too (``_local_files``), so it must know they are shared,
-    and pull leaves inactive datasets out on its own (``_catalogue``)."""
-    found: Dict[str, Tuple[Path, shared_data.Pointer]] = {}
-    for _walked, resolved, rel in catalog_dataset_mds(data_folder, include_inactive=True):
-        pointer = shared_data.read_pointer(resolved, data_folder)
-        if pointer.state != 'none':
-            found[str(rel)[:-len('.md')]] = (resolved, pointer)
-    return found
+def _listed(client, bucket: str, prefix: str, foreign: Optional[Dict[str, int]] = None):
+    """Yield ``(rel, listing entry)`` for every object of this site's store.
 
-
-def _shared_overlay(client, bucket: str, data_folder: Path) -> Dict[str, Tuple[int, int, str]]:
-    """{rel: (size, LastModified epoch, ETag)} of the files in the shared folders that live pointers name,
-    keyed by the path the file has in this store; fills ``_SHARED_READ_KEYS``."""
-    overlay: Dict[str, Tuple[int, int, str]] = {}
+    Legacy: one listing of ``<s3.prefix>`` in ``s3.bucket``. Named buckets: one listing per bucket; a key
+    counts only in the named bucket its collection declares (a key of a nested named bucket, or of a
+    collection that lives in another bucket, is left out; collections this site does not configure are
+    counted in ``foreign``)."""
     paginator = client.get_paginator('list_objects_v2')
-    for stem, (_md, pointer) in sorted(_shared_datasets(data_folder).items()):
-        if not pointer.live:
-            continue
-        folder = pointer.folder.key + '/'
-        rel_dir = stem.rpartition('/')[0]
-        for page in paginator.paginate(Bucket=bucket, Prefix=folder):
+    if not _multi():
+        for page in paginator.paginate(Bucket=bucket, Prefix=_prefix_str(prefix)):
             for obj in page.get('Contents', []):
-                name = obj['Key'][len(folder):]
-                if '/' in name or not shared_data.is_bundle_name(name, pointer.folder.basename):
-                    continue
-                rel = f'{rel_dir}/{name}' if rel_dir else name
-                lastmod = obj['LastModified']
-                epoch = int(lastmod.timestamp()) if hasattr(lastmod, 'timestamp') else int(lastmod)
-                overlay[rel] = (int(obj['Size']), epoch, str(obj.get('ETag', '')).strip('"'))
-                _SHARED_READ_KEYS[rel] = obj['Key']
-    return overlay
-
-
-def _apply_shared_overlay(index: dict, client, bucket: str, data_folder: Path, allowed_exts, include_static: bool,
-                          with_mtime: bool, etags: Optional[Dict[str, str]] = None) -> None:
-    """Replace the own-prefix entries of every shared dataset by its shared folder's files (a live pointer
-    makes the shared folder the dataset's data; a stale one leaves the own prefix in charge)."""
-    shared = _shared_datasets(data_folder)
-    live = {stem for stem, (_md, pointer) in shared.items() if pointer.live}
-    if not live:
+                yield _rel_from_s3_key(obj['Key'], prefix), obj
         return
-    for rel in [rel for rel in index if _dataset_stem(rel) in live]:
-        index.pop(rel, None)
-        if etags is not None:
-            etags.pop(rel, None)
-    for rel, (size, epoch, etag) in _shared_overlay(client, bucket, data_folder).items():
-        if not _is_syncable(rel, allowed_exts, include_static=include_static):
-            continue
-        index[rel] = (size, epoch) if with_mtime else size
-        if etags is not None and etag:
-            etags[rel] = etag
+    for name in sorted(_STORAGE.buckets):
+        named = _STORAGE.buckets[name]
+        for page in paginator.paginate(Bucket=named.bucket, Prefix=named.prefix):
+            for obj in page.get('Contents', []):
+                owner = _STORAGE.resolve_key(named.bucket, obj['Key'])
+                if owner is None or owner.name != name:
+                    continue
+                rel = obj['Key'][len(named.prefix):]
+                try:
+                    location = _STORAGE.locate(rel)
+                except storage_lib.StorageError:
+                    _note_foreign(foreign, rel)
+                    continue
+                if location.name != name:
+                    _note_foreign(foreign, rel)
+                    continue
+                yield rel, obj
 
 
 def _in_store_namespace(rel: str, local_root: Path) -> bool:
@@ -372,19 +383,13 @@ def _s3_objects(
 ) -> dict[str, int]:
     """Return {relative_path: size} for all syncable S3 objects below the prefix (only those in this
     store's folders when ``local_root`` is given; the others are counted in ``foreign``)."""
-    paginator = client.get_paginator('list_objects_v2')
-    prefix_str = _prefix_str(prefix)
     index: dict[str, int] = {}
-    for page in paginator.paginate(Bucket=bucket, Prefix=prefix_str):
-        for obj in page.get('Contents', []):
-            rel = _rel_from_s3_key(obj['Key'], prefix)
-            if local_root is not None and rel and not _in_store_namespace(rel, local_root):
-                _note_foreign(foreign, rel)
-                continue
-            if rel and _is_syncable(rel, allowed_exts, include_static=include_static):
-                index[rel] = obj['Size']
-    if local_root is not None:
-        _apply_shared_overlay(index, client, bucket, local_root, allowed_exts, include_static, with_mtime=False)
+    for rel, obj in _listed(client, bucket, prefix, foreign):
+        if local_root is not None and rel and not _in_store_namespace(rel, local_root):
+            _note_foreign(foreign, rel)
+            continue
+        if rel and _is_syncable(rel, allowed_exts, include_static=include_static):
+            index[rel] = obj['Size']
     return index
 
 
@@ -448,46 +453,46 @@ def _push_metadata(local_path: Path, rel: str, local_mtime: int) -> dict:
 def stamp_plan(client, bucket: str, prefix: str, data_folder: Path, pattern: Optional[str]) -> list:
     """What ``stamp-sha256`` would do: one entry per catalogue .h5ad, ``action`` stamp / already / skip."""
     plan = []
-    prefix_str = _prefix_str(prefix)
-    for page in client.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=prefix_str):
-        for obj in page.get('Contents', []) or []:
-            key = obj['Key']
-            rel = _rel_from_s3_key(key, prefix)
-            if not rel.endswith('.h5ad') or not _is_syncable(rel, {'.h5ad'}, include_static=False):
-                continue
-            if pattern and not fnmatch.fnmatch(rel, pattern):
-                continue
-            entry = {'rel': rel, 'key': key, 'size': int(obj.get('Size', 0)),
-                     'etag': str(obj.get('ETag', '')).strip('"')}
-            head = client.head_object(Bucket=bucket, Key=key)
-            metadata = {str(k).lower(): str(v) for k, v in (head.get('Metadata') or {}).items()}
-            entry['metadata'], entry['content_type'] = metadata, head.get('ContentType')
-            if metadata.get(SHA_METADATA_KEY):
-                plan.append({**entry, 'action': 'already'})
-                continue
-            local = data_folder / rel
-            if not local.is_file():
-                plan.append({**entry, 'action': 'skip', 'reason': 'no local copy to verify against'})
-                continue
-            if local.stat().st_size != entry['size']:
-                plan.append({**entry, 'action': 'skip', 'reason': 'the local file has another size'})
-                continue
-            if not etag_matches_file(entry['etag'], local):
-                plan.append({**entry, 'action': 'skip', 'reason': 'the local file is not the S3 object (ETag)'})
-                continue
-            sha = sha256_file(local)
-            recorded = _recorded_sha256(local)
-            if recorded and sha not in recorded:
-                plan.append({**entry, 'action': 'skip', 'sha256': sha,
-                             'reason': 'the .md/.mus record another sha256 than the file'})
-                continue
-            plan.append({**entry, 'action': 'stamp', 'sha256': sha})
+    for rel, obj in _listed(client, bucket, prefix):
+        key = obj['Key']
+        if not rel.endswith('.h5ad') or not _is_syncable(rel, {'.h5ad'}, include_static=False):
+            continue
+        if pattern and not fnmatch.fnmatch(rel, pattern):
+            continue
+        if not _writable(rel)[0]:
+            continue                     # a read-only bucket: its writer stamps it
+        entry = {'rel': rel, 'key': key, 'bucket': _bucket_for(rel, bucket), 'size': int(obj.get('Size', 0)),
+                 'etag': str(obj.get('ETag', '')).strip('"')}
+        head = client.head_object(Bucket=entry['bucket'], Key=key)
+        metadata = {str(k).lower(): str(v) for k, v in (head.get('Metadata') or {}).items()}
+        entry['metadata'], entry['content_type'] = metadata, head.get('ContentType')
+        if metadata.get(SHA_METADATA_KEY):
+            plan.append({**entry, 'action': 'already'})
+            continue
+        local = data_folder / rel
+        if not local.is_file():
+            plan.append({**entry, 'action': 'skip', 'reason': 'no local copy to verify against'})
+            continue
+        if local.stat().st_size != entry['size']:
+            plan.append({**entry, 'action': 'skip', 'reason': 'the local file has another size'})
+            continue
+        if not etag_matches_file(entry['etag'], local):
+            plan.append({**entry, 'action': 'skip', 'reason': 'the local file is not the S3 object (ETag)'})
+            continue
+        sha = sha256_file(local)
+        recorded = _recorded_sha256(local)
+        if recorded and sha not in recorded:
+            plan.append({**entry, 'action': 'skip', 'sha256': sha,
+                         'reason': 'the .md/.mus record another sha256 than the file'})
+            continue
+        plan.append({**entry, 'action': 'stamp', 'sha256': sha})
     return plan
 
 
 def stamp_apply(client, bucket: str, entry: dict, transfer=None) -> dict:
     """Set the sha256 metadata of one object by an in-place copy (existing metadata and content type kept,
     conditional on the listed ETag). Returns ``{'ok': bool, 'etag': new ETag, 'reason'?}``. No deletes."""
+    bucket = entry.get('bucket') or bucket
     metadata = {**entry['metadata'], SHA_METADATA_KEY: entry['sha256']}
     source = {'Bucket': bucket, 'Key': entry['key']}
     extra = {'Metadata': metadata, 'MetadataDirective': 'REPLACE',
@@ -670,76 +675,6 @@ def _rebuild_module_variability_if_stale(
               f'(non-fatal — file will still upload)')
 
 
-def _push_shared(local_files: list, client, bucket: str, prefix: str, data_folder: Path,
-                 dry_run: bool) -> Tuple[list, int, list]:
-    """Split the local files of shared datasets off the push. Returns (files still to push, files skipped
-    because they are the shared folder's, detachments to finish). A live pointer with no changed file: all its
-    files are skipped. A changed or new file: the copy phase of the detach (:func:`shared_data.prepare_detach`)
-    runs first, then the dataset's files are pushed as usual, and :func:`_finish_detachments` clears
-    ``shared_folder`` once they are verified on S3. A stale pointer (the h5ad moved on): nothing is copied, the
-    files are pushed and the key leaves the .md after that."""
-    shared = _shared_datasets(data_folder)
-    if not shared:
-        return local_files, 0, []
-    by_stem: Dict[str, list] = {}
-    rest = []
-    for path, rel in local_files:
-        stem = _dataset_stem(rel)
-        if stem in shared and not _is_shared_file(rel):
-            by_stem.setdefault(stem, []).append((path, rel))
-        else:
-            rest.append((path, rel))
-    skipped = 0
-    detachments = []
-    for stem, files in sorted(by_stem.items()):
-        md_path, pointer = shared[stem]
-        if not pointer.live:
-            print(f'[DETACH] {stem}: {pointer.reason or pointer.state}; {shared_data.SHARED_FIELD} dropped after '
-                  f'the push')
-            if not dry_run:
-                detachments.append((shared_data.prepare_detach(md_path, data_folder, client, bucket, prefix,
-                                                               replacing=[p.name for p, _ in files]), files))
-            rest.extend(files)
-            continue
-        manifest = shared_data.read_manifest(client, bucket, pointer.folder.key)
-        publishers = shared_data.read_publishers(client, bucket, pointer.folder.key)
-        changed, _missing = shared_data.local_changes(md_path.parent, md_path.stem, manifest, publishers)
-        changed_names = {path.name for path in changed}
-        if not changed_names:
-            skipped += len(files)
-            continue
-        print(f'[DETACH] {stem}: {len(changed_names)} changed file(s) ({", ".join(sorted(changed_names))}); '
-              f'this site makes its own copy of {pointer.folder.key}')
-        if dry_run:
-            rest.extend(files)
-            continue
-        detachments.append((shared_data.prepare_detach(md_path, data_folder, client, bucket, prefix,
-                                                       replacing=changed_names), files))
-        rest.extend(files)
-    return rest, skipped, detachments
-
-
-def _finish_detachments(detachments: list, client, bucket: str, prefix: str) -> None:
-    """Clear ``shared_folder`` of each detached dataset once every file of it this push sends is on S3 below
-    the own prefix with its local size (a failed upload stops the push before this, and the next push runs
-    the detach again)."""
-    for detachment, files in detachments:
-        if detachment is None:
-            continue
-        missing = []
-        for path, rel in files:
-            try:
-                head = client.head_object(Bucket=bucket, Key=_s3_key(rel, prefix))
-            except Exception:  # noqa: BLE001
-                head = None
-            if head is None or int(head.get('ContentLength', -1)) != path.stat().st_size:
-                missing.append(rel)
-        if missing:
-            print(f'[DETACH] {detachment.rel_dir}/{detachment.md_path.stem}: {len(missing)} file(s) not verified on '
-                  f'S3 ({", ".join(missing[:3])}); {shared_data.SHARED_FIELD} kept, the next push retries')
-            continue
-        shared_data.finish_detach(detachment, client, bucket)
-
 
 def cmd_push(args, s3_cfg: dict, data_folder: Path) -> None:
     # Slaves are read-only mirrors — pushing would propagate local
@@ -765,25 +700,30 @@ def cmd_push(args, s3_cfg: dict, data_folder: Path) -> None:
     print('Scanning S3…')
     local_files = _local_files(data_folder, args.filter)
     print(f'Found {len(local_files)} local file(s) to check.\n')
-    # Shared datasets first (lib/shared_data.py): unchanged files stay in their shared folder; a changed or
-    # new file makes this site's own copy (detach: the rest copied server side before the upload, shared_folder
-    # removed from the .md only after the upload is verified) below the own prefix. Nothing is ever written below _shared/.
-    local_files, shared_skipped, detachments = _push_shared(local_files, client, bucket, prefix, data_folder,
-                                                            dry_run)
     s3_index = _s3_objects(client, bucket, prefix, local_root=data_folder)
-    write_gate = s3_gate.gate_for(client, bucket)
+    # one gate per physical bucket (lib/s3_gate.py: named bucket rw, its marker names this site, the
+    # collection lives there, the dataset is not a copy)
+    gates: Dict[str, s3_gate.S3Gate] = {}
 
     uploaded = 0
-    skipped = shared_skipped
+    skipped = 0
+    not_ours = 0
     for local_path, rel in local_files:
+        writable, why_not = _writable(rel)
+        if not writable:
+            not_ours += 1
+            if not_ours <= 5:
+                print(f'[SKIP] {rel}: {why_not}')
+            continue
         local_size  = local_path.stat().st_size
         local_mtime = _local_mtime(local_path)
         s3_size     = s3_index.get(rel)
+        target_bucket = _bucket_for(rel, bucket)
 
         if s3_size == local_size:
             # Same size — could still be different content (in-place edits like
             # ant-score appending columns). Check the mtime metadata header.
-            s3_mt = _s3_mtime(client, bucket, _s3_key(rel, prefix))
+            s3_mt = _s3_mtime(client, target_bucket, _s3_key(rel, prefix))
             if s3_mt is not None and local_mtime <= s3_mt:
                 skipped += 1
                 continue
@@ -801,9 +741,11 @@ def cmd_push(args, s3_cfg: dict, data_folder: Path) -> None:
             continue
         s3_key   = _s3_key(rel, prefix)
         try:
-            write_gate.check_write(s3_key)
+            gate = gates.get(target_bucket)
+            if gate is None:
+                gate = gates[target_bucket] = s3_gate.gate_for(client, target_bucket, store=data_folder)
+            gate.check_write(s3_key)
         except s3_gate.GateRefused as exc:
-            # a store folder named like another site's prefix (on a root site): never written over
             print(f'[REFUSED] {rel}: {exc.reason}')
             continue
         print(f'[{action}] {rel}  ({_fmt_size(local_size)})')
@@ -811,7 +753,7 @@ def cmd_push(args, s3_cfg: dict, data_folder: Path) -> None:
         callback = _ProgressCallback(rel, local_size)
         client.upload_file(
             str(local_path),
-            bucket,
+            target_bucket,
             s3_key,
             Config=transfer,
             Callback=callback,
@@ -819,7 +761,8 @@ def cmd_push(args, s3_cfg: dict, data_folder: Path) -> None:
         )
         uploaded += 1
 
-    _finish_detachments(detachments, client, bucket, prefix)
+    if not_ours:
+        print(f'\n{not_ours} file(s) not pushed: their bucket is not writable by this site')
     if dry_run:
         print(f'\nDry run (nothing uploaded).  Would upload: {uploaded},  skipped (up-to-date): {skipped}')
     else:
@@ -989,22 +932,15 @@ def _s3_index_with_mtime(
     With ``local_root`` only keys in this store's folders are listed
     (``_in_store_namespace``); the others are counted in ``foreign``.
     """
-    paginator = client.get_paginator('list_objects_v2')
-    prefix_str = _prefix_str(prefix)
     index: Dict[str, Tuple[int, int]] = {}
-    for page in paginator.paginate(Bucket=bucket, Prefix=prefix_str):
-        for obj in page.get('Contents', []):
-            rel = _rel_from_s3_key(obj['Key'], prefix)
-            if local_root is not None and rel and not _in_store_namespace(rel, local_root):
-                _note_foreign(foreign, rel)
-                continue
-            if rel and _is_syncable(rel, allowed_exts, include_static=include_static):
-                index[rel] = (obj['Size'], int(obj['LastModified'].timestamp()))
-                if etags is not None and obj.get('ETag'):
-                    etags[rel] = str(obj['ETag']).strip('"')
-    if local_root is not None:
-        _apply_shared_overlay(index, client, bucket, local_root, allowed_exts, include_static, with_mtime=True,
-                              etags=etags)
+    for rel, obj in _listed(client, bucket, prefix, foreign):
+        if local_root is not None and rel and not _in_store_namespace(rel, local_root):
+            _note_foreign(foreign, rel)
+            continue
+        if rel and _is_syncable(rel, allowed_exts, include_static=include_static):
+            index[rel] = (obj['Size'], int(obj['LastModified'].timestamp()))
+            if etags is not None and obj.get('ETag'):
+                etags[rel] = str(obj['ETag']).strip('"')
     return index
 
 
@@ -1663,7 +1599,7 @@ def _run_priority(args, policy: dict, s3_cfg: dict, data_folder: Path, *,
         path.parent.mkdir(parents=True, exist_ok=True)
         print(f"  {verb} {rel}  ({_fmt_size(size)})")
         client.download_file(
-            bucket, _read_key(rel, prefix), str(path),
+            _bucket_for(rel, bucket), _read_key(rel, prefix), str(path),
             Config=transfer, Callback=_ProgressCallback(rel, size),
         )
         # Stamp local mtime to the S3 upload time so size+mtime is stable
@@ -1870,7 +1806,8 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
                     continue
                 head_meta = {}
                 try:
-                    head_meta = client.head_object(Bucket=bucket, Key=_read_key(rel, prefix)).get('Metadata') or {}
+                    head_meta = client.head_object(Bucket=_bucket_for(rel, bucket),
+                                                   Key=_read_key(rel, prefix)).get('Metadata') or {}
                 except Exception:  # noqa: BLE001 - no metadata: decided by the ETag below
                     pass
                 raw_mtime = head_meta.get(MTIME_METADATA_KEY)
@@ -1919,7 +1856,7 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
                 overwritten_ids.append(_db_id_from_rel(rel))
             callback = _ProgressCallback(rel, s3_size)
             client.download_file(
-                bucket,
+                _bucket_for(rel, bucket),
                 _read_key(rel, prefix),
                 str(local_path),
                 Config=transfer,
@@ -1970,8 +1907,12 @@ def _pull_artefacts(args, cfg: dict, s3_cfg: dict, data_folder: Path, dry_run: b
     settings = get_artefact_settings(cfg)
     client = _s3_client(s3_cfg)
     inline_max = int(float(settings['artefacts_inline_max_mb']) * 1024 ** 2)
+    locate = None
+    if _multi():
+        def locate(rel: str) -> Tuple[str, str]:
+            return _bucket_for(rel, s3_cfg['bucket']), _s3_key(rel, '')
     actions = artefact_sync.plan(data_folder, client, s3_cfg['bucket'], settings['catalog_prefix'], inline_max,
-                                 getattr(args, 'artefacts', None))
+                                 getattr(args, 'artefacts', None), locate=locate)
     if not actions:
         print('artefacts: up to date')
         return
@@ -2056,7 +1997,7 @@ def cmd_status(args, s3_cfg: dict, data_folder: Path) -> None:
         else:
             # Same size — fetch S3 mtime metadata and compare. If S3 mtime
             # is missing, treat as in-sync (legacy upload pre-mtime header).
-            s3_mt = _s3_mtime(client, bucket, _read_key(rel, prefix))
+            s3_mt = _s3_mtime(client, _bucket_for(rel, bucket), _read_key(rel, prefix))
             if s3_mt is not None and local_mt is not None and local_mt != s3_mt:
                 direction = 'local newer' if local_mt > s3_mt else 's3 newer'
                 print(f'  MTIME DRIFT  {rel}  ({direction}, '
@@ -2348,6 +2289,8 @@ def main() -> None:
     if not data_folder.exists():
         print(f'Error: data folder not found: {data_folder}', file=sys.stderr)
         sys.exit(1)
+    global _STORAGE
+    _STORAGE = storage_lib.from_config(config, data_folder)
 
     if args.command in ('push', 'pull'):
         if args.no_library and args.library_only:
