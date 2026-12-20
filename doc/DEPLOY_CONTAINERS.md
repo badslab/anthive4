@@ -4,7 +4,7 @@ This is the one supported way to run anthive: a docker compose stack,
 described by one file (`site.yaml`) and driven by one tool
 (`bin/ops/ant-stack`). Follow the steps in order.
 
-Every command below was run end to end on a fresh checkout for release 2.53.0.
+Every command below was run end to end on a fresh checkout for release 2.54.0.
 
 Plan about an hour, plus the time it takes to download the data.
 
@@ -652,9 +652,9 @@ dataset without expression and every expression query on it failed with a
 builds a dataset without expression on purpose, and the api then answers its
 expression queries with `409 no_expression_layers`.
 
-`ant convert` does not write `bucket:` into `index.md`. On a site with S3, run
+`ant convert` does not write `bucket:` into `index.md`. On a site with a `storage:` block (named buckets), run
 `bin/ops/ant-stack ingest -- ant storage stamp` once (it names the default bucket in the
-collection's `index.md` and commits it) and then
+collection's `index.md` and commits it); a site with only an `s3` block needs no stamp. On any site with S3, run
 `bin/ops/ant-stack ingest -- ant sync push 'MyStudy2026/*'` to upload the files; the api
 reads them from the bucket after the next rescan. On a site without S3 neither is needed.
 
