@@ -1023,6 +1023,19 @@ def _catalogue(data_folder: Path) -> Tuple[Set[str], Set[str]]:
     return catalogued, inactive
 
 
+def _copied_stems(data_folder: Path) -> Set[str]:
+    """Store-relative stems of the catalogued datasets copied from another site (a ``source:`` block in the
+    ``.md``). Their data are the owner's and are read from the owner's bucket, so a pull never fetches them."""
+    return {str(rel)[:-len('.md')] for _walked, resolved, rel in catalog_dataset_mds(data_folder)
+            if storage_lib.is_copy(resolved)}
+
+
+def _print_skipped_copies(copied: Set[str]) -> None:
+    """One line per copied dataset a pull left alone."""
+    for stem in sorted(copied):
+        print(f"  SKIP {stem}: copied from another site; read from the owner's bucket, not pulled")
+
+
 def _dataset_stem(rel: str) -> Optional[str]:
     """The store-relative dataset stem of a per-dataset file (``G1/a`` for ``G1/a.h5ad``,
     ``G1/a.duckdb``, ``G1/a.layer.X.by_gene.parquet``, ``G1/a.de.parquet``), or None."""
@@ -1540,6 +1553,9 @@ def _run_priority(args, policy: dict, s3_cfg: dict, data_folder: Path, *,
     # planned: a .duckdb on S3 without its .md is a retired or stale dataset. It is reported, never
     # pulled, evicted or deleted from S3.
     catalogued, inactive = _catalogue(data_folder)
+    copied = _copied_stems(data_folder)
+    s3_all_duckdbs = {rel: meta for rel, meta in s3_all_duckdbs.items() if _dataset_stem(rel) not in copied}
+    _print_skipped_copies({stem for stem in copied if stem in catalogued})
     s3_meta = {rel: meta for rel, meta in s3_all_duckdbs.items() if _dataset_stem(rel) in catalogued}
     bundles = {rel: all_bundles.get(rel, {}) for rel in s3_meta}
     uncatalogued = {
@@ -1815,11 +1831,16 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
     # the checkout, not inactive): an object without its .md is a retired or stale dataset. Shared
     # files (root indexes, caches, facet results, static/) always.
     catalogued, inactive = _catalogue(data_folder)
+    copied = _copied_stems(data_folder)
+    _print_skipped_copies({stem for stem in copied if stem in catalogued})
     uncatalogued: Dict[str, list] = {}
     for rel in sorted(s3_index):
         if _is_shared_file(rel):
             continue
         stem = _dataset_stem(rel)
+        if stem in copied:
+            del s3_index[rel]
+            continue
         if stem in catalogued:
             continue
         uncatalogued.setdefault(stem or rel, []).append((rel, s3_index[rel][0]))

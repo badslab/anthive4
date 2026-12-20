@@ -265,6 +265,29 @@ def test_write_routes_answer_409_for_a_copy(world):
     namespace._refuse_copied_dataset('OWN/OWN')
 
 
+def test_a_copy_whose_duckdb_was_pulled_locally_is_still_a_copy(world):
+    store, client = world
+    (store / 'Copied' / 'cop.duckdb').write_bytes(b'pulled')
+    registry = _scan(store, client)
+    assert registry._databases_all['COP/COP'] == str(store / 'Copied' / 'cop.duckdb')
+    assert registry._source_info['COP/COP']['site'] == 'intern'
+    assert registry._data_location['COP/COP'] == {'bucket': 'bds1', 'mode': 'ro'}
+    assert 'OWN/LOC' not in registry._source_info
+    namespace = _serve(registry=registry)
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as raised:
+        namespace._refuse_copied_dataset('COP/COP')       # refresh-views and every write route refuse it
+    assert raised.value.status_code == 409
+
+
+def test_a_local_copy_is_checked_for_deviations(world):
+    store, client = world
+    (store / 'Copied' / 'cop.duckdb').write_bytes(b'pulled')
+    (store / 'Copied' / 'cop.h5ad.mus').write_text('access=open\nagreement=vib\n')
+    registry = _scan(store, client)
+    assert registry._source_info['COP/COP']['deviations']
+
+
 def test_a_legacy_site_without_storage_scans_as_before(tmp_path):
     store = tmp_path / 'store'
     _md(store / 'Own', 'local', {'title': 'Local'})

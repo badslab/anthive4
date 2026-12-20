@@ -1329,15 +1329,16 @@ class DatabaseRegistry:
         # dataset also read the owner's .h5ad.mus, see _probe_remote); no bucket is listed.
         from h5adstore import catalog_dataset_mds  # noqa: PLC0415
 
-        pending: List[Tuple[Path, Path, Any]] = []     # (resolved .md, store-relative .md, source block or None)
+        # (resolved .md, store-relative .md, source block or False). A copy is decided by the .md ``source:``
+        # block alone, wherever its .duckdb lives (a pulled local file does not make it an own dataset).
+        pending: List[Tuple[Path, Path, Any]] = []
         for _item, resolved_item, rel_path in catalog_dataset_mds(self.data_folder):
-            local_duckdb = resolved_item.with_suffix('.duckdb')
-            if local_duckdb.exists():
-                pending.append((resolved_item, rel_path, None))
-            elif s3_enabled:
-                pending.append((resolved_item, rel_path, storage_lib.read_source(resolved_item) or False))
+            source = storage_lib.read_source(resolved_item) or False
+            if resolved_item.with_suffix('.duckdb').exists() or s3_enabled:
+                pending.append((resolved_item, rel_path, source))
             # else: no .duckdb available locally and no S3 to look in
-        probes = self._probe_remote([item for item in pending if item[2] is not None])
+        probes = self._probe_remote([item for item in pending
+                                     if s3_enabled and (item[2] or not item[0].with_suffix('.duckdb').exists())])
 
         unavailable: Dict[str, str] = {}
         source_info: Dict[str, Dict[str, Any]] = {}
@@ -1345,13 +1346,14 @@ class DatabaseRegistry:
         for resolved_item, rel_path, source in pending:
             rel_duckdb = rel_path.with_suffix('.duckdb')
             local_duckdb = resolved_item.with_suffix('.duckdb')
+            outcome = probes.get(str(rel_path))
             reason = ''
             location = None
+            if outcome is not None:
+                location = outcome['location']
             if local_duckdb.exists():
                 db_url = str(local_duckdb)
             else:
-                outcome = probes[str(rel_path)]
-                location = outcome['location']
                 if outcome['status'] == 'missing' and source is False:
                     continue  # an own dataset whose duckdb is neither local nor in its bucket: not served
                 db_url = location.url if location is not None else f'unavailable://{rel_duckdb}'
@@ -1374,10 +1376,10 @@ class DatabaseRegistry:
             }
             if reason:
                 unavailable[db_id] = reason
-                print(f"  {db_id}: unavailable ({reason}): {probes[str(rel_path)].get('detail', '')}")
+                print(f"  {db_id}: unavailable ({reason}): {outcome.get('detail', '')}")
             if source:
                 source_info[db_id] = {'site': str(source.get('site') or ''), 'bucket': str(source.get('bucket') or ''),
-                                      'deviations': [item.public() for item in probes[str(rel_path)]['deviations']]}
+                                      'deviations': [item.public() for item in (outcome or {}).get('deviations', [])]}
             if location is not None:
                 data_location[db_id] = {'bucket': location.name, 'mode': location.mode}
 

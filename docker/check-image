@@ -36,6 +36,7 @@ allowed_extra='^(webapp-dist/|webapp$|(.*/)?__pycache__/[^/]+\.pyc$|envs/caddy/c
 comm -23 "$work/in_image" "$work/tracked" | grep -Ev "$allowed_extra" > "$work/extra" || true
 
 # Anywhere in the image: things that are data, site state or secrets.
+# doc/examples ships on purpose: its .h5ad.mus sidecar is documentation, not data.
 docker run --rm --user 0 --entrypoint "" "$image" sh -c '
     find / -xdev -type f \( \
         -name "*.duckdb" -o -name "*.h5ad" -o -name "*.h5ad.mus" -o -name "anthive.yaml" \
@@ -43,7 +44,7 @@ docker run --rm --user 0 --entrypoint "" "$image" sh -c '
         -o -name "initial-passwords.txt" -o -name "*.sqlite" -o -name "*.sqlite3" \
         -o -name "mcp_tokens.db*" -o -name "obs_clicks.db*" -o -name "gene_stats_cache.db*" \
         -o -name "*.log" -o -name "*.pem" -o -name "id_rsa*" -o -name "id_ed25519*" \) \
-        -not -path "/proc/*" -not -path "/opt/venv/*" -not -path "/opt/rdata/*" \
+        -not -path "/proc/*" -not -path "/opt/anthive4/doc/examples/*" -not -path "/opt/venv/*" -not -path "/opt/rdata/*" \
         -not -path "/usr/*" -not -path "/var/log/*" -not -path "/var/lib/*" 2>/dev/null' \
     > "$work/forbidden" || true
 

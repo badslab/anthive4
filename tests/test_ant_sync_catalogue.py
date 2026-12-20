@@ -276,3 +276,29 @@ def test_generic_slave_pull_never_downloads_same_content_and_stamps_mtime(ant_sy
     client.writes.clear()
     ant_sync.cmd_pull(_args(dry_run=False), {'bucket': 'bk'}, store)
     assert client.writes == []                                              # second run is a no-op
+
+
+# ── copied datasets are read from the owner's bucket, never pulled ───────────
+
+def _store_with_a_copy(tmp_path: Path) -> Path:
+    store = _catalogued_store(tmp_path)
+    (store / 'G2' / 'c.md').write_text('---\nid: c\nsource:\n  site: other\n  bucket: bds-a\n---\n')
+    return store
+
+
+def test_copied_stems(ant_sync, tmp_path):
+    assert ant_sync._copied_stems(_store_with_a_copy(tmp_path)) == {'G2/c'}
+
+
+@pytest.mark.parametrize('mode, flags', [('priority', {}), ('all', {}), ('all', dict(include_duckdb=True))])
+def test_pull_skips_a_copied_dataset_and_says_so(ant_sync, monkeypatch, tmp_path, capsys, mode, flags):
+    store = _store_with_a_copy(tmp_path)
+    client = RecordingS3(OBJECTS)
+    _patch(ant_sync, monkeypatch, client, store, mode=mode, catalogued=None)
+    ant_sync.cmd_pull(_args(dry_run=False, **flags), {'bucket': 'bk'}, store)
+    pulled = _pulled(client)
+    assert not {rel for rel in pulled if rel.startswith('G2/c.')}
+    assert pulled & {'G1/a.duckdb', 'G1/a.h5ad'}
+    out = capsys.readouterr().out
+    assert "SKIP G2/c: copied from another site; read from the owner's bucket, not pulled" in out
+    assert 'not catalogued' not in out.split('SKIP G2/c')[1].split('\n')[0]
