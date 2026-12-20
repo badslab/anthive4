@@ -80,7 +80,12 @@ def test_move_between_named_buckets_of_one_physical_bucket_and_to_another_physic
     assert 'G2/ds.h5ad' in ext_keys and 'G2/ds.layer.counts.by_gene.parquet' in ext_keys
     assert _body(world, world.ext, 'G2/ds.h5ad') == _body(world, world.phys, 'a/G2/ds.h5ad')
     assert _bucket_line(site, 'G2') == 'bucket: bx'
-    assert site.run(STORAGE, 'check').returncode == 0
+    # markers and collections agree; the only errors are this layout's prefixes (ba, bb and frozen in one
+    # physical bucket), which `ant storage check` reports since 2.54.1 and the move itself still handles
+    checked = site.run(STORAGE, 'check', check=False)
+    errors = [line for line in checked.stdout.splitlines() if line.startswith(('ERROR', 'WARNING'))]
+    assert checked.returncode == 1 and errors
+    assert all(line.endswith(('[bucket_prefix_not_allowed]', '[bucket_shared_physical]')) for line in errors), errors
 
 
 def test_an_interrupted_move_resumes_without_recopying(world):

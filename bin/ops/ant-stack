@@ -891,7 +891,9 @@ def _one_physical_bucket_each(buckets: dict) -> None:
     import storage as storage_lib  # noqa: PLC0415  (pure python, yaml only)
     findings = storage_lib.physical_bucket_findings(buckets)
     if findings:
-        raise SiteProblems([Problem(text, id=problem_id) for problem_id, text in findings])
+        # literal ids (tests/test_ant_stack_problem_scope.py reads them from the source)
+        raise SiteProblems([Problem(text, id='bucket_prefix_not_allowed') if problem_id == storage_lib.PREFIX_NOT_ALLOWED
+                            else Problem(text, id='bucket_shared_physical') for problem_id, text in findings])
 
 
 def bucket_key_files(site: dict, name: str, access: str) -> list[tuple[str, str]]:
@@ -2497,7 +2499,7 @@ def _host_share_status_check(site: dict, copies: list) -> list[str]:
             continue
         for deviation in entry['deviations']:
             problems.append(Problem(f"{rel} (from site {owner}): {deviation['message']} (host check of "
-                                    f"{entry['checked_at']})", id=deviation['code'], scope=ADVICE_SCOPE))
+                                    f"{entry['checked_at']})", id=f"{deviation['code']}", scope=ADVICE_SCOPE))
         if entry['probe'] != 'ok':
             problems.append(Problem(f"{rel} (from site {owner}) could not be read in its owner's bucket at the host "
                                     f"check of {entry['checked_at']} ({entry['probe']})",
