@@ -513,7 +513,7 @@
 {# A dataset whose data files cannot be read (multi-bucket sites): one notice, the data tabs and plot links are left out #}
 {% if not _readable %}
 <div class="ds-unavailable" id="ds-unavailable" role="status">
-  <strong>The data of this dataset are not available right now.</strong> {{ _src.unavailable_tip }} The description and the caveats, where the dataset has them, are still shown. Try again later; if it stays this way, tell the site admin. <a href="/help#copied-datasets">What unavailable means</a>
+  <strong>The data of this dataset are not available right now.</strong> {{ _src.unavailable_tip }} Its description and caveats are shown below when the dataset has them; the data tabs and plots are left out until the data can be read. Try again later; if it stays this way, tell the site admin. <a href="/help#copied-datasets">What unavailable means</a>
 </div>
 {% endif %}
 {# Admins only: where the data of this dataset are held and how the copy compares with its owner's (the API sends data_location to admins only) #}
@@ -529,7 +529,7 @@
 {% if not _readable %}<style>
   #ds-tab-bar [data-tab="genes"], #ds-tab-bar [data-tab="data"], #ds-tab-bar [data-tab="modules"], #ds-tab-bar [data-tab="num"],
   #ds-tab-bar [data-tab="cat"], #ds-tab-bar [data-tab="de"], #ds-tab-bar [data-tab="facets"], #ds-tab-bar [data-tab="facets-de"],
-  #ds-tab-bar [data-tab="facet-gene"], #ds-tab-bar [data-tab="facet-gs"], #ds-tab-bar .tab-group, .tech-row,
+  #ds-tab-bar [data-tab="facet-gene"], #ds-tab-bar [data-tab="facet-gs"], #ds-tab-bar .tab-group, .tech-row, /* the column tables fetch their stats from the data */
   #tab-genes, #tab-data, #tab-modules, #tab-num, #tab-cat, #tab-de, #tab-facets, #tab-facets-de, #tab-facet-gene, #tab-facet-gs { display: none !important; }
 </style>{% endif %}
 

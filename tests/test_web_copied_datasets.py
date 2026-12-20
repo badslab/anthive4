@@ -57,7 +57,7 @@ def test_unknown_reason_and_malformed_fields_do_not_break():
 
 def test_deviation_text_names_the_remedy_and_has_no_em_dash():
     for text in browser.DEVIATION_TEXT.values():
-        assert 'ant share copy --update' in text and '\u2014' not in text
+        assert '<code>ant share copy --update</code>' in text and '\u2014' not in text
 
 
 # -- badges -------------------------------------------------------------------
@@ -121,7 +121,7 @@ def test_admin_sees_the_data_location_block_closed_with_plain_warnings(copied_cl
     assert 'bds1' in block and 'read-only' in block
     for code in LOCATION['source_deviations']:
         assert f'data-code="{code}"' in block
-    assert 'ant share copy --update' in block
+    assert '<code>ant share copy --update</code>' in block
 
 
 def test_admin_block_says_when_the_copy_matches(copied_client):
@@ -141,3 +141,13 @@ def test_help_page_has_the_copied_datasets_topic_under_dataset_status(copied_cli
     html = copied_client.get('/help').text
     assert 'id="copied-datasets"' in html and 'from intern' in html
     assert 'cannot be annotated' in html or 'cannot annotate' in html
+
+
+def test_description_and_overview_render_on_an_unavailable_dataset(monkeypatch):
+    fields = {'GroupA/ds2': {'served_from': {'site': 'intern'}, 'available': False, 'unavailable_reason': 'missing',
+                             'markdown': '## About\nOwner-written **description**.'}}
+    databases, info = _with_fields(fields)
+    html = _make_client(monkeypatch, databases, info).get('/browse/GroupA/ds2', headers=USER).text
+    assert 'id="tab-overview"' in html and 'Owner-written' in html
+    assert 'data-tab="overview"' in html and 'id="ds-unavailable"' in html
+    assert 'when the dataset has them' in html

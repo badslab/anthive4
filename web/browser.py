@@ -1271,15 +1271,15 @@ UNAVAILABLE_TEXT = {
     'forbidden': 'This site is not allowed to read the data files of this dataset.',
 }
 UNAVAILABLE_FALLBACK = 'The data files of this dataset cannot be read right now.'
-DEVIATION_TEXT = {
+DEVIATION_TEXT = {code: Markup(text) for code, text in {
     'source_data_changed': 'The owning site changed the data after this copy was made, so you may be looking at '
-                           'older data. Copy again with ant share copy --update if you want the current data.',
+                           'older data. Copy again with <code>ant share copy --update</code> if you want the current data.',
     'source_terms_changed': 'The owning site changed the terms this dataset is held under (agreement, owner, licence '
-                            'or access). Check them, and copy again with ant share copy --update if you want its terms.',
+                            'or access). Check them, and copy again with <code>ant share copy --update</code> if you want its terms.',
     'source_annotation_differs': 'The annotation here (organism, tissue, cell type and so on) differs from the '
                                  "owning site's, possibly because it was edited here. For information only; copy "
-                                 "again with ant share copy --update if you want the owner's annotation.",
-}
+                                 "again with <code>ant share copy --update</code> if you want the owner's annotation.",
+}.items()}
 
 
 def copied_from_site(db: Dict[str, Any]) -> str:
@@ -1304,7 +1304,7 @@ def copied_source(db: Dict[str, Any]) -> Dict[str, Any]:
         'location': ({
             'bucket': _status_text(location.get('bucket')),
             'mode': _status_text(location.get('mode')),
-            'deviations': [{'code': code, 'text': DEVIATION_TEXT.get(code, code)}
+            'deviations': [{'code': code, 'text': DEVIATION_TEXT.get(code) or str(code)}
                            for code in (location.get('source_deviations') or [])],
         } if location else None),
     }
