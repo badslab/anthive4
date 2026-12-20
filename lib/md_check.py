@@ -243,7 +243,8 @@ def check_md_folder(
             continue
         if md_path.name == 'index.md':
             index_files.append(md_path)
-        elif md_path.with_suffix('.h5ad').exists() or md_path.with_suffix('.duckdb').exists():
+        elif (md_path.with_suffix('.h5ad').exists() or md_path.with_suffix('.duckdb').exists()
+              or _is_copy(md_path)):
             # a dataset whose .h5ad lives only on S3 (trimmed from disk) still has its .duckdb
             data_files.append(md_path)
         # other .md files are silently skipped
@@ -412,6 +413,13 @@ def check_md_folder(
             report.add_finding(rel_path, finding)
         for finding in facet_lint.lint_lineage(metadata, known_db_ids):
             report.add_finding(rel_path, finding)
+        if isinstance(metadata.get('source'), dict):
+            import share  # noqa: PLC0415
+            for problem in share.source_problems(metadata['source']):
+                report.errors.append(f"{rel_path}: [source_incomplete] {problem}")
+            access_issue = share.access_problem(md_path, store_root if store_root is not None else folder)
+            if access_issue:
+                report.errors.append(f"{rel_path}: [copy_access_more_open] {access_issue}")
         for finding in facet_lint.lint_replicate(metadata, api):
             report.add_finding(rel_path, finding)
         for finding in facet_lint.lint_disease_basis(metadata, api):
@@ -444,6 +452,12 @@ def check_md_folder(
             report.data_checked += 1
         finally:
             close()
+
+
+def _is_copy(md_path: Path) -> bool:
+    """True for a dataset ``.md`` copied from another site (a ``source:`` block): it has no local data files."""
+    import storage  # noqa: PLC0415
+    return storage.is_copy(md_path)
 
 
 def _facet_scope(md_path: Path, api: Any, folder: Path, db_id: Optional[str],

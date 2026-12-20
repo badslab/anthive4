@@ -140,6 +140,17 @@ def mus_terms_refusal(source: Optional[Dict[str, Any]], existing: Dict[str, Any]
     return None
 
 
+SOURCE_REQUIRED = ('site', 'bucket', 'db_id')
+
+
+def source_problems(source: Any) -> List[str]:
+    """What is missing in a ``source:`` block (``site``, ``bucket`` and ``db_id`` are needed to serve and compare
+    a copy); [] when it is complete."""
+    if not isinstance(source, dict):
+        return ['source: is not a mapping']
+    return [f'source.{name} is missing' for name in SOURCE_REQUIRED if not str(source.get(name) or '').strip()]
+
+
 # ── bucket probes ──────────────────────────────────────────────────────────────
 
 

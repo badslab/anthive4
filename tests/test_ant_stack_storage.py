@@ -197,3 +197,107 @@ def test_an_explicit_s3_enabled_false_conflicts_but_the_default_does_not(ant_sta
     with pytest.raises(ant_stack.SiteError, match='storage_conflicts_s3'):
         ant_stack.load_site(_write_site(tmp_path, storage=STORAGE, s3={'enabled': False}))
     assert ant_stack.load_site(_write_site(tmp_path, storage=STORAGE))['s3']['enabled'] is True
+
+
+# ── copied datasets ──────────────────────────────────────────────────────────────
+
+
+class OwnerBucketClient:
+    """HEAD and GET over a dict of ``(bucket, key) -> (body, metadata)``; a key that is absent is NoSuchKey."""
+
+    def __init__(self, objects):
+        self.objects = objects
+
+    def _find(self, Bucket, Key):  # noqa: N803
+        if (Bucket, Key) not in self.objects:
+            error = type('NoSuchKey', (Exception,), {})('not found')
+            error.response = {'Error': {'Code': 'NoSuchKey'}}
+            raise error
+        return self.objects[(Bucket, Key)]
+
+    def head_object(self, Bucket, Key):  # noqa: N803
+        body, metadata = self._find(Bucket, Key)
+        return {'ETag': f'"{len(body):032d}"', 'ContentLength': len(body), 'Metadata': metadata}
+
+    def get_object(self, Bucket, Key):  # noqa: N803
+        body, _ = self._find(Bucket, Key)
+        return {'Body': type('Body', (), {'read': staticmethod(lambda: body)})()}
+
+
+def _copy(site, access='internal', source_access='internal', **source_overrides):
+    store = site['_h5adstore']
+    folder = store / 'Shared'
+    folder.mkdir(exist_ok=True)
+    (folder / 'index.md').write_text('---\ngroup: Shared\ngroup_id: SHA\nbucket: partner\n---\n')
+    source = {'site': 'partner-site', 'db_id': 'SHA/data', 'bucket': 'partner', 'access': source_access,
+              'duckdb_etag': f'{len(b"duck"):032d}'}
+    source.update(source_overrides)
+    (folder / 'data.md').write_text('---\n' + yaml.safe_dump({'id': 'DAT', 'source': source}) + '---\n')
+    (folder / 'data.h5ad.mus').write_text(f'access={access}\nagreement=vib\n')
+    return folder
+
+
+def _owner(ant_stack, monkeypatch, mus='access=internal\nagreement=vib\n', duckdb=b'duck'):
+    objects = {('phys', 'partner/Shared/data.duckdb'): (duckdb, {}),
+               ('phys', 'partner/Shared/data.h5ad.mus'): (mus.encode(), {})}
+    client = OwnerBucketClient(objects)
+    monkeypatch.setattr(ant_stack, 'MARKER_PROBE_CLIENT', lambda site, entry: client)
+    return objects
+
+
+def test_a_site_without_copies_has_no_copied_check(ant_stack, tmp_path, monkeypatch):
+    site = _storage_site(ant_stack, tmp_path)
+    _owner(ant_stack, monkeypatch)
+    assert ant_stack.copied_dataset_check(site) == []
+
+
+def test_a_copy_that_matches_its_owner_says_nothing(ant_stack, tmp_path, monkeypatch):
+    site = _storage_site(ant_stack, tmp_path)
+    _copy(site)
+    _owner(ant_stack, monkeypatch)
+    assert ant_stack.copied_dataset_check(site) == []
+
+
+def test_a_copy_more_open_than_its_owner_is_a_blocking_problem(ant_stack, tmp_path, monkeypatch):
+    site = _storage_site(ant_stack, tmp_path)
+    _copy(site, access='public', source_access='internal')
+    _owner(ant_stack, monkeypatch, mus='access=public\nagreement=vib\n')
+    problems = {item.id: item for item in ant_stack.copied_dataset_check(site)}
+    assert 'copy_access_more_open' in problems and problems['copy_access_more_open'].scope == 'site'
+    assert ant_stack.failing_for_check(list(problems.values()))
+
+
+def test_an_incomplete_source_block_is_a_problem(ant_stack, tmp_path, monkeypatch):
+    site = _storage_site(ant_stack, tmp_path)
+    _copy(site, bucket='')
+    _owner(ant_stack, monkeypatch)
+    assert 'source_incomplete' in {item.id for item in ant_stack.copied_dataset_check(site)}
+
+
+def test_owner_changes_are_advice_and_never_block_up(ant_stack, tmp_path, monkeypatch):
+    site = _storage_site(ant_stack, tmp_path)
+    _copy(site)
+    _owner(ant_stack, monkeypatch, mus='access=internal\nagreement=other\n', duckdb=b'duckdb-changed')
+    advice = ant_stack.copied_dataset_check(site)
+    assert {item.id for item in advice} == {'source_data_changed', 'source_terms_changed'}
+    assert all(item.scope == ant_stack.ADVICE_SCOPE for item in advice)
+    assert ant_stack.blocking_for_up(advice) == []
+    assert all('Shared/data.md' in item for item in advice)
+
+
+def test_an_owner_object_that_is_gone_is_advice_unavailable(ant_stack, tmp_path, monkeypatch):
+    site = _storage_site(ant_stack, tmp_path)
+    _copy(site)
+    objects = _owner(ant_stack, monkeypatch)
+    del objects[('phys', 'partner/Shared/data.duckdb')]
+    advice = ant_stack.copied_dataset_check(site)
+    assert [item.id for item in advice] == ['copied_dataset_unavailable']
+    assert 'missing' in advice[0]
+
+
+def test_a_legacy_site_still_checks_the_access_rule(ant_stack, tmp_path):
+    site = ant_stack.load_site(_write_site(tmp_path, s3={'enabled': True, 'endpoint': 's3.example.org',
+                                                         'bucket': 'b', 'prefix': 'x'}))
+    ant_stack.ensure_secrets(site)
+    _copy(site, access='public', source_access='internal')
+    assert [item.id for item in ant_stack.copied_dataset_check(site)] == ['copy_access_more_open']

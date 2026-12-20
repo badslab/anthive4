@@ -2342,6 +2342,62 @@ def bucket_collection_advice(site: dict) -> list[str]:
             for name, folders in sorted(missing.items())]
 
 
+def copied_dataset_check(site: dict) -> list[str]:
+    """Datasets copied from another site (a ``source:`` block, ``ant share copy``), doc/DESIGN_multi_bucket.md:
+
+    - ``copy_access_more_open`` (problem): the copy's ``access`` is more open than ``source.access``, the owner's
+      at copy time; a copy may be stricter, never more open;
+    - ``source_incomplete`` (problem): the block lacks ``site``, ``bucket`` or ``db_id``;
+    - advice ``source_data_changed``, ``source_terms_changed``, ``source_annotation_differs``: the owner's data,
+      terms or annotation in the bucket differ from the copy (the owner pushed since; copy again with
+      ``ant share copy --update`` when wanted), and ``copied_dataset_unavailable`` when the bucket cannot be
+      read now (``missing``, ``unreachable``, ``forbidden``).
+    The bucket is read with a client of this site's keys (``MARKER_PROBE_CLIENT`` in tests); a client that cannot
+    be built leaves the comparison out with advice ``copied_dataset_unavailable``."""
+    store = site.get('_h5adstore')
+    if not store or not Path(store).is_dir():
+        return []
+    try:
+        import share as share_lib  # noqa: PLC0415
+        import storage as storage_lib  # noqa: PLC0415
+    except ImportError:
+        return []
+    copies = share_lib.copied_datasets(Path(store))
+    if not copies:
+        return []
+    problems: list[str] = []
+    for md_path, source in copies:
+        rel = md_path.relative_to(store).as_posix()
+        for text in share_lib.source_problems(source):
+            problems.append(Problem(f"{rel}: {text}", id='source_incomplete'))
+        issue = share_lib.access_problem(md_path, Path(store))
+        if issue:
+            problems.append(Problem(f"{rel}: {issue}", id='copy_access_more_open'))
+    storage_block = _storage_block(site, 'ingest')
+    if storage_block is None:
+        return problems
+    named_bucket = storage_lib.Bucket
+    buckets = {name: named_bucket(name=name, **entry) for name, entry in storage_block['buckets'].items()}
+    site_storage = storage_lib.Storage(buckets=buckets, default_name=storage_block['default_bucket'], legacy=False,
+                                       site=site_name_for_markers(site), store=Path(store))
+    try:
+        client = storage_lib.router(site_storage, client_factory=lambda bucket: _probe_client(
+            site, storage_block['buckets'][bucket.name]))
+    except Exception as exc:  # noqa: BLE001 - no client: the comparison is left out
+        problems.append(Problem(f"copied datasets not compared with their owners ({str(exc)[:150]})",
+                                id='copied_dataset_unavailable', scope=ADVICE_SCOPE))
+        return problems
+    for row in share_lib.copy_status(Path(store), site_storage, client):
+        for deviation in row.deviations:
+            problems.append(Problem(f"{row.rel_md} (from site {row.source.get('site')}): {deviation.message}",
+                                    id=deviation.code, scope=ADVICE_SCOPE))
+        if row.probe is not None and not row.probe.ok:
+            problems.append(Problem(f"{row.rel_md} (from site {row.source.get('site')}) cannot be read in its "
+                                    f"owner's bucket now ({row.probe.status}): {row.probe.detail}",
+                                    id='copied_dataset_unavailable', scope=ADVICE_SCOPE))
+    return problems
+
+
 def _check_s3(site: dict) -> list[str]:
     """S3 key files for ingest (always the read-write pair) and for the api
     (none, the read-only pair, or the read-write pair; s3.api_access)."""
@@ -2911,6 +2967,7 @@ def check(site: dict, running: bool = False) -> list[str]:
         problems += bucket_layout_advice(site)
         problems += bucket_marker_check(site)
         problems += bucket_collection_advice(site)
+    problems += copied_dataset_check(site)
     problems += _check_datasets(site)
     problems += _check_artefacts(site)
     problems += _check_journal(site)
