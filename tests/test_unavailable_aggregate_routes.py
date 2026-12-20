@@ -457,3 +457,19 @@ def test_mcp_appends_the_note_to_every_result_shape(mcp_helpers):
     result = add(CallToolResult(content=[text]), {'A/b'})
     assert len(result.content) == 2
     assert add('plain', {'A/b'}) == 'plain'
+
+
+def test_unavailable_and_copied_bodies_name_the_dataset_and_site():
+    """Clients (pyvark, vark) read ``db_id`` from the 503 and ``db_id`` / ``site`` from the 409 without parsing
+    the message."""
+    import re
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parent.parent / 'bin' / 'api' / 'ant-serve').read_text()
+    unavailable = source[source.index('def _unavailable_http_exception'):][:600]
+    assert "'db_id': exc.db_key" in unavailable
+    refusals = [match.start() for match in re.finditer(r"'code': 'copied_dataset'", source)]
+    assert refusals
+    for start in refusals:
+        window = source[start:start + 300]
+        assert "'db_id': db_id" in window and "'site':" in window, window

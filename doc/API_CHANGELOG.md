@@ -125,6 +125,7 @@ Phase 2 (still no REST, MCP or client change):
   class or access does not fit (new advice id `bucket_holds_mismatch`). No placement rule.
 * `ant ingest purge` and `ant-inactive mark` keep a dataset whose `share_with` is not empty until `--force`;
   `move` and `drop-old` need `--force` for it too.
+- The 503 body of an unavailable dataset carries `db_id` next to `status: unavailable` and `unavailable_reason`; every 409 `copied_dataset` carries `db_id` and `site` (the owner), so clients need not parse the message.
 
 ## 2.53.0 (2026-12-20): dataset status (visibility, agreement, owner)
 

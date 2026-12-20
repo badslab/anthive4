@@ -2411,7 +2411,7 @@ UNAVAILABLE_RETRY_AFTER = 60
 
 def _unavailable_http_exception(exc: UnavailableDatabaseError) -> HTTPException:
     return HTTPException(status_code=503, detail={'status': 'unavailable', 'unavailable_reason': exc.reason,
-                                                  'message': str(exc)},
+                                                  'db_id': exc.db_key, 'message': str(exc)},
                          headers={'Retry-After': str(UNAVAILABLE_RETRY_AFTER),
                                   EXPECTED_UNAVAILABLE_HEADER: 'dataset_unavailable'})
 
@@ -4002,7 +4002,9 @@ def put_dataset_source(
             if client_fm[key] != existing_fm.get(key):
                 share_refusal = share_lib.owner_field_refusal(existing_fm, key, client_fm[key])
                 if share_refusal:
-                    raise HTTPException(status_code=409, detail={'code': 'copied_dataset', 'message': share_refusal})
+                    raise HTTPException(status_code=409, detail={
+                        'code': 'copied_dataset', 'message': share_refusal, 'db_id': db_id,
+                        'site': str((existing_fm.get('source') or {}).get('site') or '') or None})
             new_fm[key] = client_fm[key]
             overlay_fields.append(key)
 
@@ -4169,10 +4171,12 @@ def put_dataset_mus_source(
                     key, db_id, existing_value,
                 )
 
-    mus_refusal = share_lib.mus_terms_refusal(storage_lib.read_source(registry._db_md_bases.get(db_id) or ''),
-                                              existing, client_fields)
+    mus_source = storage_lib.read_source(registry._db_md_bases.get(db_id) or '')
+    mus_refusal = share_lib.mus_terms_refusal(mus_source, existing, client_fields)
     if mus_refusal:
-        raise HTTPException(status_code=409, detail={'code': 'copied_dataset', 'message': mus_refusal})
+        raise HTTPException(status_code=409, detail={
+            'code': 'copied_dataset', 'message': mus_refusal, 'db_id': db_id,
+            'site': str((mus_source or {}).get('site') or '') or None})
 
     # Vocab gate. For controlled fields, every list item must be in vocab.
     invalid: list = []
@@ -13664,7 +13668,7 @@ def _refuse_copied_dataset(db_id: str) -> None:
     source = registry._source_info.get(db_id) if registry is not None else None
     if source is not None:
         raise HTTPException(status_code=409, detail={
-            'code': 'copied_dataset',
+            'code': 'copied_dataset', 'db_id': db_id, 'site': source['site'] or None,
             'message': f"{db_id}: copied from site {source['site'] or 'another site'}; change it there"})
 
 
