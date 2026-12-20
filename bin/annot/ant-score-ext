@@ -62,6 +62,7 @@ from celltype_scope import cell_type_groups, group_summary, module_scope  # noqa
 from scores_parquet import delete_scores, summarize, upsert_scores  # noqa: E402
 from facet_rules import MIN_MODULE_GENES  # noqa: E402
 from module_scoring import score_module_on_cells  # noqa: E402
+import storage  # noqa: E402
 
 
 def main() -> int:
@@ -84,6 +85,10 @@ def main() -> int:
     entry = find_h5ad(root, args.db_id)
     if entry is None:
         print(f"ERROR: db_id not found in {root}: {args.db_id}", file=sys.stderr)
+        return 1
+    copied = storage.copy_refusal(entry.md_path)
+    if copied:
+        print(f"ERROR: {entry.db_id}: {copied}", file=sys.stderr)
         return 1
     if not entry.duckdb_path.exists():
         print(f"ERROR: sibling .duckdb missing: {entry.duckdb_path}", file=sys.stderr)

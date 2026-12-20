@@ -1054,6 +1054,7 @@ class ArtefactPublisher:
             scope_md = mds.get(scope_db_id)
             if scope_md is None or folders.get(scope_db_id) != group:
                 raise Stop('failed', f'the dataset {scope_db_id} is not served (removed or inactive)')
+            self._refuse_copied(scope_db_id, scope_md)
         made_from = []
         for entry in block.get('made_from') or []:
             md = mds.get(entry.get('db_id'))
@@ -1335,10 +1336,18 @@ class ArtefactPublisher:
                 return bucket.bucket
         return self.bucket
 
-    def _write_refusal(self, md: Path) -> Optional[str]:
-        if self.storage is None:
-            return None
+    def _refuse_copied(self, db_id: str, md: Path) -> None:
+        """Stop an artefact or obs-column deposit for a dataset copied from another site, before any file of
+        it is opened (the data are the owner's)."""
         import storage as storage_module  # noqa: PLC0415
+        reason = storage_module.copy_refusal(md)
+        if reason:
+            raise Stop('failed', f'{db_id}: {reason}')
+
+    def _write_refusal(self, md: Path) -> Optional[str]:
+        import storage as storage_module  # noqa: PLC0415
+        if self.storage is None:
+            return storage_module.copy_refusal(md)
         return storage_module.write_refusal(md, storage=self.storage)
 
     def _head_or_none(self, key: str) -> Optional[Dict[str, Any]]:
@@ -1602,6 +1611,7 @@ class ArtefactPublisher:
         md = mds.get(db_id)
         if md is None or folders.get(db_id) != record['data_project']:
             raise Stop('failed', f'the dataset {db_id} is not served (removed or inactive)')
+        self._refuse_copied(db_id, md)
         self._require_dataset_update(record, db_id, what='obs columns')
         if replace and not record.get('is_admin') and (self._store is None
                                                        or self._store.owner_of_dataset(db_id) != record.get('user')):

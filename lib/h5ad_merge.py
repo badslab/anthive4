@@ -285,9 +285,9 @@ class H5adMerger:
 
     def _refusal(self, md: Path) -> Optional[str]:
         """Why the merge may not change this dataset's data (a copy, or a collection in a read-only bucket)."""
-        if self.storage is None:
-            return None
         import storage as storage_module  # noqa: PLC0415
+        if self.storage is None:
+            return storage_module.copy_refusal(md)
         return storage_module.write_refusal(md, storage=self.storage)
 
     # candidates ---------------------------------------------------------------

@@ -1,7 +1,7 @@
 # Several buckets, datasets shared by copying their metadata
 
-Phase 0 built 2026-12-19 (unreleased; see "Deviations in phase 0" at the end). Phase 2 built 2026-12-20 on branch
-`buckets-p2` (see "Deviations in phase 2"); phase 1 is built on its own branch.
+Phases 0 (2026-12-19), 1 and 2 (2026-12-20) are built (unreleased; see "Deviations in phase 0", "Deviations in phase 1"
+and "Deviations in phase 2" at the end). Phase 3 (a log of dataset use) is not built.
 Written 2026-12-19 from Mark's model of that day. It replaces two earlier designs:
 
 - the parked proposal of the same morning (one site with a home, a restricted and a partner bucket, placement
@@ -104,6 +104,28 @@ presentation drift (titles, caveats, facet mappings) is not compared, which is i
 A reader that wants the owner's current metadata copies again by hand: `ant share copy --update <db_id> --from
 <owner store>` shows the diff, keeps the reader's presentation fields unless `--replace` is given, and commits.
 A facet mapping of the reader that names a column the new data lack is reported by `ant md-check` as today.
+
+### The `source:` block
+
+`ant share copy` adds this block to the copied `.md` (a minimal front-matter edit). Keys with no value are
+left out.
+
+```yaml
+source:
+  site: intern                 # the owner site: the writer in the bucket marker, or --site
+  db_id: ABC/DEF               # the id at the owner
+  bucket: bds1                 # the owner's bucket, as named on the reader
+  copied: 2026-12-20
+  access: internal             # the owner's access at copy time (resolved from its .h5ad.mus and .env cascade)
+  sha256: <h5ad sha256>        # the owner's .md sha256 field, checked against the bucket's h5ad
+  duckdb_etag: <etag>          # of the duckdb in the bucket at copy time
+  duckdb_sha256: <sha256>      # when the object carries one
+  md_sha256: <sha256>          # of the owner's .md at copy time
+  mus_sha256: <sha256>         # of the owner's .h5ad.mus at copy time
+```
+
+`site`, `db_id` and `bucket` are required (`source_incomplete` in `md-check` and `ant-stack check` otherwise).
+A copy never carries `share_with`.
 
 ### Who may copy
 
@@ -326,6 +348,34 @@ Where the code built in phase 0 differs from the text above, and why.
    site. A store folder named like another site's prefix would therefore be writable by the root site; the
    marker of the other site's bucket does not help there, since the key lies in the root site's own bucket.
    Name no collection after another site's prefix (as in 2.51).
+
+## Deviations in phase 1
+
+Where the code differs from the text above, and why. Item 1 of "Deviations in phase 0" is resolved: the scan no
+longer lists buckets.
+
+1. **Which datasets are listed.** An own dataset with no duckdb anywhere (local or in its bucket) is dropped, as
+   before. A copy whose duckdb is missing is listed unavailable (`missing`). Any dataset whose endpoint does not
+   answer or whose key is refused is listed unavailable (`unreachable`, `forbidden`), own ones too, so a network
+   fault does not empty the catalogue. A collection in a bucket the config does not name counts as `forbidden`.
+2. **Terms from a folder `.env`.** Terms and `access` that the owner sets through a `.env` cascade are written
+   into the copy's `.h5ad.mus`, so the copy is self-contained. The terms and annotation comparison covers only
+   the keys the owner's bucket `.h5ad.mus` holds.
+3. **No facet rebuild on a copy.** The reader's `api:` mapping is presentation, but views live inside the
+   owner's DuckDB, so `refresh-views` answers 409 `copied_dataset`. The reader's mapping applies where views
+   are built from the `.md` at query time.
+4. **`ant sync pull` of a copy** still reads from the owner's bucket. A local duckdb would be preferred by the
+   scan and would no longer be compared with the owner's, so pull of copies is not advised.
+5. **A stale bucket `.h5ad.mus` stops `copy`.** The owner must run `ant sync push` first, or the copy would
+   record terms the bucket does not hold. The owner site name comes from the bucket marker's writer, or `--site`.
+6. **`copy --update`** takes the owner's `.h5ad.mus` entirely, except a stricter reader `access`, which stays.
+   Only datasets directly in a collection folder (`Group/file.md`) are copied.
+7. **No MCP tool changes dataset data** (only `rescan_databases` and `upload_paper` write), so none needed a
+   refusal; the wording change is in `get_dataset_info` and `search_datasets`.
+8. **Not audited.** Routes that aggregate over every dataset receive `UnavailableDatabaseError` from the pool for
+   an unavailable one; the per-dataset routes and the guard are covered by tests, the aggregate routes were not
+   walked one by one.
+9. **No new dependency.** Every script header uses packages already in `docker/requirements-app.lock`.
 
 ## Deviations in phase 2
 

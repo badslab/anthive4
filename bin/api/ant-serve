@@ -137,6 +137,7 @@ import mus
 import plotting
 import analytics
 import scores_parquet as scores_parquet_lib
+import share as share_lib
 import storage as storage_lib
 
 
@@ -262,6 +263,17 @@ class EvictedDatabaseError(RuntimeError):
     administratively evicted (a writer is holding the duckdb r/w lock)."""
 
 
+class UnavailableDatabaseError(RuntimeError):
+    """A dataset the catalogue lists but whose data cannot be read now (a copied dataset whose object is missing,
+    whose endpoint is unreachable or whose key is refused: ``reason`` ``missing``, ``unreachable`` or
+    ``forbidden``). It answers 503 and comes back at the next scan."""
+
+    def __init__(self, db_key: str, reason: str):
+        super().__init__(f"dataset {db_key!r} is unavailable ({reason}); it is retried at the next catalogue scan")
+        self.db_key = db_key
+        self.reason = reason
+
+
 class _DbInstance:
     """One private DuckDB instance holding a single dataset ATTACHed as ``db``.
 
@@ -371,6 +383,9 @@ class ConnectionPool:
         self._owners: Dict[int, _DbInstance] = {}      # id(cursor) -> instance
         self.in_use: Dict[str, int] = {}
         self.eviction_until: Dict[str, float] = {}     # db_key -> unix timestamp
+        #: db_key -> reason (missing | unreachable | forbidden) of datasets listed but not readable now;
+        #: get_connection answers them with UnavailableDatabaseError (503). Swapped whole by each catalogue scan.
+        self.unavailable: Dict[str, str] = {}
         self.total_connections = 0                      # instances opened
         self.hits = 0
         self.misses = 0
@@ -499,6 +514,9 @@ class ConnectionPool:
 
         Every cursor must go back through ``return_connection``.
         """
+        reason = self.unavailable.get(db_key)
+        if reason:
+            raise UnavailableDatabaseError(db_key, reason)
         with self._lock_for(db_key):
             if self._is_evicted_unlocked(db_key):
                 expires_in = self.eviction_until[db_key] - time.time()
@@ -631,7 +649,7 @@ class ConnectionPool:
         }
 
 
-_METADATA_CACHE_VERSION = 11     # bump when the cache format OR the cached metadata payload (keys derived in _load_database_metadata) changes
+_METADATA_CACHE_VERSION = 12     # bump when the cache format OR the cached metadata payload (keys derived in _load_database_metadata) changes
 _METADATA_CACHE_TTL_S3  = 86_400  # 24 h for S3 databases (no local mtime)
 
 
@@ -772,6 +790,15 @@ class DatabaseRegistry:
     _collection_registry: Optional[Dict[str, Any]] = None
     _collection_problems: Optional[List[str]] = None
     _artefact_index: Any = None
+    # Copied datasets and availability (doc/DESIGN_multi_bucket.md, phase 1), rebuilt and swapped by every
+    # scan. Class defaults so a registry made without a scan has none; they are only ever reassigned.
+    _unavailable_all: Dict[str, str] = {}          # db_id -> missing | unreachable | forbidden
+    _source_info: Dict[str, Dict[str, Any]] = {}   # db_id -> {site, bucket, deviations: [{code, message}]}
+    _data_location: Dict[str, Dict[str, str]] = {}  # db_id -> {bucket, mode} (admins only)
+    _scan_router: Any = None
+
+    #: threads that HEAD the objects of datasets not held locally during a scan
+    SCAN_PROBE_THREADS = 16
 
     def __init__(self, data_folder: Path, connection_pool: ConnectionPool, s3_config: Optional[Dict] = None,
                  storage: Optional['storage_lib.Storage'] = None):
@@ -928,23 +955,65 @@ class DatabaseRegistry:
             router = self._s3_router = storage_lib.router(self.storage)
         return router
 
-    def _s3_duckdb_keys(self, s3_client, bucket_name: Optional[str] = None) -> set:
-        """Every ``.duckdb`` store path in one named bucket (default: the default bucket), from one paginated
-        listing instead of a HEAD per dataset. Keys of another named bucket nested in the same physical bucket
-        are left out."""
+    def _scan_client(self):
+        """A client over every named bucket with short timeouts and one attempt (storage.probe_client), for the
+        scan's HEADs: an unreachable endpoint must not hold a start-up for minutes. Made once."""
+        router = self._scan_router
+        if router is None:
+            router = self._scan_router = storage_lib.router(self.storage, client_factory=storage_lib.probe_client)
+        return router
+
+    def _probe_remote(self, items: List[Tuple[Path, Path, Any]]) -> Dict[str, Dict[str, Any]]:
+        """HEAD the duckdb of every dataset not held locally, in parallel (``SCAN_PROBE_THREADS``). ``items`` are
+        ``(resolved .md, store-relative .md, source block or False)``. A copied dataset (a ``source:`` block) also
+        reads the owner's ``.h5ad.mus`` and is compared with its copy (lib/share.py). Returns, by store-relative
+        .md path, ``{status, detail, location, deviations}`` with ``status`` ``ok``, ``missing``, ``forbidden`` or
+        ``unreachable``. A bucket whose endpoint did not answer is not asked again in this scan."""
+        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+        if not items:
+            return {}
         storage = self.storage
-        bucket = storage.bucket(bucket_name or storage.default_name)
-        keys = set()
-        paginator = s3_client.get_paginator('list_objects_v2')
-        for page in paginator.paginate(Bucket=bucket.bucket, Prefix=bucket.prefix):
-            for obj in page.get('Contents', []):
-                key = obj['Key']
-                if not key.endswith('.duckdb'):
-                    continue
-                owner = storage.resolve_key(bucket.bucket, key)
-                if owner is not None and owner.name == bucket.name:
-                    keys.add(key[len(bucket.prefix):])
-        return keys
+        client = self._scan_client()
+        down: Set[str] = set()
+        warned: Set[str] = set()
+
+        def probe(item: Tuple[Path, Path, Any]) -> Dict[str, Any]:
+            resolved, rel_path, source = item
+            rel_duckdb = rel_path.with_suffix('.duckdb')
+            try:
+                location = storage.locate(rel_duckdb)
+            except storage_lib.BucketNotConfigured as exc:
+                collection = storage_lib.collection_of(rel_duckdb)
+                if collection not in warned:
+                    warned.add(collection)
+                    log.warning("%s; its datasets are listed as unavailable (bucket_not_configured)", exc)
+                return {'status': 'forbidden', 'detail': str(exc), 'location': None, 'deviations': []}
+            if location is None:
+                return {'status': 'missing', 'detail': 'this site has no bucket', 'location': None, 'deviations': []}
+            if location.name in down:
+                return {'status': 'unreachable', 'detail': f'bucket {location.name} did not answer earlier in '
+                                                           f'this scan', 'location': location, 'deviations': []}
+            deviations: List[Any] = []
+            if source:
+                found = share_lib.probe_dataset(client, storage, location.name, rel_path.as_posix())
+                status, detail = found.status, found.detail
+                if found.ok:
+                    deviations = share_lib.deviations(
+                        source, mus.parse_mus_file(resolved.with_suffix('.h5ad.mus')), found)
+            else:
+                try:
+                    client.head_object(Bucket=location.bucket, Key=location.key)
+                    status, detail = 'ok', ''
+                except Exception as exc:  # noqa: BLE001 - every failure is a state, the scan goes on
+                    status, detail = share_lib.classify_error(exc), f'{location.key}: {type(exc).__name__}'
+            if status == 'unreachable':
+                down.add(location.name)
+            return {'status': status, 'detail': detail, 'location': location, 'deviations': deviations}
+
+        with ThreadPoolExecutor(max_workers=self.SCAN_PROBE_THREADS) as pool:
+            outcomes = list(pool.map(probe, items))
+        return {str(item[1]): outcome for item, outcome in zip(items, outcomes)}
 
     def _dataset_s3_key(self, db_id: str, rel: Path) -> str:
         """The S3 key of a dataset file, in its collection's named bucket."""
@@ -1182,7 +1251,8 @@ class DatabaseRegistry:
 
         return {'md_mtime': md_mtime, 'index_mtime': index_mtime,
                 'duckdb_mtime': duckdb_mtime, 'scores_mtime': scores_mtime,
-                'annotation_sig': self._annotation_signature(db_id, md_path)}
+                'annotation_sig': self._annotation_signature(db_id, md_path),
+                'unavailable': self._unavailable_all.get(db_id, '')}
 
     def _annotation_signature(self, db_id: str, md_path: Path) -> str:
         """mtime signature of the annotation inputs that feed a dataset's metadata.
@@ -1218,6 +1288,8 @@ class DatabaseRegistry:
         if cached_entry.get('md_mtime')    != fingerprint['md_mtime']:    return False
         if cached_entry.get('index_mtime') != fingerprint['index_mtime']: return False
         if cached_entry.get('annotation_sig') != fingerprint['annotation_sig']: return False
+        # an entry made while the dataset could not be read has no structure: reload when it can (and back)
+        if cached_entry.get('unavailable', '') != fingerprint.get('unavailable', ''): return False
         if db_url.startswith('s3://'):
             # No reliable mtime for S3 — fall back to 24 h TTL
             return time.time() - cached_entry.get('cached_at', 0) < _METADATA_CACHE_TTL_S3
@@ -1249,49 +1321,41 @@ class DatabaseRegistry:
         s3_enabled = self.s3_enabled and scan_mode != 'local'
         if scan_mode == 's3' and not self.s3_enabled:
             log.warning("catalog_scan=s3 but s3.bucket is not set; scanning local files only")
-        # One listing per named bucket, made when the first dataset of that bucket needs it. The scan still
-        # lists the buckets (doc/DESIGN_multi_bucket.md wants the .md files alone): until phase 1 gives a
-        # dataset an "unavailable" state, a dataset whose duckdb is not in its bucket must stay out.
-        bucket_keys: Dict[str, set] = {}
-        unconfigured: Set[str] = set()
 
-        def s3_url(duckdb_rel: Path) -> Optional[str]:
-            try:
-                location = self.storage.locate(duckdb_rel)
-            except storage_lib.BucketNotConfigured as exc:
-                collection = storage_lib.collection_of(duckdb_rel)
-                if collection not in unconfigured:
-                    unconfigured.add(collection)
-                    log.warning("%s; its datasets are skipped (bucket_not_configured)", exc)
-                return None
-            if location is None:
-                return None
-            if location.name not in bucket_keys:
-                try:
-                    bucket_keys[location.name] = self._s3_duckdb_keys(self._make_s3_client(), location.name)
-                except Exception as exc:  # boto3 raises many types; S3 is optional
-                    log.warning("S3 listing of bucket %s failed; its S3-only datasets skipped: %s",
-                                location.name, exc)
-                    bucket_keys[location.name] = set()
-            return location.url if location.rel in bucket_keys[location.name] else None
-
-        # The dataset .md files (lib/h5adstore.catalog_dataset_mds: follows
-        # symlinks, skips _-prefixed folders, store-root documents, static/
-        # documents, index.md / README.md and inactive datasets). ant-stack
-        # check counts datasets with the same helper.
+        # The dataset list comes from the repo's .md files (lib/h5adstore.catalog_dataset_mds: follows
+        # symlinks, skips _-prefixed folders, store-root documents, static/ documents, index.md / README.md and
+        # inactive datasets); ant-stack check counts datasets with the same helper. A dataset with a local
+        # .duckdb is served from it. One held only in a bucket is checked with a HEAD (copies of another site's
+        # dataset also read the owner's .h5ad.mus, see _probe_remote); no bucket is listed.
         from h5adstore import catalog_dataset_mds  # noqa: PLC0415
 
+        pending: List[Tuple[Path, Path, Any]] = []     # (resolved .md, store-relative .md, source block or None)
         for _item, resolved_item, rel_path in catalog_dataset_mds(self.data_folder):
             local_duckdb = resolved_item.with_suffix('.duckdb')
             if local_duckdb.exists():
-                db_url = str(local_duckdb)
+                pending.append((resolved_item, rel_path, None))
             elif s3_enabled:
-                found = s3_url(rel_path.with_suffix('.duckdb'))
-                if found is None:
-                    continue  # not in its bucket either
-                db_url = found
+                pending.append((resolved_item, rel_path, storage_lib.read_source(resolved_item) or False))
+            # else: no .duckdb available locally and no S3 to look in
+        probes = self._probe_remote([item for item in pending if item[2] is not None])
+
+        unavailable: Dict[str, str] = {}
+        source_info: Dict[str, Dict[str, Any]] = {}
+        data_location: Dict[str, Dict[str, str]] = {}
+        for resolved_item, rel_path, source in pending:
+            rel_duckdb = rel_path.with_suffix('.duckdb')
+            local_duckdb = resolved_item.with_suffix('.duckdb')
+            reason = ''
+            location = None
+            if local_duckdb.exists():
+                db_url = str(local_duckdb)
             else:
-                continue  # no .duckdb available locally or on S3
+                outcome = probes[str(rel_path)]
+                location = outcome['location']
+                if outcome['status'] == 'missing' and source is False:
+                    continue  # an own dataset whose duckdb is neither local nor in its bucket: not served
+                db_url = location.url if location is not None else f'unavailable://{rel_duckdb}'
+                reason = '' if outcome['status'] == 'ok' else outcome['status']
 
             db_id, group_id, file_id = self._resolve_db_id(resolved_item, rel_path)
 
@@ -1306,11 +1370,23 @@ class DatabaseRegistry:
             db_extra[db_id] = {
                 'group_id': group_id,
                 'file_id': file_id,
-                'rel_path': str(rel_path.with_suffix('.duckdb')),
+                'rel_path': str(rel_duckdb),
             }
+            if reason:
+                unavailable[db_id] = reason
+                print(f"  {db_id}: unavailable ({reason}): {probes[str(rel_path)].get('detail', '')}")
+            if source:
+                source_info[db_id] = {'site': str(source.get('site') or ''), 'bucket': str(source.get('bucket') or ''),
+                                      'deviations': [item.public() for item in probes[str(rel_path)]['deviations']]}
+            if location is not None:
+                data_location[db_id] = {'bucket': location.name, 'mode': location.mode}
 
         self._db_md_bases = md_bases
         self._db_extra = db_extra
+        self._unavailable_all = unavailable
+        self._source_info = source_info
+        self._data_location = data_location
+        self.connection_pool.unavailable = {databases[db_id]: why for db_id, why in unavailable.items()}
         self._databases_all = databases
         self._scan_artefacts()
 
@@ -1401,6 +1477,17 @@ class DatabaseRegistry:
                     md_path = self._db_md_bases.get(db_id)
                     files_gone = not Path(db_url).exists() or md_path is None or not md_path.exists()
                 prior = previous.get(db_id) or cached_entry.get('metadata')
+                if db_id in self._source_info and not files_gone and prior is None:
+                    # a copied dataset the HEAD found but the database could not be opened: listed, unavailable
+                    self._unavailable_all = {**self._unavailable_all, db_id: 'unreachable'}
+                    self.connection_pool.unavailable = {**self.connection_pool.unavailable, db_url: 'unreachable'}
+                    log.error("metadata load failed for copied dataset %s (%s): %s", db_id, db_url, error_msg)
+                    try:
+                        new_cache[db_id] = self._load_database_metadata(db_id, self._db_extra[db_id])
+                    except Exception as md_exc:  # noqa: BLE001 - an unreadable .md: not listed
+                        unloadable.append(db_id)
+                        log.error("copied dataset %s has no readable .md either: %s", db_id, md_exc)
+                    continue
                 if files_gone:
                     gone.append(db_id)
                     persisted.pop(db_id, None)
@@ -1428,6 +1515,7 @@ class DatabaseRegistry:
             self._db_md_bases = {k: v for k, v in self._db_md_bases.items() if k not in dropped}
             self._databases_all = {k: v for k, v in self._databases_all.items() if k not in dropped}
         self._apply_dataset_status(new_cache)
+        self._apply_availability(new_cache)
         self._metadata_all = new_cache
         self._databases_list_cache = None
 
@@ -1441,6 +1529,41 @@ class DatabaseRegistry:
         if dropped:
             status += f", {len(dropped)} skipped"
         print(f"Metadata ready: {status}")
+
+    def _apply_availability(self, cache: Dict[str, Dict[str, Any]]) -> None:
+        """Set ``served_from`` (a copied dataset: ``{"site": <owner>}``, else absent), ``available`` and
+        ``unavailable_reason`` of every entry, cached entries included. Never the bucket, prefix or endpoint
+        (admins get those from :meth:`data_location`)."""
+        for db_id, meta in cache.items():
+            if not isinstance(meta, dict):
+                continue
+            source = self._source_info.get(db_id)
+            if source:
+                meta['served_from'] = {'site': source['site']}
+            else:
+                meta.pop('served_from', None)
+            reason = self._unavailable_all.get(db_id, '')
+            meta['available'] = not reason
+            if reason:
+                meta['unavailable_reason'] = reason
+            else:
+                meta.pop('unavailable_reason', None)
+
+    def data_location(self, db_id: str) -> Optional[Dict[str, Any]]:
+        """What only admins see of where a dataset's data are: the named bucket and its mode on this site, and for a
+        copied dataset the deviations from the owner's files. None for a dataset served from a local file."""
+        location = self._data_location.get(db_id)
+        source = self._source_info.get(db_id)
+        if location is None and source is None:
+            return None
+        out: Dict[str, Any] = dict(location or {})
+        if source is not None:
+            out['source_deviations'] = list(source['deviations'])
+        return out
+
+    def unavailable_ids(self) -> frozenset:
+        """db_ids listed but not readable now."""
+        return frozenset(self._unavailable_all)
 
     def _apply_dataset_status(self, cache: Dict[str, Dict[str, Any]]) -> None:
         """Set ``agreement_class`` and ``access_tier`` of every entry from the site's ``dataset_agreements``
@@ -1515,160 +1638,171 @@ class DatabaseRegistry:
             index_path = None
         collection_metadata, collection_body = parse_md_file(index_path) if index_path else ({}, '')
 
-        # Get database info using connection pool
-        conn = self.connection_pool.get_connection(db_url)
-        try:
-            n_cells = conn.execute("SELECT COUNT(*) FROM __cells").fetchone()[0]
-            n_genes = conn.execute("SELECT COUNT(*) FROM __genes").fetchone()[0]
-
-            # Get layers with friendly names
-            layers_result = conn.execute("""
-                SELECT table_name
-                FROM information_schema.tables
-                WHERE table_type = 'VIEW'
-                AND table_name LIKE 'layer__%'
-            """).fetchall()
-            layer_keys = sorted([row[0].replace('layer__', '') for row in layers_result])
-
-            # Build layers dict with friendly names from metadata
-            layers = {}
-            layers_include = file_metadata.get('layers_include', [])
-            layer_description = file_metadata.get('layer_description', {})
-            for key in layer_keys:
-                # Only include layers that are in layers_include
-                if key in layers_include:
-                    # Use description if available, otherwise use key
-                    layers[key] = layer_description.get(key, key)
-
-            # Get embeddings with friendly names and dimensions
-            embeddings_result = conn.execute("""
-                SELECT table_name
-                FROM information_schema.tables
-                WHERE table_type = 'VIEW'
-                AND table_name LIKE 'obsm__%'
-            """).fetchall()
-            embedding_keys = sorted([row[0].replace('obsm__', '') for row in embeddings_result])
-
-            # Build embeddings dict with friendly names and dimensions
-            embeddings = {}
-            obsm_include = file_metadata.get('obsm_include', [])
-            embedding_description = file_metadata.get('embedding_description', {})
-            for key in embedding_keys:
-                # Only include embeddings that are in obsm_include
-                if key in obsm_include:
-                    emb_info = {}
-
-                    # Add friendly name from metadata
-                    if key in embedding_description:
-                        emb_info['name'] = embedding_description[key]
-                    else:
-                        # Fallback: capitalize and remove X_ prefix
-                        name = key
-                        if name.startswith('X_'):
-                            name = name[2:]
-                        emb_info['name'] = name.capitalize()
-
-                    # Get dimensions (count columns excluding cell_name and cell_id)
-                    try:
-                        dim_result = conn.execute("""
-                            SELECT COUNT(*)
-                            FROM information_schema.columns
-                            WHERE table_name = ?
-                            AND column_name NOT IN ('cell_name', 'cell_id')
-                        """, [f'obsm__{key}']).fetchone()
-                        emb_info['dimensions'] = dim_result[0] if dim_result else None
-                    except duckdb.Error as exc:
-                        log.warning("embedding dimension lookup failed for %s/%s: %s", db_id, key, exc)
-                        emb_info['dimensions'] = None
-
-                    embeddings[key] = emb_info
-
-            # Get obs columns (numerical)
-            obs_numerical = []
-            obsnum_exists = conn.execute("""
-                SELECT COUNT(*)
-                FROM information_schema.tables
-                WHERE table_name = 'obsnum'
-            """).fetchone()[0]
-
-            if obsnum_exists:
-                num_fields = conn.execute("""
-                    SELECT column_name
-                    FROM information_schema.columns
-                    WHERE table_name = 'obsnum'
-                    AND column_name NOT IN ('cell_name', 'cell_id')
-                    ORDER BY column_name
-                """).fetchall()
-                obs_numerical = [row[0] for row in num_fields]
-
-            # Merge in parquet-sidecar score columns (`<basename>.scores.parquet`).
-            # These behave exactly like numerical obs columns everywhere
-            # downstream. See lib/anthive_db.py::_load_score_index for the
-            # (source, catalog, module) → name mapping.
-            score_sidecar = db_url.replace('.duckdb', '.scores.parquet')
+        # An unavailable dataset (a copy whose object cannot be read now) has no database to ask: its counts
+        # come from the .md and the structure stays empty until the next scan finds the object again.
+        n_cells = int(file_metadata.get('n_obs') or 0)
+        n_genes = int(file_metadata.get('n_vars') or 0)
+        layers: Dict[str, Any] = {}
+        embeddings: Dict[str, Any] = {}
+        obs_numerical: List[str] = []
+        obs_categorical: List[str] = []
+        var_columns: List[str] = []
+        module_scoring_available = False
+        if db_id not in self._unavailable_all:
+            # Get database info using connection pool
+            conn = self.connection_pool.get_connection(db_url)
             try:
-                if Path(score_sidecar).exists():
-                    triples = conn.execute(
-                        "SELECT DISTINCT source, catalog, module FROM read_parquet(?)",
-                        [score_sidecar]
-                    ).fetchall()
-                    for source, catalog, module in triples:
-                        if source == 'geneset':
-                            col_name = f"{catalog.replace('/', '::')}::{module}"
-                        elif source == 'starcat':
-                            col_name = f"starcat__{catalog}__{module}"
+                n_cells = conn.execute("SELECT COUNT(*) FROM __cells").fetchone()[0]
+                n_genes = conn.execute("SELECT COUNT(*) FROM __genes").fetchone()[0]
+
+                # Get layers with friendly names
+                layers_result = conn.execute("""
+                    SELECT table_name
+                    FROM information_schema.tables
+                    WHERE table_type = 'VIEW'
+                    AND table_name LIKE 'layer__%'
+                """).fetchall()
+                layer_keys = sorted([row[0].replace('layer__', '') for row in layers_result])
+
+                # Build layers dict with friendly names from metadata
+                layers = {}
+                layers_include = file_metadata.get('layers_include', [])
+                layer_description = file_metadata.get('layer_description', {})
+                for key in layer_keys:
+                    # Only include layers that are in layers_include
+                    if key in layers_include:
+                        # Use description if available, otherwise use key
+                        layers[key] = layer_description.get(key, key)
+
+                # Get embeddings with friendly names and dimensions
+                embeddings_result = conn.execute("""
+                    SELECT table_name
+                    FROM information_schema.tables
+                    WHERE table_type = 'VIEW'
+                    AND table_name LIKE 'obsm__%'
+                """).fetchall()
+                embedding_keys = sorted([row[0].replace('obsm__', '') for row in embeddings_result])
+
+                # Build embeddings dict with friendly names and dimensions
+                embeddings = {}
+                obsm_include = file_metadata.get('obsm_include', [])
+                embedding_description = file_metadata.get('embedding_description', {})
+                for key in embedding_keys:
+                    # Only include embeddings that are in obsm_include
+                    if key in obsm_include:
+                        emb_info = {}
+
+                        # Add friendly name from metadata
+                        if key in embedding_description:
+                            emb_info['name'] = embedding_description[key]
                         else:
-                            col_name = f"{source}__{catalog}__{module}"
-                        if col_name not in obs_numerical:
-                            obs_numerical.append(col_name)
-                    obs_numerical = sorted(obs_numerical)
-            except (OSError, duckdb.Error) as exc:
-                log.warning(f"Failed to read score sidecar {score_sidecar}: {exc}")
+                            # Fallback: capitalize and remove X_ prefix
+                            name = key
+                            if name.startswith('X_'):
+                                name = name[2:]
+                            emb_info['name'] = name.capitalize()
 
-            # Get obs columns (categorical)
-            obs_categorical = []
-            obscat_exists = conn.execute("""
-                SELECT COUNT(*)
-                FROM information_schema.tables
-                WHERE table_name = 'obscat'
-            """).fetchone()[0]
+                        # Get dimensions (count columns excluding cell_name and cell_id)
+                        try:
+                            dim_result = conn.execute("""
+                                SELECT COUNT(*)
+                                FROM information_schema.columns
+                                WHERE table_name = ?
+                                AND column_name NOT IN ('cell_name', 'cell_id')
+                            """, [f'obsm__{key}']).fetchone()
+                            emb_info['dimensions'] = dim_result[0] if dim_result else None
+                        except duckdb.Error as exc:
+                            log.warning("embedding dimension lookup failed for %s/%s: %s", db_id, key, exc)
+                            emb_info['dimensions'] = None
 
-            if obscat_exists:
-                cat_fields = conn.execute("""
-                    SELECT column_name
-                    FROM information_schema.columns
+                        embeddings[key] = emb_info
+
+                # Get obs columns (numerical)
+                obs_numerical = []
+                obsnum_exists = conn.execute("""
+                    SELECT COUNT(*)
+                    FROM information_schema.tables
+                    WHERE table_name = 'obsnum'
+                """).fetchone()[0]
+
+                if obsnum_exists:
+                    num_fields = conn.execute("""
+                        SELECT column_name
+                        FROM information_schema.columns
+                        WHERE table_name = 'obsnum'
+                        AND column_name NOT IN ('cell_name', 'cell_id')
+                        ORDER BY column_name
+                    """).fetchall()
+                    obs_numerical = [row[0] for row in num_fields]
+
+                # Merge in parquet-sidecar score columns (`<basename>.scores.parquet`).
+                # These behave exactly like numerical obs columns everywhere
+                # downstream. See lib/anthive_db.py::_load_score_index for the
+                # (source, catalog, module) → name mapping.
+                score_sidecar = db_url.replace('.duckdb', '.scores.parquet')
+                try:
+                    if Path(score_sidecar).exists():
+                        triples = conn.execute(
+                            "SELECT DISTINCT source, catalog, module FROM read_parquet(?)",
+                            [score_sidecar]
+                        ).fetchall()
+                        for source, catalog, module in triples:
+                            if source == 'geneset':
+                                col_name = f"{catalog.replace('/', '::')}::{module}"
+                            elif source == 'starcat':
+                                col_name = f"starcat__{catalog}__{module}"
+                            else:
+                                col_name = f"{source}__{catalog}__{module}"
+                            if col_name not in obs_numerical:
+                                obs_numerical.append(col_name)
+                        obs_numerical = sorted(obs_numerical)
+                except (OSError, duckdb.Error) as exc:
+                    log.warning(f"Failed to read score sidecar {score_sidecar}: {exc}")
+
+                # Get obs columns (categorical)
+                obs_categorical = []
+                obscat_exists = conn.execute("""
+                    SELECT COUNT(*)
+                    FROM information_schema.tables
                     WHERE table_name = 'obscat'
-                    AND column_name NOT IN ('cell_name', 'cell_id')
-                    ORDER BY column_name
-                """).fetchall()
-                obs_categorical = [row[0] for row in cat_fields]
+                """).fetchone()[0]
 
-            # Get var columns
-            var_columns = []
-            var_exists = conn.execute("""
-                SELECT COUNT(*)
-                FROM information_schema.tables
-                WHERE table_name = 'var'
-            """).fetchone()[0]
+                if obscat_exists:
+                    cat_fields = conn.execute("""
+                        SELECT column_name
+                        FROM information_schema.columns
+                        WHERE table_name = 'obscat'
+                        AND column_name NOT IN ('cell_name', 'cell_id')
+                        ORDER BY column_name
+                    """).fetchall()
+                    obs_categorical = [row[0] for row in cat_fields]
 
-            if var_exists:
-                var_fields = conn.execute("""
-                    SELECT column_name
-                    FROM information_schema.columns
+                # Get var columns
+                var_columns = []
+                var_exists = conn.execute("""
+                    SELECT COUNT(*)
+                    FROM information_schema.tables
                     WHERE table_name = 'var'
-                    AND column_name NOT IN ('gene_name', 'gene_id')
-                    ORDER BY column_name
-                """).fetchall()
-                var_columns = [row[0] for row in var_fields]
+                """).fetchone()[0]
 
-            # Module scoring availability (queried here to avoid using conn after return)
-            module_scoring_available = bool(conn.execute("""
-                SELECT COUNT(*) FROM information_schema.tables
-                WHERE table_name = '__gene_bins'
-            """).fetchone()[0])
+                if var_exists:
+                    var_fields = conn.execute("""
+                        SELECT column_name
+                        FROM information_schema.columns
+                        WHERE table_name = 'var'
+                        AND column_name NOT IN ('gene_name', 'gene_id')
+                        ORDER BY column_name
+                    """).fetchall()
+                    var_columns = [row[0] for row in var_fields]
 
-        finally:
-            self.connection_pool.return_connection(db_url, conn)
+                # Module scoring availability (queried here to avoid using conn after return)
+                module_scoring_available = bool(conn.execute("""
+                    SELECT COUNT(*) FROM information_schema.tables
+                    WHERE table_name = '__gene_bins'
+                """).fetchone()[0])
+
+            finally:
+                self.connection_pool.return_connection(db_url, conn)
 
         # Resolve annotation with inheritance from ancestor index.md files
         ann = self._resolve_annotations(md_path, file_metadata)
@@ -1866,9 +2000,13 @@ class DatabaseRegistry:
         return self.gene_list_cache[db_id]
 
     def get_database_path(self, db_id: str) -> str:
-        """Get path or URL for a database ID"""
+        """Get path or URL for a database ID. Raises UnavailableDatabaseError (503) for a listed dataset whose
+        data cannot be read now."""
         if db_id not in self.databases:
             raise UnknownDatabaseError(db_id)
+        reason = self._unavailable_all.get(db_id)
+        if reason:
+            raise UnavailableDatabaseError(db_id, reason)
         return self.databases[db_id]
 
     def get_database_metadata(self, db_id: str) -> Dict[str, Any]:
@@ -2254,6 +2392,24 @@ async def _facet_warming_up_handler(request: Request, exc: FacetCachesWarmingUp)
         headers={"Retry-After": str(FACET_WARMUP_RETRY_AFTER), EXPECTED_UNAVAILABLE_HEADER: "warming_up"})
 
 
+# A dataset the catalogue lists but whose data cannot be read now (a copy whose object is missing, whose endpoint
+# does not answer or whose key is refused): data routes answer 503 until the next scan finds it again.
+UNAVAILABLE_RETRY_AFTER = 60
+
+
+def _unavailable_http_exception(exc: UnavailableDatabaseError) -> HTTPException:
+    return HTTPException(status_code=503, detail={'status': 'unavailable', 'unavailable_reason': exc.reason,
+                                                  'message': str(exc)},
+                         headers={'Retry-After': str(UNAVAILABLE_RETRY_AFTER),
+                                  EXPECTED_UNAVAILABLE_HEADER: 'dataset_unavailable'})
+
+
+@app.exception_handler(UnavailableDatabaseError)
+async def _unavailable_database_handler(request: Request, exc: UnavailableDatabaseError):
+    http_error = _unavailable_http_exception(exc)
+    return JSONResponse(status_code=503, content={'detail': http_error.detail}, headers=http_error.headers)
+
+
 @app.exception_handler(UnknownDatabaseError)
 async def _unknown_database_handler(request: Request, exc: UnknownDatabaseError):
     return JSONResponse(status_code=404, content={"detail": str(exc)})
@@ -2426,8 +2582,8 @@ from contextlib import contextmanager
 @contextmanager
 def _pooled_db(db_id: str):
     """Context manager: AnthiveDB backed by the connection pool (local or S3)."""
-    db_url = registry.get_database_path(db_id)
     try:
+        db_url = registry.get_database_path(db_id)
         conn = connection_pool.get_connection(db_url)
     except EvictedDatabaseError as exc:
         raise HTTPException(
@@ -2435,6 +2591,8 @@ def _pooled_db(db_id: str):
             detail=f"{exc}",
             headers={"Retry-After": "5"},
         )
+    except UnavailableDatabaseError as exc:
+        raise _unavailable_http_exception(exc)
     try:
         # Pass db_url as db_path so AnthiveDB can locate the sibling
         # scores.parquet sidecar (score-virtual obs columns).
@@ -2514,6 +2672,15 @@ def _user_from_request(request: Request) -> str:
 # pika #256 / #257). GET reads {group_dir}/index.md; PUT writes it back. The
 # data h5adstore is a git repo; this endpoint INTENTIONALLY does not commit,
 # add, or push — admins handle git themselves after a save batch.
+
+
+def _with_data_location(request: Request, db_id: Optional[str], row: Dict[str, Any]) -> Dict[str, Any]:
+    """``row`` with ``data_location`` (the named bucket, its mode on this site and, for a copied dataset, the
+    deviations from the owner's files) for admins only. Non-admins never see a bucket, endpoint or prefix."""
+    if not db_id or registry is None or not _caller_is_admin(request):
+        return row
+    location = registry.data_location(db_id)
+    return row if location is None else {**row, 'data_location': location}
 
 
 def _require_admin(request: Request) -> str:
@@ -2766,6 +2933,49 @@ def _request_path(scope) -> str:
     if root and path.startswith(root):
         path = path[len(root):] or '/'
     return path
+
+
+# Registered before (so inside) the access guard: a dataset hidden from the caller answers 404, never 503.
+# ── unavailable datasets (copies whose data cannot be read now) ───────────────
+
+#: what a dataset page can still ask of an unavailable dataset: metadata and the journal, no data
+_UNAVAILABLE_ALLOWED_SUBPATHS = frozenset({'', 'info', 'source', 'source.mus', 'journal', 'journal/use'})
+
+
+def unavailable_db_for_path(path: str, unavailable: Any) -> Optional[Tuple[str, str]]:
+    """``(db_id, subpath)`` when a ``/databases/{db_id}/{subpath}`` path names an unavailable dataset and the
+    subpath reads data (not in ``_UNAVAILABLE_ALLOWED_SUBPATHS``), else None. db_ids contain a slash, so the
+    known ids are matched."""
+    prefix = '/databases/'
+    if not unavailable or not path.startswith(prefix):
+        return None
+    rest = path[len(prefix):]
+    for db_id in unavailable:
+        if rest == db_id or rest.startswith(db_id + '/'):
+            sub = rest[len(db_id):].strip('/')
+            return None if sub in _UNAVAILABLE_ALLOWED_SUBPATHS else (db_id, sub)
+    return None
+
+
+class _UnavailableDatasetGuard:
+    """Pure-ASGI: the data routes of a listed but unreadable dataset answer 503 (Retry-After) before any handler
+    runs; some handlers turn every exception into a 500."""
+
+    def __init__(self, app) -> None:
+        self._app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope['type'] == 'http' and registry is not None:
+            named = unavailable_db_for_path(_request_path(scope), registry.unavailable_ids())
+            if named:
+                error = _unavailable_http_exception(UnavailableDatabaseError(named[0], registry._unavailable_all[named[0]]))
+                response = JSONResponse({'detail': error.detail}, status_code=503, headers=error.headers)
+                await response(scope, receive, send)
+                return
+        await self._app(scope, receive, send)
+
+
+app.add_middleware(_UnavailableDatasetGuard)
 
 
 class _DatasetAccessGuard:
@@ -3777,6 +3987,10 @@ def put_dataset_source(
     overlay_fields = []
     for key in _DATASET_EDITABLE_FIELDS:
         if key in client_fm:
+            if client_fm[key] != existing_fm.get(key):
+                share_refusal = share_lib.owner_field_refusal(existing_fm, key, client_fm[key])
+                if share_refusal:
+                    raise HTTPException(status_code=409, detail={'code': 'copied_dataset', 'message': share_refusal})
             new_fm[key] = client_fm[key]
             overlay_fields.append(key)
 
@@ -3942,6 +4156,11 @@ def put_dataset_mus_source(
                     "%r on %s (ignored; kept %r)",
                     key, db_id, existing_value,
                 )
+
+    mus_refusal = share_lib.mus_terms_refusal(storage_lib.read_source(registry._db_md_bases.get(db_id) or ''),
+                                              existing, client_fields)
+    if mus_refusal:
+        raise HTTPException(status_code=409, detail={'code': 'copied_dataset', 'message': mus_refusal})
 
     # Vocab gate. For controlled fields, every list item must be in vocab.
     invalid: list = []
@@ -4182,6 +4401,7 @@ def _status_filters(owner: Optional[str], agreement: Optional[str], visibility: 
 
 @app.get("/databases", tags=["databases"])
 def list_databases(
+    request: Request,
     refresh: bool = Query(False, description="Force refresh from disk"),
     owner: Optional[str] = Query(None, description=_STATUS_FILTER_DESC['owner']),
     agreement: Optional[str] = Query(None, description=_STATUS_FILTER_DESC['agreement']),
@@ -4210,6 +4430,8 @@ def list_databases(
     if owner_f or agreement_f or visibility_f or tier_f:
         databases = [db for db in databases
                      if dataset_status_lib.matches(db, owner_f, agreement_f, visibility_f, tier_f)]
+    if _caller_is_admin(request):
+        databases = [_with_data_location(request, row.get('id'), row) for row in databases]
     return {
         "databases": databases,
         "total": len(databases)
@@ -4565,7 +4787,7 @@ def get_database_info(request: Request, db_id: str):
     """
     try:
         metadata = registry.get_database_metadata(db_id)
-        return {**metadata, 'artefacts_count': _artefact_count(request, db_id=db_id),
+        return {**_with_data_location(request, db_id, metadata), 'artefacts_count': _artefact_count(request, db_id=db_id),
                 'qc_companions': _qc_companions_of(db_id)}
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -13412,6 +13634,16 @@ def restore_database(db_id: str):
     return result
 
 
+def _refuse_copied_dataset(db_id: str) -> None:
+    """409 ``copied_dataset`` for a write route whose dataset is copied from another site: its data are the
+    owner's, changed there (doc/DESIGN_multi_bucket.md)."""
+    source = registry._source_info.get(db_id) if registry is not None else None
+    if source is not None:
+        raise HTTPException(status_code=409, detail={
+            'code': 'copied_dataset',
+            'message': f"{db_id}: copied from site {source['site'] or 'another site'}; change it there"})
+
+
 @app.post("/admin/refresh-views/{db_id:path}", tags=["admin"], dependencies=[Depends(_require_admin_or_local)])
 def refresh_views(db_id: str):
     """Rebuild the obscat/obsnum views on this dataset's duckdb from the
@@ -13429,6 +13661,7 @@ def refresh_views(db_id: str):
     from metadata import parse_md_file, get_api_config, MetadataError  # noqa: PLC0415
     import duckdb as _duckdb  # noqa: PLC0415
 
+    _refuse_copied_dataset(db_id)
     try:
         duckdb_url = registry.get_database_path(db_id)
     except KeyError:

@@ -1616,6 +1616,14 @@ class DepositService:
             raise DepositError(409, 'key_taken', f'{entry["name"]} already waits in incoming from another upload; '
                                                  f'ask an admin.{hint}')
 
+    def refuse_copied(self, db_id: str) -> None:
+        """409 ``copied_dataset`` when ``db_id`` is a dataset copied from another site: its data are the owner's."""
+        import storage as storage_module  # noqa: PLC0415
+        md = find_dataset_md(self.store_root, db_id)
+        reason = storage_module.copy_refusal(md) if md is not None else None
+        if reason:
+            raise DepositError(409, 'copied_dataset', f'{db_id}: {reason}')
+
     def _existing_dataset(self, identity: Identity, data_project: str, basename: str,
                           update_of: Optional[str]) -> Optional[str]:
         """The db id of the published dataset this deposit replaces (None for a new one), after the update rules.
@@ -1630,6 +1638,7 @@ class DepositService:
                 raise DepositError(422, 'update_of_unknown', f'update_of={update_of}, but {data_project}/{basename} '
                                                              f'is not a published dataset')
             return None
+        self.refuse_copied(existing)
         may_update = identity.is_admin or self.settings.update_policy == 'any' \
             or self.store.owner_of_dataset(existing) == identity.user
         if not may_update:

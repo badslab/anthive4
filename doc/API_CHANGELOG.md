@@ -64,8 +64,9 @@ can add the field and the filter; older clients keep working and ignore them.
 
 ## Unreleased: named buckets
 
-No REST, MCP or client change (`API_VERSION` unchanged). Phase 0 of `doc/DESIGN_multi_bucket.md`; operator guide
-`doc/DEPLOY_CONTAINERS.md`, "Buckets".
+Phase 0 changes no REST route, MCP tool or client. Phase 1 adds fields to two REST answers (listed last; additive,
+`API_VERSION` unchanged, metadata cache version 12). `doc/DESIGN_multi_bucket.md`; operator guide
+`doc/DEPLOY_CONTAINERS.md`, "Buckets" and "Sharing a dataset with another site".
 
 * New optional config block `storage:` (`default_bucket`, `buckets.<name>` with endpoint, region, bucket,
   prefix, `mode: rw|ro`, `holds`); a collection's `index.md` names its bucket with `bucket: <name>`. Without
@@ -87,6 +88,18 @@ No REST, MCP or client change (`API_VERSION` unchanged). Phase 0 of `doc/DESIGN_
   `bucket_not_configured` (advice); `shared_site_id_taken`, `shared_catalog_prefix_taken` and
   `shared_registry_unreadable` are gone. A `storage:` block that conflicts with the `s3` location stops loading
   the site (`storage_conflicts_s3`).
+* Phase 1, datasets copied from another site (a `source:` block in the `.md`, made by `ant share copy`).
+  `GET /databases` and `GET /databases/{id}/info` add `served_from` (`{"site": "<owner>"}` for a copy, absent
+  otherwise), `available` (false when the data cannot be read now) and `unavailable_reason` (`missing`,
+  `unreachable`, `forbidden`); admins also get `data_location` (`bucket`, `mode`, `source_deviations` with the
+  codes `source_data_changed`, `source_terms_changed`, `source_annotation_differs`). No endpoint, physical bucket
+  or prefix is shown to anyone else. Data routes of an unavailable dataset answer 503 (`Retry-After: 60`,
+  header `X-Anthive-Unavailable`) and work again at the next catalogue scan; its `/info`, `/source` and journal
+  routes keep answering. Every write route of a copied dataset (for example `refresh-views`) answers 409 with
+  `code: copied_dataset`; the metadata editor refuses the owner's terms (409). ant-serve's catalogue scan reads the
+  `.md` files and no longer lists the buckets. MCP: `get_dataset_info` and `search_datasets` say "data held by
+  site <owner>" for a copy; no MCP tool changes dataset data. Clients (pyvark, vark, skills) may show
+  `served_from` and `available`; a client that ignores them keeps working, but should not retry the 503.
 
 Phase 2 (still no REST, MCP or client change):
 

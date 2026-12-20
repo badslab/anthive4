@@ -811,6 +811,20 @@ def _status_line(dataset: dict) -> str:
             + f"; {agreement_text}")
 
 
+def _held_by_line(dataset: dict) -> str:
+    """``data held by site <x>`` for a dataset copied from another site (its data are the owner's: no tool here
+    changes them), plus ``unavailable now (<reason>)`` when the data cannot be read at the moment. '' for a
+    dataset of this site that is available. Never names a bucket or an endpoint."""
+    parts = []
+    site = (dataset.get('served_from') or {}).get('site')
+    if site:
+        parts.append(f"data held by site {site} (copied metadata; changes to the data are made there)")
+    if dataset.get('available') is False:
+        parts.append(f"unavailable now ({dataset.get('unavailable_reason') or 'unknown'}); data tools answer 503 "
+                     f"until the next catalogue scan finds it again")
+    return '; '.join(parts)
+
+
 def _lineage_line(dataset: dict) -> str:
     """One line on a dataset's lineage for the tool replies."""
     designation = dataset.get('designation') or ('reanalysis' if dataset.get('is_secondary') else 'primary')
@@ -1517,6 +1531,7 @@ def main() -> None:
                 f"  embeddings: {', '.join(db.get('embeddings', {}).keys()) or '—'}\n"
                 f"  lineage:    {_lineage_line(db)}\n"
                 f"  status:     {_status_line(db)}\n"
+                + (f"  held by:    {_held_by_line(db)}\n" if _held_by_line(db) else '')
             )
         return '\n'.join(result_lines)
 
@@ -1558,6 +1573,8 @@ def main() -> None:
             info_lines.append(f"Numerical ({len(numerical_fields)}):   {', '.join(numerical_fields)}")
         info_lines.append(f"Lineage:       {_lineage_line(data)}")
         info_lines.append(f"Status:        {_status_line(data)}")
+        if _held_by_line(data):
+            info_lines.append(f"Held by:       {_held_by_line(data)}")
         if data.get('doi'):
             info_lines.append(f"DOI:           {', '.join(data['doi'])}")
         if data.get('markdown'):

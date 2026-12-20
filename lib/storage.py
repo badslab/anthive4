@@ -15,7 +15,8 @@ warning until ``init-bucket`` runs.
 
 Input: the config (``lib/config.py``) and the store's ``index.md`` files. Output: :class:`Bucket`,
 :class:`ObjectLocation`, marker states, boto3 clients and a :class:`s3_router.BucketRouter` over every bucket.
-Phase 1 adds ``source:`` blocks (copied datasets); :func:`is_copy` and :func:`may_write` are its hooks.
+Phase 1: ``source:`` blocks (copied datasets, ``lib/share.py``); :func:`copy_refusal`, :func:`refuse_copied` and
+:func:`write_refusal` are the refusals every tool that changes a dataset's data calls first.
 """
 from __future__ import annotations
 
@@ -312,19 +313,71 @@ def locate(store_rel_path: Any, store: Optional[Path] = None, cfg: Optional[Dict
     return ObjectLocation(name=name, bucket=bucket.bucket, key=bucket.key(rel), rel=rel, mode=bucket.mode)
 
 
-# ── datasets (phase 1 hooks) ──────────────────────────────────────────────────
+# ── datasets: copies (``source:``) and ``share_with`` ─────────────────────────
 
 
-def is_copy(md_path: Path) -> bool:
-    """True when a dataset ``.md`` has a ``source:`` block (copied from another site, phase 1). Its data are the
-    owner's; this site never writes them."""
+class CopiedDatasetError(StorageError):
+    """A tool was asked to change the data of a dataset copied from another site (``code='copied_dataset'``)."""
+
+    def __init__(self, message: str):
+        super().__init__(message, code='copied_dataset')
+
+
+def dataset_md_of(path: Any) -> Optional[Path]:
+    """The dataset ``.md`` a dataset file belongs to: the file itself, a sibling ``<stem>.<suffixes>`` of
+    ``<stem>.md`` (h5ad, duckdb, ``.h5ad.mus``, sidecars), or a file of an archived version below
+    ``_versions/<stem>/``. None when no such ``.md`` exists (``index.md`` is no dataset)."""
+    path = Path(path)
+    parts = list(path.parts)
+    if path.suffix == '.md' and path.name != 'index.md':
+        return path if path.is_file() else None
+    if '_versions' in parts[:-1]:
+        index = parts.index('_versions')
+        if index + 1 < len(parts) - 1:
+            candidate = Path(*parts[:index]) / (parts[index + 1] + '.md')
+            return candidate if candidate.is_file() else None
+        return None
+    pieces = path.name.split('.')
+    for count in range(len(pieces) - 1, 0, -1):
+        candidate = path.parent / ('.'.join(pieces[:count]) + '.md')
+        if candidate.name != 'index.md' and candidate.is_file():
+            return candidate
+    return None
+
+
+def read_source(md_path: Any) -> Optional[Dict[str, Any]]:
+    """The ``source:`` block of a dataset ``.md`` (a dict), or None for an own dataset or an unreadable file."""
     from metadata import parse_md_file  # noqa: PLC0415
 
     try:
         meta, _body = parse_md_file(Path(md_path))
     except Exception:  # noqa: BLE001
-        return False
-    return isinstance(meta, dict) and isinstance(meta.get(SOURCE_FIELD), dict)
+        return None
+    value = meta.get(SOURCE_FIELD) if isinstance(meta, dict) else None
+    return value if isinstance(value, dict) else None
+
+
+def is_copy(md_path: Path) -> bool:
+    """True when a dataset ``.md`` has a ``source:`` block (copied from another site). Its data are the
+    owner's; this site never writes them."""
+    return read_source(md_path) is not None
+
+
+def copy_refusal(path: Any) -> Optional[str]:
+    """``copied from site <x>; change it there`` when ``path`` (a dataset ``.md`` or any file of the dataset)
+    belongs to a copied dataset, else None. Reads only the ``.md``; call it before a file is opened."""
+    md_path = dataset_md_of(path)
+    source = read_source(md_path) if md_path is not None else None
+    if source is None:
+        return None
+    return f'copied from site {str(source.get("site") or "another site")}; change it there'
+
+
+def refuse_copied(path: Any) -> None:
+    """Raise :class:`CopiedDatasetError` when ``path`` belongs to a copied dataset (see :func:`copy_refusal`)."""
+    reason = copy_refusal(path)
+    if reason:
+        raise CopiedDatasetError(reason)
 
 
 SHARE_WITH_FIELD = 'share_with'
@@ -359,12 +412,9 @@ def write_refusal(md_path: Path, cfg: Optional[Dict[str, Any]] = None,
     """Why this site may not change a dataset's data, or None. Local checks only (the marker is the gate's):
     a copied dataset, a collection in a bucket the config does not name or names read-only."""
     md_path = Path(md_path)
-    if is_copy(md_path):
-        from metadata import parse_md_file  # noqa: PLC0415
-
-        source = (parse_md_file(md_path)[0] or {}).get(SOURCE_FIELD) or {}
-        site = str(source.get('site') or 'another site')
-        return f'copied from site {site}; change it there'
+    copied = copy_refusal(md_path)
+    if copied:
+        return copied
     storage = storage if storage is not None else from_config(cfg)
     if not storage.enabled:
         return None
@@ -608,6 +658,23 @@ def make_client(bucket: Bucket, **kwargs: Any) -> Any:
     return boto3.client('s3', endpoint_url=_endpoint_url(bucket.endpoint), region_name=bucket.region or 'us-east-1',
                         aws_access_key_id=bucket.access_key_id or None,
                         aws_secret_access_key=bucket.secret_access_key or None, **options)
+
+
+#: connect and read timeouts (seconds) of the clients that probe a bucket during a catalogue scan
+PROBE_CONNECT_TIMEOUT = 5
+PROBE_READ_TIMEOUT = 20
+
+
+def probe_client(bucket: Bucket) -> Any:
+    """A client for checks that must not hang on an unreachable endpoint (the catalogue scan, ``ant share``):
+    short timeouts and one attempt."""
+    from botocore.config import Config as BotoConfig  # noqa: PLC0415
+
+    options: Dict[str, Any] = {'connect_timeout': PROBE_CONNECT_TIMEOUT, 'read_timeout': PROBE_READ_TIMEOUT,
+                               'retries': {'max_attempts': 1}}
+    if bucket.use_path_style:
+        options['s3'] = {'addressing_style': 'path'}
+    return make_client(bucket, config=BotoConfig(**options))
 
 
 def _same_account(first: Bucket, second: Bucket) -> bool:

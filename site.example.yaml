@@ -321,6 +321,9 @@ s3:
 # api_access read: s3_<name>_read_access_key_id and s3_<name>_read_secret_access_key); the default bucket
 # falls back to the s3_* files above. mode ro: this site never writes there. Before a site writes to a
 # bucket, run `ant-stack ingest -- ant storage init-bucket <name>` once on the site that writes it.
+# To show a dataset another site holds, name that site's bucket with mode: ro (a read pair in the secrets)
+# and copy the dataset's metadata with `ant share copy` (doc/DEPLOY_CONTAINERS.md "Sharing a dataset with
+# another site"); the owner lists this site in share_with in the dataset's .md.
 # storage:
 #   default_bucket: lab
 #   buckets:

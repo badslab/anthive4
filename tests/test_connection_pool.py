@@ -34,7 +34,7 @@ _WANTED = {
     '_cells_json_chunks', '_cells_csv_chunks', '_CELLS_STREAM_CHUNK_ROWS',
     '_plot_cache_key', '_plot_db_fingerprint', 'restore_database', 'DatabaseRegistry',
     '_METADATA_CACHE_VERSION', '_METADATA_CACHE_TTL_S3', '_json_serial',
-    'UnknownDatabaseError', 'unknown_database_detail', '_HIDDEN_DB_IDS',
+    'UnknownDatabaseError', 'unknown_database_detail', '_HIDDEN_DB_IDS', 'UnavailableDatabaseError',
 }
 
 
@@ -57,7 +57,8 @@ def _load_serve_parts(**extra_globals) -> types.SimpleNamespace:
         'Optional': Optional, 'Any': Any, 'log': logging.getLogger('test-ant-serve'),
         '_plot_os': os, '_plot_hashlib': __import__('hashlib'),
         'dataset_access': __import__('dataset_access'), 'dataset_status_lib': __import__('dataset_status'), 'sql_str': __import__('sql_quote').sql_str,
-        'storage_lib': __import__('storage'), 'analytics': __import__('analytics'),
+        'storage_lib': __import__('storage'), 'share_lib': __import__('share'), 'mus': __import__('mus'),
+        'Set': set, 'Tuple': tuple, 'analytics': __import__('analytics'),
     }
     namespace.update(extra_globals)
     exec(compile(module, str(SERVE_PATH), 'exec'), namespace)
@@ -335,52 +336,11 @@ def test_metadata_scan_keeps_previous_entry_on_transient_error(tmp_path):
 
     registry._load_database_metadata = load
     registry._cache_all_metadata(force_reload=True)
-    assert registry.metadata_cache == {'locked': {'title': 'previous'}, 'fine': {'title': 'fresh'}}
+    assert registry.metadata_cache == {'locked': {'title': 'previous', 'available': True},
+                                       'fine': {'title': 'fresh', 'available': True}}
     assert set(registry.databases) == {'locked', 'fine'}      # only the dataset whose files are gone drops
     assert registry._databases_list_cache is None
     assert set(saved) == {'fine'}                             # the stale entry is not persisted as fresh
-
-
-def test_s3_duckdb_keys_uses_one_paginated_listing():
-    calls = []
-
-    class Paginator:
-        def paginate(self, Bucket, Prefix):
-            calls.append((Bucket, Prefix))
-            yield {'Contents': [{'Key': 'store/G/a.duckdb'}, {'Key': 'store/G/a.h5ad'}]}
-            yield {'Contents': [{'Key': 'store/H/b.duckdb'}]}
-
-    class Client:
-        def get_paginator(self, name):
-            assert name == 'list_objects_v2'
-            return Paginator()
-
-    registry = serve.DatabaseRegistry.__new__(serve.DatabaseRegistry)
-    registry._s3_config = {'bucket': 'bkt', 'prefix': '/store/'}
-    assert registry._s3_duckdb_keys(Client()) == {'G/a.duckdb', 'H/b.duckdb'}
-    assert calls == [('bkt', 'store/')]
-
-
-def test_s3_duckdb_keys_per_named_bucket_leaves_out_nested_and_foreign_keys(tmp_path):
-    """Named buckets (doc/DESIGN_multi_bucket.md): ``home`` at the root of ``bkt`` and ``part`` below ``part/``
-    in the same physical bucket. The listing of ``home`` must not count ``part``'s keys."""
-    storage = __import__('storage')
-    listed = {'bkt': ['G/a.duckdb', 'part/P/b.duckdb', 'G/a.h5ad']}
-
-    class Paginator:
-        def paginate(self, Bucket, Prefix):
-            yield {'Contents': [{'Key': key} for key in listed[Bucket] if key.startswith(Prefix)]}
-
-    class Client:
-        def get_paginator(self, name):
-            return Paginator()
-
-    buckets = {'home': storage.Bucket(name='home', bucket='bkt', prefix=''),
-               'part': storage.Bucket(name='part', bucket='bkt', prefix='part/', mode='ro')}
-    registry = serve.DatabaseRegistry.__new__(serve.DatabaseRegistry)
-    registry._storage = storage.Storage(buckets=buckets, default_name='home', legacy=False, site='s', store=tmp_path)
-    assert registry._s3_duckdb_keys(Client(), 'home') == {'G/a.duckdb'}
-    assert registry._s3_duckdb_keys(Client(), 'part') == {'P/b.duckdb'}
 
 
 def test_registry_locates_a_collection_in_its_named_bucket(tmp_path):

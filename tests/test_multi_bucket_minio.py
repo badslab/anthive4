@@ -353,3 +353,121 @@ def test_a_legacy_site_keeps_its_keys(world):
                                                  'old/_catalog/manifest.json'}
     status = site.run('bin/ops/ant-storage', 'status').stdout
     assert 'home' in status and 'no storage: block' in status
+
+
+# ── sharing a dataset between sites (phase 1) ──────────────────────────────────────
+
+
+def _reader_site(world: World, secret: str = ROOT_PASSWORD, name: str = 'read-site') -> Site:
+    """A site with its own bucket ``mine`` and the owner's bucket ``part`` read-only (with ``secret``)."""
+    block = (f"storage:\n  default_bucket: mine\n  buckets:\n    mine:\n"
+             + _bucket_block(world.server.endpoint, world.phys, 'mine')
+             + "    part:\n" + _bucket_block(world.server.endpoint, world.phys, 'part', 'ro').replace(
+                 f"secret_access_key: {ROOT_PASSWORD}", f"secret_access_key: {secret}"))
+    return _site(world.base, name, block, folder=f'{name}-{secret[:4]}')
+
+
+def _owner_shares(world: World) -> Site:
+    """part-site publishes PartG/ds with a duckdb and a .h5ad.mus and lets read-site copy it."""
+    part = world.part_site()
+    index = part.store / 'PartG' / 'index.md'
+    index.write_text(index.read_text().replace('---\n', '---\nbucket: part\n', 1))
+    md = part.store / 'PartG' / 'ds.md'
+    md.write_text(md.read_text().replace('version: 1.0.0\n', 'version: 1.0.0\nshare_with: [read-site]\n'))
+    (part.store / 'PartG' / 'ds.duckdb').write_bytes(b'duckdb-v1')
+    (part.store / 'PartG' / 'ds.h5ad.mus').write_text('access=internal\nagreement=vib\n')
+    part.run('bin/ops/ant-storage', 'init-bucket', 'part')
+    part.push()
+    return part
+
+
+def _scan_registry(site: Site, monkeypatch):
+    """ant-serve's registry scan of ``site`` against the real server (the harness of tests/test_ant_serve_copies)."""
+    from test_ant_serve_copies import _serve
+    import config
+    monkeypatch.setenv('ANTHIVE_CONFIG', str(site.config_path))
+    namespace = _serve()
+    registry = namespace.DatabaseRegistry.__new__(namespace.DatabaseRegistry)
+    registry.data_folder = site.store
+    registry._storage = storage.from_config(config.load_config(), site.store)
+    registry.connection_pool = type('Pool', (), {'unavailable': {}})()
+    registry._scan_artefacts = lambda: {}
+    registry._databases_all, registry._db_md_bases, registry._db_extra, registry._metadata_all = {}, {}, {}, {}
+    registry._scan_databases()
+    return registry
+
+
+def test_a_copied_dataset_is_served_from_the_owners_bucket_and_never_written(world, monkeypatch):
+    part = _owner_shares(world)
+    reader = _reader_site(world)
+    shared = reader.run('bin/ops/ant-share', 'copy', 'partg/ds', '--from', str(part.store), '--site', 'part-site',
+                        '--no-commit')
+    assert 'copied' in shared.stdout.lower() or shared.returncode == 0
+    copied_md = (reader.store / 'PartG' / 'ds.md').read_text()
+    assert 'source:' in copied_md and 'site: part-site' in copied_md and 'share_with' not in copied_md
+    assert not (reader.store / 'PartG' / 'ds.h5ad').exists()
+    assert 'bucket: part' in (reader.store / 'PartG' / 'index.md').read_text()
+    status = reader.run('bin/ops/ant-share', 'status')
+    assert 'available' in status.stdout and 'WARNING' not in status.stdout
+
+    registry = _scan_registry(reader, monkeypatch)
+    assert len(registry._databases_all) == 1, (registry._databases_all, registry._unavailable_all)
+    (db_id,) = registry._databases_all
+    assert registry._databases_all[db_id] == f's3://{world.phys}/part/PartG/ds.duckdb'
+    assert registry._unavailable_all == {} and registry._source_info[db_id]['site'] == 'part-site'
+    assert registry._source_info[db_id].get('deviations') in (None, [])
+
+    # every write path of the reader is refused and no object moves
+    everything = {'phys': world.snapshot(world.phys), 'ext': world.snapshot(world.ext)}
+    md_file = str(reader.store / 'PartG' / 'ds.md')
+    (reader.store / 'PartG' / 'ds.h5ad').write_bytes(b'a local file that must never be pushed')
+    pushed = reader.push().stdout
+    assert '[REFUSED] PartG/ds.h5ad: copied from site part-site' in pushed and 'Uploaded: 0' in pushed
+    refused = reader.run('bin/meta/ant-md', 'set', 'agreement=other', md_file, check=False)
+    assert refused.returncode != 0 and 'part-site' in (refused.stdout + refused.stderr)
+    merged = reader.run('bin/ingest/ant-merge-h5ad', md_file, check=False)
+    assert merged.returncode == 4 and 'copied from site part-site' in merged.stderr
+    from anthive_db import AnnotationWriter, AnnotationWriterError
+    with pytest.raises(AnnotationWriterError, match='copied from site part-site'):
+        AnnotationWriter(reader.store / 'PartG' / 'ds.duckdb', annotator='t', run_id='r')
+    assert {'phys': world.snapshot(world.phys), 'ext': world.snapshot(world.ext)} == everything
+    assert 'share_with' not in (reader.store / 'PartG' / 'ds.md').read_text()
+
+
+def test_the_reader_warns_when_the_owner_changes_data_or_terms(world, monkeypatch):
+    part = _owner_shares(world)
+    reader = _reader_site(world)
+    reader.run('bin/ops/ant-share', 'copy', 'partg/ds', '--from', str(part.store), '--site', 'part-site',
+               '--no-commit')
+
+    (part.store / 'PartG' / 'ds.duckdb').write_bytes(b'duckdb-v2-changed')
+    part.push()
+    deviations = lambda: [item['code'] for item in next(iter(  # noqa: E731
+        _scan_registry(reader, monkeypatch)._source_info.values())).get('deviations') or []]
+    assert deviations() == ['source_data_changed']
+
+    (part.store / 'PartG' / 'ds.h5ad.mus').write_text('access=internal\nagreement=other\n')
+    part.push()
+    assert set(deviations()) == {'source_data_changed', 'source_terms_changed'}
+    status = reader.run('bin/ops/ant-share', 'status')
+    assert 'source_data_changed' in status.stdout and 'source_terms_changed' in status.stdout
+    # the copy's own files did not change
+    assert 'agreement=vib' in (reader.store / 'PartG' / 'ds.h5ad.mus').read_text()
+
+
+def test_a_refused_read_key_lists_the_copy_as_unavailable(world, monkeypatch):
+    part = _owner_shares(world)
+    reader = _reader_site(world)
+    reader.run('bin/ops/ant-share', 'copy', 'partg/ds', '--from', str(part.store), '--site', 'part-site',
+               '--no-commit')
+    broken = _reader_site(world, secret='revoked-secret-value', name='read-site')
+    shutil.copytree(reader.store / 'PartG', broken.store / 'PartG')
+    registry = _scan_registry(broken, monkeypatch)
+    assert len(registry._databases_all) == 1, (registry._databases_all, registry._unavailable_all)
+    (db_id,) = registry._databases_all
+    assert registry._unavailable_all == {db_id: 'forbidden'}
+    assert registry.connection_pool.unavailable == {registry._databases_all[db_id]: 'forbidden'}
+    status = broken.run('bin/ops/ant-share', 'status')
+    assert 'UNAVAILABLE (forbidden)' in status.stdout
+    # the next scan with a working key finds it again
+    assert _scan_registry(reader, monkeypatch)._unavailable_all == {}

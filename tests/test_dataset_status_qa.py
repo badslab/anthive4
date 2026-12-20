@@ -424,7 +424,7 @@ def _mcp_tool(name: str, fake_get) -> Dict[str, Any]:
     import httpx
     tree = ast.parse(MCP_PATH.read_text())
     helpers = [n for n in tree.body if (isinstance(n, ast.FunctionDef)
-               and n.name in ('_count_text', '_reanalysis_mark', '_lineage_line', '_status_line', '_dataset_path'))
+               and n.name in ('_count_text', '_reanalysis_mark', '_lineage_line', '_held_by_line', '_status_line', '_dataset_path'))
                or (isinstance(n, ast.Assign) and any(getattr(t, 'id', None) == '_TIER_MEANINGS' for t in n.targets))]
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
     tool = next(n for n in ast.walk(main) if isinstance(n, ast.AsyncFunctionDef) and n.name == name)

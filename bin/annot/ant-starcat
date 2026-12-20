@@ -71,6 +71,7 @@ from anthive_db import AnnotationWriter, AnnotationWriterError   # type: ignore
 from config import get_config   # type: ignore
 from h5adstore import find_h5ad   # type: ignore
 import mus   # type: ignore
+import storage   # type: ignore
 
 
 # Hard-coded for the v1 catalog. If a v2 is added, lift these to CLI flags
@@ -381,6 +382,9 @@ def main() -> int:
     entry = find_h5ad(h5ad_root, args.db_id)
     if entry is None:
         sys.exit(f"ERROR: dataset {args.db_id!r} not found in {h5ad_root}")
+    _copied = storage.copy_refusal(entry.md_path)
+    if _copied:
+        sys.exit(f"ERROR: {entry.db_id}: {_copied}")
     print(f"=== {entry.db_id} ({entry.readable_id}) ===")
 
     # --- Pre-flight: organism, files, duckdb ---

@@ -354,7 +354,7 @@ def test_scan_logs_restricted_data_visible_without_login(serve, caplog, auth_mod
 
 def test_cache_version_bumped_and_metadata_keys_present():
     source = (REPO_ROOT / 'bin' / 'api' / 'ant-serve').read_text()
-    assert '_METADATA_CACHE_VERSION = 11' in source
+    assert '_METADATA_CACHE_VERSION = 12' in source
     assert "**dataset_status_lib.status_summary(ann, agreements=_dataset_status_lists()[0]," in source
     assert "internal_agreements=_dataset_internal_agreements())" in source
 
@@ -367,7 +367,7 @@ MCP_PATH = REPO_ROOT / 'bin' / 'api' / 'ant-mcp'
 def _mcp_search(calls: List[Dict[str, Any]], databases: List[Dict[str, Any]]):
     tree = ast.parse(MCP_PATH.read_text())
     helpers = [n for n in tree.body if (isinstance(n, ast.FunctionDef)
-                                        and n.name in ('_count_text', '_reanalysis_mark', '_lineage_line',
+                                        and n.name in ('_count_text', '_reanalysis_mark', '_lineage_line', '_held_by_line',
                                                        '_status_line'))
                or (isinstance(n, ast.Assign) and any(getattr(t, 'id', None) == '_TIER_MEANINGS' for t in n.targets))]
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')

@@ -121,21 +121,8 @@ def site_identity(cfg: Optional[Dict[str, Any]] = None, store: Optional[Path] = 
 
 
 def _dataset_md(store: Path, rel_parts: List[str]) -> Optional[Path]:
-    """The dataset ``.md`` a store file belongs to (``<stem>.<suffixes>`` next to ``<stem>.md``, or an archived
-    version below ``_versions/<stem>/``), or None."""
-    if '_versions' in rel_parts[:-1]:
-        index = rel_parts.index('_versions')
-        if index + 1 < len(rel_parts):
-            candidate = store.joinpath(*rel_parts[:index], rel_parts[index + 1] + '.md')
-            return candidate if candidate.is_file() else None
-        return None
-    folder = store.joinpath(*rel_parts[:-1])
-    pieces = rel_parts[-1].split('.')
-    for count in range(len(pieces) - 1, 0, -1):
-        candidate = folder / ('.'.join(pieces[:count]) + '.md')
-        if candidate.is_file():
-            return candidate
-    return None
+    """The dataset ``.md`` a store file belongs to (``storage.dataset_md_of``), or None."""
+    return storage_module.dataset_md_of(store.joinpath(*rel_parts))
 
 
 # ── the gate ────────────────────────────────────────────────────────────────────

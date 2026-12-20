@@ -64,6 +64,19 @@ def resolve_db_id(target: str, store_root: Path) -> Optional[str]:
     return None
 
 
+def copied_refusal(db_id: Optional[str], store_root: Path) -> Optional[str]:
+    """``copied from site <x>; change it there`` when ``db_id`` is a dataset copied from another site."""
+    if db_id is None:
+        return None
+    import storage  # noqa: PLC0415
+    from h5adstore import iter_catalog_entries  # noqa: PLC0415
+
+    for entry in iter_catalog_entries(store_root, include_inactive=True):
+        if entry.db_id == db_id:
+            return storage.copy_refusal(entry.md_path)
+    return None
+
+
 def build_command(db_id: Optional[str]) -> List[str]:
     """The watcher command for one dataset (all pending datasets when None)."""
     command = [str(WATCHER), 'merge-pending', '--now']
@@ -108,6 +121,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     print('ant-merge-h5ad now runs the versioned merge (ant ingest-watch merge-pending --now).')
     exit_code = 0
     for db_id in db_ids:
+        refusal = copied_refusal(db_id, store_root) if db_id is not None else None
+        if refusal:
+            print(f'ERROR: {db_id}: {refusal}', file=sys.stderr)
+            return 4
         command = build_command(db_id)
         if args.dry_run:
             print('would run: ' + ' '.join(command))

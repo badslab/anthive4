@@ -121,11 +121,16 @@ def _parse_value(field: str, raw: str) -> VocValue:
 
 def parse_mus_file(path: Path) -> Annotation:
     """Parse one `.env` or `.h5ad.mus` file. Returns empty dict if missing."""
-    out: Annotation = {}
     path = Path(path)
     if not path.exists():
-        return out
-    for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+        return {}
+    return parse_mus_text(path.read_text(encoding='utf-8', errors='replace'))
+
+
+def parse_mus_text(text: str) -> Annotation:
+    """Parse the text of a `.env` or `.h5ad.mus` file (for a sidecar read from a bucket)."""
+    out: Annotation = {}
+    for line in text.splitlines():
         line = line.rstrip()
         if not line or line.lstrip().startswith('#'):
             continue
