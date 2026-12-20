@@ -90,8 +90,9 @@ also comes up with a completely empty store (`/api/health` answers
 reported itself unhealthy without any dataset, and `ant-stack up` stopped
 with `container ...-api-1 is unhealthy` before the web site started. To try
 the software with some data, put at least one dataset of your own in the store (an `.h5ad` with log-normalised `X` plus
-its `.md`, converted with `ant convert`; see the table in "Everyday tasks"
-and `doc/DATASET_INGESTION.md`). Keep `genesetstore`, `library` and
+its `.md` and the collection's `index.md`, converted with `ant convert`; see
+"Convert your own .h5ad" under "Everyday tasks" for minimal examples of both
+files, and `doc/DATASET_INGESTION.md`). Keep `genesetstore`, `library` and
 `library_index` at `null` and `s3.enabled: false`. The site then shows the
 login page and your dataset, with empty gene set and paper pages.
 
@@ -557,8 +558,97 @@ Run these from `/srv/anthive/anthive4`.
 | change a setting | edit `site.yaml`, then `bin/ops/ant-stack check` and `bin/ops/ant-stack up` (see "After editing site.yaml") |
 | stop everything | `bin/ops/ant-stack down` (keeps data, users and settings) |
 | start again | `bin/ops/ant-stack up` |
-| convert my own .h5ad | put it in a collection folder with its `.md`, then `bin/ops/ant-stack ingest -- ant convert /srv/anthive/h5adstore/MyStudy/file.h5ad`, then `bin/ops/ant-stack restart api` (or, as an admin, `POST /api/admin/rescan`) so the api lists it |
+| convert my own .h5ad | put it in a collection folder with an `index.md` and its own `.md` (minimal examples in "Convert your own .h5ad" below), then `bin/ops/ant-stack ingest -- ant convert /srv/anthive/h5adstore/MyStudy2026/my_dataset.h5ad`, then `bin/ops/ant-stack restart api` (or, as an admin, `POST /api/admin/rescan`) so the api lists it |
 | publish uploaded papers | `bin/ops/ant-stack publish-library` (better: from a timer, see "Let people add papers"; S3 keys only on the host: `--s3-host-config <path>`) |
+
+### Convert your own .h5ad
+
+The `.h5ad` must hold log-normalised expression in `X`, raw counts in
+`layers['counts']`, gene symbols as the `var` index and at least one
+embedding such as `obsm['X_umap']` (`doc/H5AD_INGESTION_SPEC.md`). Put it in
+a collection folder of the store with two text files next to it:
+
+```
+/srv/anthive/h5adstore/MyStudy2026/
+  index.md                 the collection
+  my_dataset.h5ad          your data
+  my_dataset.md            what to convert and serve (same basename as the .h5ad)
+  my_dataset.h5ad.mus      optional: organism, tissue, ..., access
+```
+
+Copies of these files are in `doc/examples/MyStudy2026/` of the code; a test
+converts and serves them, so the keys below are the ones the code reads.
+
+`index.md`, one per collection folder:
+
+```yaml
+---
+group: MyStudy2026               # the folder name, exactly
+group_id: MS6                    # 3 characters, unique in the store; dataset ids are <group_id>/<id>
+paper_title: Microglia states in my own study   # or doi:
+year: 2026
+authors:                         # or first_author:
+  - Doe, Jane
+default_dataset: my_dataset      # basename of the dataset the collection opens with
+---
+
+# MyStudy2026
+
+Free text about the study, shown on the collection page.
+```
+
+`my_dataset.md`, one per dataset. The `*_include` lists name what
+`ant convert` copies from the `.h5ad`; anything not listed is left out, so
+list every obs column you want to see in the browser:
+
+```yaml
+---
+id: MYD                          # short id, unique in the collection (the dataset id becomes MS6/MYD)
+title: Microglia, my own study   # shown in the web UI
+version: 1.0.0
+default_layer: X                 # the layer expression plots and gene stats use
+layers_include: [X, counts]      # matrices to convert: X (log-normalised), counts (raw); never empty
+obsm_include: [X_umap]           # embeddings (obsm keys) to convert
+obscat_include: [cell_type, donor_id, sample]   # categorical obs columns to serve
+obsnum_include: [n_counts, pct_mito]            # numeric obs columns to serve
+---
+
+Free text about the dataset, shown on its page.
+```
+
+`my_dataset.h5ad.mus` (optional; `KEY=VALUE` lines with values from the mus
+vocabulary). Without it the dataset still converts and is served, but has no
+organism or tissue, and counts as internal:
+
+```
+# Experimental annotation of my_dataset.h5ad: KEY=VALUE, one per line,
+# values from the mus vocabulary (lib/_mus_vocab.yaml). ant convert does not
+# need this file; the api reads organism, tissue, ... and access from it.
+organism=human
+tissue=prefrontal cortex
+cell_type=microglial cell
+technology=10x_chromium_3p_v3
+suspension_type=nucleus
+source=internal
+# internal: only signed-in users see the dataset. public: everyone.
+access=internal
+```
+
+On `auth.mode: none` an internal dataset is hidden from everyone (with the
+default `auth.internal_requires_auth: true`, see "Internal datasets"); write
+`access=public` there. `agreement=` and `owner=`
+go in the same file ("Dataset status: agreements and owners"). A
+`disease_basis:` line in the `.md` is needed only when the `.md` also has an
+`api:` section that publishes the `ant_disease` facet; a minimal dataset has
+neither. `id` may be left out (a 3-character id is generated from the file
+name), but then a renamed file gets a new id, and every link to it breaks.
+
+Since 2.54.0 `ant convert` refuses an `.md` whose `layers_include` is
+missing or empty while the `.h5ad` has `X` or layers (before, it built a
+dataset without expression and every expression query on it failed with a
+500). Add the list, or pass `--include-layer X` for one run; `--allow-no-layers`
+builds a dataset without expression on purpose, and the api then answers its
+expression queries with `409 no_expression_layers`.
 
 ### Users and groups
 
@@ -1566,7 +1656,7 @@ Read every entry between your current version (top-right of the site, or
 | **2.52.1** | Fixes from the 2.52.0 scratch check. (1) `ant-stack check` really probes the registry of sites: its script header lacked boto3, so on a host the probe never ran and `check` warned `[shared_registry_unreadable]` ("No module named 'boto3'") on every S3 site and could not see a taken site id. (2) `ant shared drop-own-copy` ran only inside the container: on a host it failed with "No module named 'numpy'"; it now reads the deposits database directly. | Same as 2.52.0. A site already on 2.52.0: check out v2.52.1, set `images.tag: 2.52.1`, `pull`, `check`, `up`. |
 | **2.52.2** | (1) `auth.smtp.subject` sets the subject of every mail Authelia sends (default `[Anthive] {title}`), so sites that send from one mailbox can be told apart, for example `[Anthive intern] {title}`; `check` advises `[smtp_subject_no_title]` when `{title}` is missing. (2) The front door shows an animated ant logo (a still frame with reduced motion); every other page keeps the static logo. | None. To use the new subject: set `auth.smtp.subject` in `site.yaml`, `check`, `up` (Authelia reads it at start). |
 | **2.53.0** | Dataset status (see "Dataset status: agreements and owners"): every dataset shows whether it is private or public, the agreement the data is held under and the lab that owns it, on its page, its collection and `/collections`, with filters in the API and the MCP server. (1) New optional keys `anthive.dataset_agreements` and `anthive.dataset_owners` in `site.yaml`; each replaces the default list. (2) `check` fails `[restricted_data_public]` when a dataset with a restricted agreement (Synapse, VIB, KU Leuven, MTA, or one the site does not list) is public, and `[restricted_data_anonymous]` when restricted datasets would be visible without a login (`internal_requires_auth: false`); a site without logins that hides its private datasets only gets advice. (3) Deposits without `agreement=` or `owner=` in the sidecar are held for an admin. (4) The technology vocabulary has `10x_flex`. (5) Shared bucket fixes from an end-to-end check of two prefixed sites and a root site: `ant ingest prune --include-catalog-orphans` no longer deletes artefact files or the S3 copies of catalogued datasets that are not local (priority mode, inactive datasets), and clears its ledger; `ant shared gc` never sweeps a deeper shared folder; a detach never replaces a newer own file with an older shared copy; uploads refuse keys below `_shared/` or another site's prefix; `check` fails `[shared_catalog_prefix_taken]` when `datasets.catalog_prefix` lies at or below another registered site's prefix. | `ant-stack check`: fix any `[restricted_data_public]` dataset (set `access: internal` or correct its agreement) before `up`. Add your own labs to `anthive.dataset_owners` if they are not in the default list. Then `ant-stack pull`, `ant-stack up`. |
-| **2.54.0** | Access tier and PI (see "Dataset status: agreements and owners"): every dataset and collection shows one of three badges, Public, Internal or Private, with the PI (the owner lab) next to it, in the web UI, the API (`access_tier`, filter `access_tier=`) and the MCP server. Internal means private data under one of the site's in-house agreements or an open one; Private means private data under any other agreement or with no agreement. New optional key `anthive.dataset_internal_agreements` in `site.yaml` (default `[vib, kuleuven]`; it replaces the default list). The old `/collections?vis=` links still work. | If your lab's own data uses an agreement other than `vib` or `kuleuven`, list your in-house agreements under `anthive.dataset_internal_agreements`; otherwise those datasets read Private. Then `ant-stack pull`, `ant-stack up`. |
+| **2.54.0** | Access tier and PI (see "Dataset status: agreements and owners"): every dataset and collection shows one of three badges, Public, Internal or Private, with the PI (the owner lab) next to it, in the web UI, the API (`access_tier`, filter `access_tier=`) and the MCP server. Internal means private data under one of the site's in-house agreements or an open one; Private means private data under any other agreement or with no agreement. New optional key `anthive.dataset_internal_agreements` in `site.yaml` (default `[vib, kuleuven]`; it replaces the default list). The old `/collections?vis=` links still work. Also: `ant convert` refuses an `.md` without `layers_include` when the `.h5ad` has expression (`--allow-no-layers` to build one without on purpose), and expression queries on a dataset without layers answer 409 `no_expression_layers` instead of a 500; `ant-stack check` prints the id in brackets on PROBLEM lines as on WARNING lines; `ant-stack pull` no longer offers to remove `:latest` or other tags of the image the site uses. | If a script of yours runs `ant convert` on an `.md` without `layers_include`, add the list (see "Convert your own .h5ad"). If your lab's own data uses an agreement other than `vib` or `kuleuven`, list your in-house agreements under `anthive.dataset_internal_agreements`; otherwise those datasets read Private. Then `ant-stack pull`, `ant-stack up`. |
 
 #### Upgrading to 2.41.0
 
@@ -1772,8 +1862,12 @@ datasets without a login (`auth.internal_requires_auth: false`), and fails
 data stay out of sight, but they sit on a public website. On `auth.mode: basic`
 it warns (`restricted_data_shared_logins`): everyone with a shared password
 sees the data, so the agreement must cover all of them. A `dataset_agreements`
-that is not a mapping or a `dataset_owners` that is not a list fails `check`
-(`dataset_status_config`). At every start and rescan the api logs a warning
+that is not a mapping fails `check` (`dataset_status_config`), and so does a
+`dataset_owners` that is neither a list nor a comma-separated string
+(`dataset_owners: "de_strooper, smith_lab"` is read as two owners). `check`
+prints the id in brackets on each line, for problems and warnings alike:
+`PROBLEM  [restricted_data_public] ...`, `WARNING  [restricted_data_shared_logins] ...`
+(since 2.54.0; before, only the WARNING lines showed it). At every start and rescan the api logs a warning
 when restricted datasets sit on a site without login or with
 `internal_requires_auth: false`, and an error for each restricted dataset with
 `access: public`.

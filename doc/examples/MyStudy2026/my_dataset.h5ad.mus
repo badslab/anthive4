@@ -1,0 +1,11 @@
+# Experimental annotation of my_dataset.h5ad: KEY=VALUE, one per line,
+# values from the mus vocabulary (lib/_mus_vocab.yaml). ant convert does not
+# need this file; the api reads organism, tissue, ... and access from it.
+organism=human
+tissue=prefrontal cortex
+cell_type=microglial cell
+technology=10x_chromium_3p_v3
+suspension_type=nucleus
+source=internal
+# internal: only signed-in users see the dataset. public: everyone.
+access=internal

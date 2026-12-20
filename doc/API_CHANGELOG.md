@@ -50,6 +50,17 @@ can add the field and the filter; older clients keep working and ignore them.
   starts with the tier and its meaning, then the PI (the owner lab), then the agreement.
 * Config: `dataset_internal_agreements` (default `[vib, kuleuven]`), env
   `ANTHIVE_DATASET_INTERNAL_AGREEMENTS`.
+* Fix: an expression query (`/cells` with genes, `/gene_stats`, the plot routes with a gene, `/pseudobulk`,
+  `/gene-variance-by-facet`, ...) on a dataset converted without any layer answers
+  `409 {"error": "no_expression_layers", "detail": "dataset has no expression layers: ..."}` instead of a 500
+  (a DuckDB catalog error behind a scrubbed `Internal server error`). A layer the dataset lacks, on a dataset
+  that has others, answers `400 {"error": "unknown_layer", "detail": "layer 'x' is not in this dataset
+  (available: X, counts)"}` where it was a 500; routes that already checked the layer keep their status
+  (`/pseudobulk` 404, `/gene-variance-by-facet` 400). Obs-only calls on such a dataset (`/cells` without genes,
+  `/info`) work as before. Clients need no change; a client that retried 500s should not retry these.
+* `ant convert` refuses an `.md` with a missing or empty `layers_include` when the `.h5ad` has `X` or layers
+  (exit 1, nothing written); `--allow-no-layers` builds such a dataset on purpose. Not a REST change, listed
+  here because it is how a dataset without layers came to be served.
 
 ## 2.53.0 (2026-12-20): dataset status (visibility, agreement, owner)
 
