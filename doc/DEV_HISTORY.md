@@ -453,6 +453,29 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
   `_METADATA_CACHE_VERSION` unchanged (12). Tests: `tests/test_ant_sync_copies.py`,
   `tests/test_keyless_copies_minio.py`, additions to `tests/test_share.py`, `tests/test_ant_serve_copies.py`,
   `tests/test_ant_stack_storage.py`.
+- Fixes from the scratch-site release check of the keyless flow (2026-12-20):
+  - `ant share copy` crashed on every host with `ModuleNotFoundError: numpy`: `share._find_md` went through
+    `dataset_deposit` (-> `ingest_pipeline` -> `ingest_md_fill`, numpy), and the ant-share header lists boto3
+    and pyyaml. Containers have numpy, so no test saw it; the same class of fault as the 2.52.1 finding above.
+    The rule moved to `ingest_versions.find_dataset_md`. `tests/test_script_import_closure.py` now runs the
+    keyless host paths of ant-share, ant-sync, ant-storage and ant-stack's copied check in a child interpreter
+    that refuses every package the tool's header leaves out (`tests/script_import_closure.py`), and fails on any
+    refused import from repository code, also one a try/except swallows.
+  - One revoked read key of an owner's bucket stopped the whole hourly pull with a traceback (`_listed`). In
+    `pull` a bucket whose listing fails with a ClientError or BotoCoreError is skipped with one `[ERROR] bucket`
+    line and exit 1; a read-only bucket no local collection names is not listed. Other commands still stop.
+  - An owner change of a copy the reader already held was silent at pull time. A held file now gets one HEAD of
+    the owner's object; a change prints `[CHANGED]` (advice, exit 0, `changed at the owner=N`), a HEAD error is
+    an `[ERROR]` that keeps the file.
+  - `bucket_prefix_not_allowed` and `bucket_shared_physical` named only the first entry. The rule is
+    `storage.physical_bucket_findings`, shared by ant-stack (`SiteProblems`, every entry, exit 2) and
+    `ant storage check` / `status` (a keyless site's buckets live only in the host config).
+  - `ant-stack check` said nothing about copies on a keyless site; it reads `<state_dir>/share_status.json` now
+    (`share_status_missing`, `share_status_stale`, `share_status_unreadable`, the deviations as advice).
+  - The guide sent keyless admins to `ant-stack ingest -- ant share ...` (fails without buckets), listed an
+    `api_url` for a tools listener a keyless site never has, and restarted the api from cron without `--site`
+    and every hour. New `ant sync pull --placed-marker FILE`; the cron job restarts the api only when the file
+    is there.
 
 ## ant-serve (from bin/api/CLAUDE.md)
 

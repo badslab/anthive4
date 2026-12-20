@@ -329,7 +329,8 @@ s3:
 # `check` and `up` refuse a prefix (bucket_prefix_not_allowed) and two names for one physical bucket at one
 # endpoint (bucket_shared_physical). A site whose containers hold no S3 key leaves storage: out, sets
 # s3.enabled: false and names its buckets in a host-side anthive.yaml (doc/DEPLOY_CONTAINERS.md "Keyless
-# containers (host-side sync)").
+# containers (host-side sync)"); it runs `ant storage` and `ant share` on the host with that config, never
+# through `ant-stack ingest`.
 # storage:
 #   default_bucket: lab
 #   buckets:
