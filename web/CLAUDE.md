@@ -663,6 +663,18 @@ user can claim any identity, which is only acceptable on a single-user host.
   "lab-generated" (`_SOURCE_WORDS`). Labels: `agreement_label` (`_AGREEMENT_LABELS`), `owner_label`. Help: topic
   `dataset-status` with child `dataset-status-agreement`, glossary `access-tier`, `tier-public`, `tier-internal`,
   `tier-private`, `pi`, `dataset-status`. Tests: `tests/test_web_dataset_status.py`.
+- **Copied and unavailable datasets (multi-bucket, doc/DESIGN_multi_bucket.md).** `dataset_status(db)['source']`
+  (`copied_source` in browser.py) reads the API fields `served_from` (`{site}`, absent on a site's own datasets),
+  `available` (absent = true), `unavailable_reason` (`missing`, `unreachable`, `forbidden`) and, for admins only,
+  `data_location` (`bucket`, `mode` rw/ro, `source_deviations`). Macros `source_badge` ("from <site>", `.src-badge`)
+  and `unavailable_badge` (`.na-badge`) in `_macros.html`; both are click/Enter bubbles that link to the help topic
+  `copied-datasets` (`data-help-topic`, link text from `data-help-label`). Places: dataset `#ds-source` /
+  `#ds-unavailable-badge` next to the tier badge and PI chip, collection table name cell (small). An unavailable dataset
+  page shows `#ds-unavailable`, drops the visualize menu and notebook button and hides the data tabs and panels by CSS
+  (description, caveats, papers, journal stay). Admins get the collapsed `#ds-location` block with bucket, mode and one
+  plain sentence per deviation code (`DEVIATION_TEXT`). The web UI has no annotate, rescore or obs-column controls on
+  the dataset page (the admin editor only edits the `.md` and `.h5ad.mus`, which a copy may edit), so nothing else is
+  hidden on copies; keep it that way or hide on `status.source.site`. Tests: `tests/test_web_copied_datasets.py`.
 - **dataset.html top layout (2026-06):** breadcrumb → **`.id-strip`** (copy-paste
   ids: data_project · group_id · dataset_id · db_id, each `user-select:all`, hover
   explains; admin **`.id-edit`** ✎ at the right) → **`.ds-prov`** provenance row

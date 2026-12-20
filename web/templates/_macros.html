@@ -311,6 +311,23 @@
 {%- endif -%}
 {%- endmacro %}
 
+{# "from <site>" and "unavailable" badges (doc/DESIGN_multi_bucket.md, "What users, admins and clients see"). `source` is
+   dataset_status(db).source from browser.py. The text is always shown; a click, tap or Enter opens the plain-words
+   meaning with a link to the help topic copied-datasets (base.html bubble, SELECTOR includes .src-badge, .na-badge).
+   source_badge(source, small=False, id=None): nothing for a dataset of this site.
+   unavailable_badge(source, small=False, id=None): nothing for a dataset that can be read. #}
+{% macro source_badge(source, small=False, id=None) -%}
+{%- if source and source.site -%}
+<span class="src-badge{{ ' src-sm' if small }}"{% if id %} id="{{ id }}"{% endif %} title="{{ source.site_tip }}" data-help-topic="copied-datasets" data-help-label="What a dataset from another site is">from {{ source.site }}</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro unavailable_badge(source, small=False, id=None) -%}
+{%- if source and not source.available -%}
+<span class="na-badge{{ ' na-sm' if small }}"{% if id %} id="{{ id }}"{% endif %} title="{{ source.unavailable_tip }}" data-help-topic="copied-datasets" data-help-label="What unavailable means">unavailable</span>
+{%- endif -%}
+{%- endmacro %}
+
 {# col_label(name): display transform for obs column names.
 
    facet (ant_*) columns render as a bold stripped label plus a subdued

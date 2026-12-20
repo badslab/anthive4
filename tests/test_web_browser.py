@@ -7796,7 +7796,7 @@ def test_fx_assets_show_replication_v2_wording():
 
 def test_info_bubble_script_makes_hover_text_reachable():
     text = open(browser.__file__.replace("browser.py", "templates/base.html"), encoding="utf-8").read()
-    assert ".info-pop" in text and "SELECTOR = '.info, .fx-pill, .tier-badge, .pi-chip'" in text and "'tabindex', '0'" in text
+    assert ".info-pop" in text and "SELECTOR = '.info, .fx-pill, .tier-badge, .pi-chip, .src-badge, .na-badge'" in text and "'tabindex', '0'" in text
 
 
 def test_help_explains_replication_v2(client):

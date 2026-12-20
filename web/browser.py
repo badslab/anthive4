@@ -1263,6 +1263,52 @@ TIER_TIPS = {
 PI_TIP = 'The PI whose lab owns this data and answers for it on this site.'
 PI_UNKNOWN_TIP = ('No PI is recorded for this data yet. Ask the site admin before you use it outside this site.')
 
+# Multi-bucket sites (doc/DESIGN_multi_bucket.md): `served_from` ({'site': ...}) is present only on a dataset copied
+# from another site; `available` is absent for true; `unavailable_reason` is missing, unreachable or forbidden.
+UNAVAILABLE_TEXT = {
+    'missing': 'The data files of this dataset were not found where they should be.',
+    'unreachable': 'The storage that holds the data files of this dataset cannot be reached right now.',
+    'forbidden': 'This site is not allowed to read the data files of this dataset.',
+}
+UNAVAILABLE_FALLBACK = 'The data files of this dataset cannot be read right now.'
+DEVIATION_TEXT = {code: Markup(text) for code, text in {
+    'source_data_changed': 'The owning site changed the data after this copy was made, so you may be looking at '
+                           'older data. Copy again with <code>ant share copy --update</code> if you want the current data.',
+    'source_terms_changed': 'The owning site changed the terms this dataset is held under (agreement, owner, licence '
+                            'or access). Check them, and copy again with <code>ant share copy --update</code> if you want its terms.',
+    'source_annotation_differs': 'The annotation here (organism, tissue, cell type and so on) differs from the '
+                                 "owning site's, possibly because it was edited here. For information only; copy "
+                                 "again with <code>ant share copy --update</code> if you want the owner's annotation.",
+}.items()}
+
+
+def copied_from_site(db: Dict[str, Any]) -> str:
+    """The site that holds a copied dataset's data (`served_from.site`), '' for a dataset of this site."""
+    served_from = db.get('served_from')
+    return _status_text(served_from.get('site')) if isinstance(served_from, dict) else ''
+
+
+def copied_source(db: Dict[str, Any]) -> Dict[str, Any]:
+    """What the badges of one dataset need: the owning site, availability and the admin-only data location."""
+    site = copied_from_site(db)
+    available = db.get('available') is not False
+    reason = _status_text(db.get('unavailable_reason')).lower() if not available else ''
+    location = db.get('data_location') if isinstance(db.get('data_location'), dict) else None
+    return {
+        'site': site,
+        'site_tip': (f'The data of this dataset are held and maintained by site {site}. This site shows a copy of '
+                     'its description, so the dataset cannot be annotated or changed here.') if site else '',
+        'available': available,
+        'unavailable_reason': reason,
+        'unavailable_tip': UNAVAILABLE_TEXT.get(reason, UNAVAILABLE_FALLBACK) if not available else '',
+        'location': ({
+            'bucket': _status_text(location.get('bucket')),
+            'mode': _status_text(location.get('mode')),
+            'deviations': [{'code': code, 'text': DEVIATION_TEXT.get(code) or str(code)}
+                           for code in (location.get('source_deviations') or [])],
+        } if location else None),
+    }
+
 
 def _status_text(value: Any) -> str:
     """One trimmed string from a status field (a list is joined)."""
@@ -1336,6 +1382,7 @@ def dataset_status(db: Dict[str, Any]) -> Dict[str, Any]:
         'owner_label': owner_label(owner),
         'owner_tip': ('The lab that answers for this data on this site.' if owner
                       else 'The lab that answers for this data on this site is not recorded yet.'),
+        'source': copied_source(db),
     }
 
 

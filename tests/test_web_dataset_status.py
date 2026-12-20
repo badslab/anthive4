@@ -190,7 +190,7 @@ def test_base_page_carries_the_js_twin_and_the_palette(client):
     for token in ('--tier-public-ink', '--tier-internal-ink', '--tier-private-ink', '--tier-pi-unknown-bg'):
         assert token in html
     # the tooltip bubble opens on the badges and links the help topic
-    assert "SELECTOR = '.info, .fx-pill, .tier-badge, .pi-chip'" in html
+    assert "SELECTOR = '.info, .fx-pill, .tier-badge, .pi-chip, .src-badge, .na-badge'" in html
     assert "'/help#' + topic" in html and 'What Public, Internal and Private mean' in html
 
 
