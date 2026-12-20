@@ -312,3 +312,93 @@ def test_a_legacy_site_without_storage_scans_as_before(tmp_path):
     registry._databases_all, registry._db_md_bases, registry._db_extra = {}, {}, {}
     registry._scan_databases()
     assert set(registry._databases_all) == {'OWN/LOC'} and registry._unavailable_all == {}
+
+
+# ── keyless containers: deviations from the host's status file ───────────────────
+
+
+def _status_file(path: Path, deviations=(), probe='ok', checked_at=None) -> Path:
+    from datetime import datetime, timezone
+    row = share.CopyStatus(rel_md='Copied/cop.md', source=SOURCE, probe=share.Probe(probe),
+                           deviations=[share.Deviation(code, f'{code} text') for code in deviations])
+    share.write_status_file(path, [row], 'anthive', now=checked_at or datetime.now(timezone.utc))
+    return path
+
+
+def _keyless(store: Path, client: Any, monkeypatch, status_path: Path) -> Any:
+    monkeypatch.setenv('ANTHIVE_SHARE_STATUS_FILE', str(status_path))
+    (store / 'Copied' / 'cop.duckdb').write_bytes(b'pulled by the host')
+    registry = _registry(store, client)
+    registry._storage = storage.Storage(buckets={}, default_name='', legacy=True, site='anthive', store=store)
+    registry._scan_databases()
+    return registry
+
+
+def test_a_keyless_site_takes_the_deviations_of_its_copies_from_the_host_status(world, tmp_path, monkeypatch):
+    store, client = world
+    status = _status_file(tmp_path / 'share_status.json', deviations=['source_data_changed'])
+    registry = _keyless(store, client, monkeypatch, status)
+    assert registry._databases_all['COP/COP'] == str(store / 'Copied' / 'cop.duckdb')
+    assert registry._unavailable_all == {} and client.calls == []           # no bucket is asked
+    location = registry.data_location('COP/COP')
+    assert [item['code'] for item in location['source_deviations']] == ['source_data_changed']
+    assert location['source_check']['from'] == 'host' and location['source_check']['probe'] == 'ok'
+    assert location['source_check']['checked_at'].endswith('Z')
+    namespace = _serve(registry=registry)
+    admin, anonymous = types.SimpleNamespace(admin=True), types.SimpleNamespace(admin=False)
+    row = {'id': 'COP/COP'}
+    assert namespace._with_data_location(admin, 'COP/COP', row)['data_location']['source_check']['from'] == 'host'
+    assert namespace._with_data_location(anonymous, 'COP/COP', row) == row
+    metadata = {'COP/COP': {'title': 'A copy'}}
+    registry._apply_availability(metadata)
+    assert metadata['COP/COP'] == {'title': 'A copy', 'served_from': {'site': 'intern'}, 'available': True}
+
+
+def test_a_changed_status_file_shows_without_a_rescan(world, tmp_path, monkeypatch):
+    store, client = world
+    status = _status_file(tmp_path / 'share_status.json')
+    registry = _keyless(store, client, monkeypatch, status)
+    assert registry.data_location('COP/COP')['source_deviations'] == []
+    registry.HOST_STATUS_RECHECK_SECONDS = 0
+    _status_file(status, deviations=['source_terms_changed'], probe='ok')
+    import os
+    os.utime(status, ns=(status.stat().st_atime_ns, status.stat().st_mtime_ns + 10 ** 9))
+    assert [item['code'] for item in registry.data_location('COP/COP')['source_deviations']] == ['source_terms_changed']
+    status.unlink()
+    location = registry.data_location('COP/COP')
+    assert location['source_deviations'] == [] and 'source_check' not in location
+
+
+@pytest.mark.parametrize('content', ['{not json', '{"format": "anthive.share_status/1", "checked_at": "x"}'])
+def test_an_unusable_status_file_is_ignored_with_one_log_line(world, tmp_path, monkeypatch, caplog, content):
+    store, client = world
+    status = tmp_path / 'share_status.json'
+    status.write_text(content)
+    with caplog.at_level(logging.WARNING, logger='test-ant-serve-copies'):
+        registry = _keyless(store, client, monkeypatch, status)
+        registry.data_location('COP/COP')
+        registry._scan_databases()
+    assert set(registry._databases_all) == {'COP/COP', 'OWN/LOC'}
+    assert registry.data_location('COP/COP') == {'source_deviations': []}
+    assert sum('share status file' in record.getMessage() for record in caplog.records) == 1
+
+
+def test_a_stale_status_file_is_ignored(world, tmp_path, monkeypatch, caplog):
+    from datetime import datetime, timedelta, timezone
+    store, client = world
+    old = datetime.now(timezone.utc) - share.STATUS_MAX_AGE - timedelta(hours=1)
+    status = _status_file(tmp_path / 'share_status.json', deviations=['source_data_changed'], checked_at=old)
+    with caplog.at_level(logging.WARNING, logger='test-ant-serve-copies'):
+        registry = _keyless(store, client, monkeypatch, status)
+    assert registry.data_location('COP/COP') == {'source_deviations': []}
+    assert any('stale' in record.getMessage() for record in caplog.records)
+
+
+def test_a_site_that_probes_ignores_the_status_file(world, tmp_path, monkeypatch):
+    store, client = world
+    monkeypatch.setenv('ANTHIVE_SHARE_STATUS_FILE',
+                       str(_status_file(tmp_path / 'share_status.json', deviations=['source_terms_changed'])))
+    registry = _scan(store, client)
+    location = registry.data_location('COP/COP')
+    codes = [item['code'] for item in location['source_deviations']]        # this scan's own probe
+    assert 'source_terms_changed' not in codes and 'source_check' not in location

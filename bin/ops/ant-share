@@ -18,12 +18,14 @@ Usage::
 
     ant share copy GROUP_ID/FILE_ID --from <owner store> [--site OWNER] [--dry-run] [--no-commit]
     ant share copy --update GROUP_ID/FILE_ID --from <owner store> [--replace] [--dry-run] [--no-commit]
-    ant share status [--offline]
+    ant share status [--offline] [--write-status [PATH]]
 
 ``copy --update`` shows the diff, keeps this site's presentation fields (title, description, caveats, api,
 top_cat, default layer) unless ``--replace`` is given, takes a new ``bucket:`` from the owner and keeps a
 stricter ``access``. ``status`` lists the copies with the reader's problems and the deviations from the owner's
-files in the bucket. Exit 1 on a refused copy or a problem.
+files in the bucket. ``--write-status`` also writes them as JSON (atomically) for ant-serve on a site whose
+containers hold no S3 key (default path ``share_status_file``, ``<state_dir>/share_status.json``; doc/
+DEPLOY_CONTAINERS.md "Keyless containers"). Exit 1 on a refused copy or a problem.
 """
 from __future__ import annotations
 
@@ -105,7 +107,18 @@ def cmd_status(args: argparse.Namespace) -> int:
     if store is None or not store.is_dir():
         print(f'ERROR: no store at {store}', file=sys.stderr)
         return 2
+    if args.write_status is not None and args.offline:
+        print('ERROR: --write-status needs the probe; leave out --offline', file=sys.stderr)
+        return 2
     rows = share.copy_status(store, site_storage, None if args.offline else _client(site_storage))
+    if args.write_status is not None:
+        target = Path(args.write_status) if args.write_status else share.status_file_path()
+        try:
+            share.write_status_file(target, rows, site_storage.site)
+        except OSError as exc:
+            print(f'ERROR: cannot write {target}: {exc}', file=sys.stderr)
+            return 2
+        print(f'Status of {len(rows)} copied dataset(s) written to {target}')
     if not rows:
         print('No copied datasets.')
         return 0
@@ -140,6 +153,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     copy.add_argument('--no-commit', action='store_true', help='write the files but do not commit them')
     status = commands.add_parser('status', help='the copied datasets and their deviations')
     status.add_argument('--offline', action='store_true', help='do not read the owner\'s bucket')
+    status.add_argument('--write-status', nargs='?', const='', default=None, metavar='PATH',
+                        help='also write the statuses as JSON for ant-serve (default: share_status_file, '
+                             '<state_dir>/share_status.json)')
     args = parser.parse_args(argv)
     try:
         return {'copy': cmd_copy, 'status': cmd_status}[args.command](args)

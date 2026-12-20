@@ -22,6 +22,11 @@ GET of the ``.h5ad.mus``, cached by ETag) and :func:`deviations` compares it wit
 ``source_data_changed``, ``source_terms_changed`` and ``source_annotation_differs``. :func:`plan_copy` builds
 the copy (or an update) and :func:`apply_plan` writes it; ``bin/ops/ant-share`` is the command line.
 
+A site whose containers hold no S3 key (keyless, 2.54.1) cannot probe. There the host runs
+``ant share status --write-status``: :func:`write_status_file` stores the probe outcome and deviations per copy
+in a small JSON file (never an endpoint, physical bucket or key), and ant-serve reads it back with
+:func:`read_status_file`.
+
 Input: two stores (owner checkout, reader repo), the reader's :class:`storage.Storage` and a client with the
 reader's read key. Output: files in the reader's store and one git commit by path.
 """
@@ -32,7 +37,7 @@ import hashlib
 import subprocess
 import threading
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -689,8 +694,133 @@ def copy_status(store: Path, storage: storage_module.Storage, client: Optional[A
     return rows
 
 
+# ── the status file of a keyless site ──────────────────────────────────────────
+#
+# A site whose containers hold no S3 key (``s3.enabled: false``) cannot probe the owner's bucket at the scan. A
+# host cron with the keys runs ``ant share status --write-status`` and ant-serve reads the result. The file holds
+# only what ``data_location`` may show admins: store paths, ids, site and bucket names, outcomes and deviation
+# messages. Never an endpoint, a physical bucket, a key or an error detail (those name keys).
+
+STATUS_FORMAT = 'anthive.share_status/1'
+#: a status file whose check is older than this is ignored by ant-serve (the host cron stopped)
+STATUS_MAX_AGE = timedelta(days=2)
+STATUS_PROBES = ('ok',) + UNAVAILABLE_REASONS
+STATUS_DEVIATIONS = (DEVIATION_DATA, DEVIATION_TERMS, DEVIATION_ANNOTATION)
+
+
+class StatusFileError(ValueError):
+    """The status file cannot be used (unreadable, malformed, or older than :data:`STATUS_MAX_AGE`)."""
+
+
+@dataclass
+class HostStatus:
+    """A status file as read back: the time of the check and one entry per copy, by store-relative ``.md``."""
+
+    checked_at: datetime
+    copies: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+    def stale(self, now: Optional[datetime] = None, max_age: Optional[timedelta] = None) -> bool:
+        """True when the check is older than ``max_age`` (default :data:`STATUS_MAX_AGE`)."""
+        return (now or datetime.now(timezone.utc)) - self.checked_at > (max_age or STATUS_MAX_AGE)
+
+
+def status_file_path(cfg: Optional[Dict[str, Any]] = None) -> Path:
+    """Where the status file lives (``share_status_file``, default ``<state_dir>/share_status.json``)."""
+    import config as config_module  # noqa: PLC0415
+
+    return config_module.get_share_status_file(cfg)
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def probe_outcome(row: CopyStatus) -> str:
+    """``ok``, ``missing``, ``forbidden`` or ``unreachable`` of one row; a bucket this config does not name could
+    not be probed and counts as ``forbidden``, as in ant-serve's scan."""
+    return 'forbidden' if row.probe is None else row.probe.status
+
+
+def status_document(rows: List[CopyStatus], site: str, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """The JSON document of :func:`write_status_file` for the rows of :func:`copy_status` (probed rows)."""
+    stamp = _stamp(now or datetime.now(timezone.utc))
+    copies = [{'rel_md': row.rel_md, 'db_id': str(row.source.get('db_id') or ''),
+               'owner_site': str(row.source.get('site') or ''), 'bucket': str(row.source.get('bucket') or ''),
+               'probe': probe_outcome(row), 'deviations': [item.public() for item in row.deviations],
+               'checked_at': stamp} for row in rows]
+    return {'format': STATUS_FORMAT, 'site': site, 'checked_at': stamp, 'copies': copies}
+
+
+def write_status_file(path: Path, rows: List[CopyStatus], site: str, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Write :func:`status_document` atomically (temp file, fsync, rename: lib/durable_io). Returns it."""
+    import json  # noqa: PLC0415
+
+    from durable_io import durable_write_text  # noqa: PLC0415
+
+    document = status_document(rows, site, now)
+    durable_write_text(Path(path), json.dumps(document, indent=2, sort_keys=True) + '\n')
+    return document
+
+
+def _parse_stamp(value: Any) -> datetime:
+    text = str(value or '').strip()
+    try:
+        moment = datetime.strptime(text, '%Y-%m-%dT%H:%M:%SZ')
+    except ValueError:
+        raise StatusFileError(f'checked_at {text!r} is not a UTC time like 2026-12-20T10:00:00Z') from None
+    return moment.replace(tzinfo=timezone.utc)
+
+
+def read_status_file(path: Path, now: Optional[datetime] = None,
+                     max_age: timedelta = STATUS_MAX_AGE) -> HostStatus:
+    """Read a status file back. Only the fields :func:`status_document` writes are kept, each checked.
+
+    Raises:
+        FileNotFoundError: there is no file.
+        StatusFileError: it cannot be read or parsed, is not this format, or its check is older than ``max_age``.
+    """
+    import json  # noqa: PLC0415
+
+    try:
+        raw = Path(path).read_text(encoding='utf-8')
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise StatusFileError(f'cannot read it: {exc.strerror or exc}') from None
+    try:
+        document = json.loads(raw)
+    except ValueError as exc:
+        raise StatusFileError(f'not JSON: {exc}') from None
+    if not isinstance(document, dict) or document.get('format') != STATUS_FORMAT:
+        raise StatusFileError(f'not a {STATUS_FORMAT} document')
+    checked_at = _parse_stamp(document.get('checked_at'))
+    age = (now or datetime.now(timezone.utc)) - checked_at
+    if age > max_age:
+        raise StatusFileError(f'stale: checked {_stamp(checked_at)}, more than {max_age} ago')
+    if not isinstance(document.get('copies'), list):
+        raise StatusFileError('copies is not a list')
+    status = HostStatus(checked_at=checked_at)
+    for entry in document['copies']:
+        if not isinstance(entry, dict) or not isinstance(entry.get('rel_md'), str):
+            raise StatusFileError('a copy without rel_md')
+        probe = entry.get('probe')
+        if probe not in STATUS_PROBES:
+            raise StatusFileError(f'{entry["rel_md"]}: probe {probe!r} is not one of {", ".join(STATUS_PROBES)}')
+        found: List[Dict[str, str]] = []
+        for item in entry.get('deviations') or []:
+            if not isinstance(item, dict) or item.get('code') not in STATUS_DEVIATIONS:
+                raise StatusFileError(f'{entry["rel_md"]}: a deviation with an unknown code')
+            found.append({'code': str(item['code']), 'message': str(item.get('message') or '')})
+        status.copies[entry['rel_md']] = {
+            'db_id': str(entry.get('db_id') or ''), 'probe': probe, 'deviations': found,
+            'checked_at': _stamp(_parse_stamp(entry.get('checked_at') or document['checked_at']))}
+    return status
+
+
 __all__: List[str] = [
     'ShareError', 'SharePlan', 'Probe', 'Deviation', 'CopyStatus', 'plan_copy', 'apply_plan', 'commit_paths',
     'probe_dataset', 'deviations', 'copy_status', 'copied_datasets', 'access_problem', 'access_openness',
     'classify_error', 'OWNER_TERMS', 'COMPARED_TERMS', 'PRESENTATION_FIELDS',
+    'StatusFileError', 'HostStatus', 'status_file_path', 'status_document', 'write_status_file', 'read_status_file',
+    'STATUS_MAX_AGE',
 ]

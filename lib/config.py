@@ -1186,6 +1186,16 @@ def get_model_cache_dir(cfg: Optional[Dict[str, Any]] = None) -> Path:
     return get_state_dir(cfg) / 'models'
 
 
+def get_share_status_file(cfg: Optional[Dict[str, Any]] = None) -> Path:
+    """The state of this site's copied datasets that ``ant share status --write-status`` writes on the host and
+    ant-serve reads when its api reads no bucket (lib/share.py, doc/DEPLOY_CONTAINERS.md "Keyless containers").
+
+    Key ``share_status_file`` / env ``ANTHIVE_SHARE_STATUS_FILE``, default ``<state_dir>/share_status.json``.
+    """
+    configured = _setting(cfg, 'share_status_file', 'ANTHIVE_SHARE_STATUS_FILE', None)
+    return resolve_path(configured) if configured else get_state_dir(cfg, create=False) / 'share_status.json'
+
+
 def get_webapp_dir(cfg: Optional[Dict[str, Any]] = None) -> Path:
     """Static bundle root served by Caddy (jupyter/, plots/, artifacts/)."""
     return resolve_path(_setting(cfg, 'webapp_dir', 'ANTHIVE_WEBAPP_DIR', 'webapp'))

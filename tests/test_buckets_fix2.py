@@ -88,17 +88,15 @@ def test_move_refusal_says_readers_keep_the_old_copy_until_drop_old():
     assert 'keep reading the old copy until drop-old' in message and 'ant share copy --update' in message
 
 
-# ── H. the empty-prefix advice names the key that exists on the site ─────────
+# ── H. no empty-prefix advice: a bucket used from its root is the rule (Mark, 2026-12-20) ─────────
 
-def test_empty_prefix_advice_names_the_storage_prefix_on_a_storage_site(ant_stack, tmp_path):
+def test_no_empty_prefix_advice_on_a_storage_site(ant_stack, tmp_path):
     from test_ant_stack_storage import STORAGE, _storage_site
     storage = {**STORAGE, 'default_bucket': 'ext'}
     advice = ant_stack.bucket_layout_advice(_storage_site(ant_stack, tmp_path, storage=storage))
-    text = advice[0].text if hasattr(advice[0], 'text') else str(advice[0])
-    assert 'storage.buckets.ext.prefix' in text and 's3.prefix' not in text
+    assert not [item for item in advice if getattr(item, 'id', '') == 's3_prefix_empty']
 
 
-def test_empty_prefix_advice_on_a_legacy_site_still_names_s3_prefix(ant_stack, tmp_path):
+def test_no_empty_prefix_advice_on_a_legacy_site_at_the_bucket_root(ant_stack, tmp_path):
     site = ant_stack.load_site(_site_with_copy(tmp_path, 'read'))
-    text = str(ant_stack.bucket_layout_advice(site)[0])
-    assert "s3.prefix: 'unit'" in text
+    assert ant_stack.bucket_layout_advice(site) == []

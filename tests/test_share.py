@@ -295,3 +295,113 @@ def test_cli_copy_dry_run_copy_and_status(tool, world, tmp_path, monkeypatch, ca
     mus.write_mus_file(reader / 'Study2025/data.h5ad.mus', {'access': 'public'})
     assert tool.main(['status', '--offline']) == 1
     assert 'never more open' in capsys.readouterr().out
+
+
+# ── the status file of a keyless site (ant share status --write-status) ───────────
+
+
+def test_the_status_file_holds_outcomes_and_deviations_but_no_place(world, tmp_path):
+    import json
+    from datetime import datetime, timezone
+    _owner_store, reader, client, site_storage = world
+    share.apply_plan(_plan(world), reader)
+    client.put('b/Study2025/data.duckdb', b'duckdb-v2', metadata={'sha256': 'e' * 64})
+    rows = share.copy_status(reader, site_storage, client)
+    target = tmp_path / 'state' / 'share_status.json'
+    now = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+    document = share.write_status_file(target, rows, 'anthive', now=now)
+    assert json.loads(target.read_text()) == document
+    assert document['format'] == share.STATUS_FORMAT and document['checked_at'] == '2026-12-20T10:00:00Z'
+    (entry,) = document['copies']
+    assert entry == {'rel_md': 'Study2025/data.md', 'db_id': 'S25/D1', 'owner_site': 'intern', 'bucket': 'bds1',
+                     'probe': 'ok', 'deviations': [rows[0].deviations[0].public()],
+                     'checked_at': '2026-12-20T10:00:00Z'}
+    values = json.dumps(document)
+    for secret in ('"phys"', 'b/Study2025', '"K"', '"S"', '"R"', '"RS"'):   # physical bucket, key, key pairs
+        assert secret not in values
+    assert [path.name for path in target.parent.iterdir()] == [target.name]   # no temp file left
+    back = share.read_status_file(target, now=now)
+    assert back.copies['Study2025/data.md']['deviations'][0]['code'] == 'source_data_changed'
+    assert back.copies['Study2025/data.md']['probe'] == 'ok'
+
+
+def test_a_bucket_this_config_does_not_name_is_written_as_forbidden(world, tmp_path):
+    _owner_store, reader, client, site_storage = world
+    share.apply_plan(_plan(world), reader)
+    only_own = storage.Storage(buckets={'bds2': site_storage.buckets['bds2']}, default_name='bds2', legacy=False,
+                               site='anthive', store=reader)
+    document = share.write_status_file(tmp_path / 's.json', share.copy_status(reader, only_own, client), 'anthive')
+    assert document['copies'][0]['probe'] == 'forbidden' and document['copies'][0]['deviations'] == []
+
+
+def test_the_write_is_atomic(world, tmp_path, monkeypatch):
+    import os
+    _owner_store, reader, client, site_storage = world
+    share.apply_plan(_plan(world), reader)
+    target = tmp_path / 'share_status.json'
+    target.write_text('previous\n')
+    rows = share.copy_status(reader, site_storage, client)
+
+    def broken_replace(source, destination):
+        raise OSError('disk gone')
+    monkeypatch.setattr(os, 'replace', broken_replace)
+    with pytest.raises(OSError):
+        share.write_status_file(target, rows, 'anthive')
+    assert target.read_text() == 'previous\n'
+    assert [path.name for path in tmp_path.iterdir() if path.name.endswith('.partial')] == []
+
+
+@pytest.mark.parametrize('content, why', [
+    ('not json', 'not JSON'),
+    ('{"format": "other"}', 'not a'),
+    ('{"format": "anthive.share_status/1", "checked_at": "yesterday", "copies": []}', 'UTC time'),
+    ('{"format": "anthive.share_status/1", "checked_at": "2026-12-20T10:00:00Z", "copies": [{"rel_md": "a.md", '
+     '"probe": "fine"}]}', 'probe'),
+    ('{"format": "anthive.share_status/1", "checked_at": "2026-12-20T10:00:00Z", "copies": [{"rel_md": "a.md", '
+     '"probe": "ok", "deviations": [{"code": "rm -rf"}]}]}', 'unknown code'),
+])
+def test_a_bad_status_file_is_refused(tmp_path, content, why):
+    from datetime import datetime, timezone
+    path = tmp_path / 'share_status.json'
+    path.write_text(content)
+    with pytest.raises(share.StatusFileError, match=why):
+        share.read_status_file(path, now=datetime(2026, 12, 20, 11, tzinfo=timezone.utc))
+
+
+def test_a_stale_status_file_is_refused(world, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    _owner_store, reader, client, site_storage = world
+    share.apply_plan(_plan(world), reader)
+    then = datetime(2026, 12, 20, 10, tzinfo=timezone.utc)
+    share.write_status_file(tmp_path / 's.json', share.copy_status(reader, site_storage, client), 'anthive', now=then)
+    assert share.read_status_file(tmp_path / 's.json', now=then + timedelta(days=1)).copies
+    with pytest.raises(share.StatusFileError, match='stale'):
+        share.read_status_file(tmp_path / 's.json', now=then + share.STATUS_MAX_AGE + timedelta(minutes=1))
+    with pytest.raises(FileNotFoundError):
+        share.read_status_file(tmp_path / 'absent.json')
+
+
+def test_the_default_path_is_below_state_dir_and_env_wins(tmp_path, monkeypatch):
+    import config
+    monkeypatch.delenv('ANTHIVE_SHARE_STATUS_FILE', raising=False)
+    assert config.get_share_status_file({'state_dir': str(tmp_path / 'st')}) == tmp_path / 'st' / 'share_status.json'
+    assert config.get_share_status_file({'state_dir': str(tmp_path),
+                                         'share_status_file': str(tmp_path / 'x.json')}) == tmp_path / 'x.json'
+    monkeypatch.setenv('ANTHIVE_SHARE_STATUS_FILE', str(tmp_path / 'env.json'))
+    assert config.get_share_status_file({'share_status_file': str(tmp_path / 'x.json')}) == tmp_path / 'env.json'
+
+
+def test_cli_write_status(tool, world, tmp_path, monkeypatch, capsys):
+    import json
+    _owner_store, reader, client, site_storage = world
+    share.apply_plan(_plan(world), reader)
+    monkeypatch.setattr(tool, '_site', lambda args: site_storage)
+    monkeypatch.setattr(tool, '_client', lambda s, probing=False: client)
+    target = tmp_path / 'out' / 'status.json'
+    assert tool.main(['status', '--write-status', str(target)]) == 0
+    assert str(target) in capsys.readouterr().out
+    assert json.loads(target.read_text())['copies'][0]['probe'] == 'ok'
+    monkeypatch.setenv('ANTHIVE_SHARE_STATUS_FILE', str(tmp_path / 'default.json'))
+    assert tool.main(['status', '--write-status']) == 0
+    assert (tmp_path / 'default.json').is_file()
+    assert tool.main(['status', '--write-status', '--offline']) == 2

@@ -515,6 +515,13 @@ def pick(endpoints, auth=None):
 - `served_from`, `available`, `unavailable_reason` are public; `data_location` (bucket, mode, deviations) only for
   admins (`_with_data_location` through `_caller_is_admin`). Never add an endpoint, physical bucket or prefix to a
   non-admin answer. `_METADATA_CACHE_VERSION` is 12.
+- **Keyless site (S3 off, 2.54.1).** The api probes nothing; a copy without a local duckdb is `forbidden` until
+  the host's `ant sync pull --include-copies` places it. Deviations come from the host's status file
+  (`share.read_status_file`, path `config.get_share_status_file`): `_read_host_status` at the scan (one log line
+  per unusable file version, stale after two days), `_apply_host_entry` sets `deviations` and
+  `check = {from: host, checked_at, probe}`, shown as `data_location.source_check`. `_refresh_host_status`
+  re-reads a changed file from `data_location()` at most every `HOST_STATUS_RECHECK_SECONDS` and swaps a new
+  `_source_info` dict. With S3 on the file is ignored. Nothing of it is cached, so no cache-version bump.
 - **A route or job that iterates datasets skips unavailable ones and reports them** (`skipped_unavailable`, from
   `registry.unavailable_visible()`, which respects the hidden set; inputs from `registry.available_metadata()` or
   `_facet_test_datasets()`, never raw `registry.databases` / `metadata_cache` when the data are read). One dataset

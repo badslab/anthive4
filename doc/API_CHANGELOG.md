@@ -29,6 +29,19 @@ the spec drifting away from the running code.
 
 ---
 
+## 2.54.1 (unreleased)
+
+Additive, admins only. `API_VERSION` and the metadata cache version (12) unchanged. Clients need no change.
+
+* `GET /databases` and `GET /databases/{id}/info`: on a site whose api reads no bucket (`s3.enabled: false`,
+  keyless containers), `data_location` of a copied dataset carries `source_check:
+  {"from": "host", "checked_at": "<UTC ISO time>", "probe": "ok" | "missing" | "forbidden" | "unreachable"}`
+  when the host's `ant share status --write-status` file is present and less than two days old.
+  `source_deviations` then come from that file instead of being empty. Absent on sites whose api probes the
+  buckets itself, and when the file is missing, stale or unreadable. Non-admins see no change.
+* The `unavailable_reason` of a copy on such a site stays `forbidden` until the host has pulled its duckdb
+  (`ant sync pull --include-copies`); the line in the api's scan log now says so.
+
 ## 2.54.0 (2026-12-20): access tier, PI and named buckets
 
 Additive (`doc/DESIGN_dataset_status.md`, "Access tier"). Metadata cache version 11. Clients: pyvark and vark

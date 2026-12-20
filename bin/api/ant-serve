@@ -796,6 +796,14 @@ class DatabaseRegistry:
     _source_info: Dict[str, Dict[str, Any]] = {}   # db_id -> {site, bucket, deviations: [{code, message}]}
     _data_location: Dict[str, Dict[str, str]] = {}  # db_id -> {bucket, mode} (admins only)
     _scan_router: Any = None
+    # A site whose api reads no bucket (keyless containers) takes the deviations of its copies from the status
+    # file a host cron writes (``ant share status --write-status``, lib/share.py): {mtime_ns, status} of the
+    # file last read, and when it was last looked at (:meth:`_refresh_host_status`).
+    _host_status_seen: Optional[Tuple[int, Any]] = None
+    _host_status_checked: float = 0.0
+    _copies_unprobed = False    # the last scan probed no copy (S3 off): their deviations come from the host
+    #: seconds between two looks at the status file outside a scan (admin answers re-read a changed file)
+    HOST_STATUS_RECHECK_SECONDS = 30.0
 
     #: threads that HEAD the objects of datasets not held locally during a scan
     SCAN_PROBE_THREADS = 16
@@ -1343,6 +1351,9 @@ class DatabaseRegistry:
         unavailable: Dict[str, str] = {}
         source_info: Dict[str, Dict[str, Any]] = {}
         data_location: Dict[str, Dict[str, str]] = {}
+        # No probe without a bucket: the deviations of copies then come from the host's status file, if any.
+        host_status = None if s3_enabled or not any(item[2] for item in pending) else self._read_host_status()
+        self._copies_unprobed = not s3_enabled
         for resolved_item, rel_path, source in pending:
             rel_duckdb = rel_path.with_suffix('.duckdb')
             local_duckdb = resolved_item.with_suffix('.duckdb')
@@ -1354,9 +1365,12 @@ class DatabaseRegistry:
             if local_duckdb.exists():
                 db_url = str(local_duckdb)
             elif outcome is None:
-                # a copy on a site whose api has no S3 key (s3.api_access: none): listed, never served
+                # a copy on a site whose api has no S3 key (s3.api_access: none, or S3 off): listed, never served
                 db_url, reason = f'unavailable://{rel_duckdb}', 'forbidden'
-                outcome = {'detail': 'this site has no S3 read access (s3.api_access: none); copies need read',
+                outcome = {'detail': ('this site has no S3 read access (s3.api_access: none); copies need read'
+                                      if self.s3_enabled else
+                                      'this api reads no bucket; a copy is served once `ant sync pull '
+                                      '--include-copies` has placed its duckdb'),
                            'deviations': []}
             else:
                 if outcome['status'] == 'missing' and source is False:
@@ -1384,7 +1398,10 @@ class DatabaseRegistry:
                 print(f"  {db_id}: unavailable ({reason}): {outcome.get('detail', '')}")
             if source:
                 source_info[db_id] = {'site': str(source.get('site') or ''), 'bucket': str(source.get('bucket') or ''),
-                                      'deviations': [item.public() for item in (outcome or {}).get('deviations', [])]}
+                                      'deviations': [item.public() for item in (outcome or {}).get('deviations', [])],
+                                      'rel_md': rel_path.as_posix()}
+                if host_status is not None:
+                    self._apply_host_entry(source_info[db_id], host_status)
             if location is not None:
                 data_location[db_id] = {'bucket': location.name, 'mode': location.mode}
 
@@ -1558,15 +1575,85 @@ class DatabaseRegistry:
 
     def data_location(self, db_id: str) -> Optional[Dict[str, Any]]:
         """What only admins see of where a dataset's data are: the named bucket and its mode on this site, and for a
-        copied dataset the deviations from the owner's files. None for a dataset served from a local file."""
+        copied dataset the deviations from the owner's files (``source_check`` says when they come from the host's
+        status file instead of this api's scan). None for a dataset served from a local file."""
         location = self._data_location.get(db_id)
         source = self._source_info.get(db_id)
         if location is None and source is None:
             return None
+        if source is not None:
+            self._refresh_host_status()
+            source = self._source_info.get(db_id, source)
         out: Dict[str, Any] = dict(location or {})
         if source is not None:
             out['source_deviations'] = list(source['deviations'])
+            if source.get('check'):
+                out['source_check'] = dict(source['check'])
         return out
+
+    # ── the host's status file (keyless containers) ──────────────────────────────
+
+    def _read_host_status(self) -> Any:
+        """The host's status file (lib/share.read_status_file) or None: missing (no host cron), or unusable, which
+        is logged once per file version. Never raises: the catalogue does not depend on it."""
+        try:
+            path = share_lib.status_file_path()
+            mtime = path.stat().st_mtime_ns
+        except FileNotFoundError:
+            self._host_status_seen = None
+            return None
+        except Exception as exc:  # noqa: BLE001 - an unreadable file is ignored, the scan goes on
+            log.warning("share status file not used: %s", exc)
+            return None
+        seen = self._host_status_seen
+        if seen is not None and seen[0] == mtime:
+            status = seen[1]
+        else:
+            try:
+                status = share_lib.read_status_file(path)
+            except Exception as exc:  # noqa: BLE001 - stale, malformed or unreadable: ignored with one line
+                log.warning("share status file %s not used: %s", path, exc)
+                status = None
+            self._host_status_seen = (mtime, status)
+        if status is not None and status.stale():
+            log.warning("share status file not used: stale, checked %s", status.checked_at.isoformat())
+            self._host_status_seen = (mtime, None)
+            return None
+        return status
+
+    @staticmethod
+    def _apply_host_entry(info: Dict[str, Any], host_status: Any) -> None:
+        """Put the host's deviations and check time for one copy into its ``_source_info`` entry (in place)."""
+        entry = host_status.copies.get(info.get('rel_md', ''))
+        if entry is None:
+            info.pop('check', None)
+            return
+        info['deviations'] = list(entry['deviations'])
+        info['check'] = {'from': 'host', 'checked_at': entry['checked_at'], 'probe': entry['probe']}
+
+    def _refresh_host_status(self) -> None:
+        """Outside a scan, take a changed status file (at most every ``HOST_STATUS_RECHECK_SECONDS``), so the
+        host cron's next check shows without a rescan. Only on a site whose api reads no bucket."""
+        if not self._copies_unprobed or not self._source_info:
+            return
+        now = time.monotonic()
+        if now - self._host_status_checked < self.HOST_STATUS_RECHECK_SECONDS:
+            return
+        self._host_status_checked = now
+        before = self._host_status_seen
+        host_status = self._read_host_status()
+        if self._host_status_seen is before:
+            return                              # the same file version (or still none): nothing changed
+        refreshed: Dict[str, Dict[str, Any]] = {}
+        for db_id, info in self._source_info.items():
+            copy = dict(info)
+            if host_status is None:
+                copy['deviations'] = []
+                copy.pop('check', None)
+            else:
+                self._apply_host_entry(copy, host_status)
+            refreshed[db_id] = copy
+        self._source_info = refreshed
 
     def unavailable_ids(self) -> frozenset:
         """db_ids listed but not readable now."""

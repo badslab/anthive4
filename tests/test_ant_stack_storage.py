@@ -16,9 +16,9 @@ from test_ant_stack_artefacts import ant_stack  # noqa: F401  (fixture)
 STORAGE = {
     'default_bucket': 'lab',
     'buckets': {
-        'lab': {'endpoint': 's3.example.org', 'bucket': 'phys', 'prefix': 'lab', 'region': 'eu'},
-        'partner': {'endpoint': 's3.example.org', 'bucket': 'phys', 'prefix': 'partner', 'mode': 'ro'},
-        'ext': {'endpoint': 'other.example.org', 'bucket': 'ext', 'prefix': ''},
+        'lab': {'endpoint': 's3.example.org', 'bucket': 'phys-lab', 'region': 'eu'},
+        'partner': {'endpoint': 's3.example.org', 'bucket': 'phys-partner', 'mode': 'ro'},
+        'ext': {'endpoint': 'other.example.org', 'bucket': 'ext'},
     },
 }
 
@@ -36,8 +36,8 @@ def _storage_site(ant_stack, tmp_path, storage=None, keys=True, **overrides):
 def test_storage_fills_the_s3_location_from_the_default_bucket(ant_stack, tmp_path):
     site = _storage_site(ant_stack, tmp_path)
     assert site['s3']['enabled'] is True
-    assert (site['s3']['bucket'], site['s3']['prefix'], site['s3']['endpoint']) == ('phys', 'lab', 's3.example.org')
-    assert ant_stack.watch_prefixes(site) == ('lab/__incoming/', 'lab/')
+    assert (site['s3']['bucket'], site['s3']['prefix'], site['s3']['endpoint']) == ('phys-lab', '', 's3.example.org')
+    assert ant_stack.watch_prefixes(site) == ('__incoming/', '')
 
 
 def test_ingest_gets_every_bucket_with_its_own_pair_and_the_web_none(ant_stack, tmp_path):
@@ -49,7 +49,7 @@ def test_ingest_gets_every_bucket_with_its_own_pair_and_the_web_none(ant_stack, 
     assert ingest['buckets']['partner']['access_key_id'] == 'PART-RO'     # ro: the read pair is enough
     assert ingest['buckets']['partner']['mode'] == 'ro'
     assert ingest['buckets']['ext']['access_key_id'] == 'EXT-RW' and ingest['buckets']['ext']['prefix'] == ''
-    assert configs['ingest']['s3']['bucket'] == 'phys' and configs['ingest']['s3']['access_key_id'] == 'LAB-RW'
+    assert configs['ingest']['s3']['bucket'] == 'phys-lab' and configs['ingest']['s3']['access_key_id'] == 'LAB-RW'
     assert 'storage' not in configs['serve'] or configs['serve']['storage'] is None
     rendered = yaml.safe_dump(configs['serve'])
     assert 'LAB-RW' not in rendered and 'EXT-RW' not in rendered
@@ -71,8 +71,8 @@ def test_an_s3_location_that_disagrees_with_the_default_bucket_is_refused(ant_st
 
 def test_an_s3_location_that_agrees_is_accepted(ant_stack, tmp_path):
     site = ant_stack.load_site(_write_site(tmp_path, storage=STORAGE,
-                                           s3={'bucket': 'phys', 'prefix': 'lab', 'endpoint': 's3.example.org'}))
-    assert site['s3']['prefix'] == 'lab'
+                                           s3={'bucket': 'phys-lab', 'endpoint': 's3.example.org'}))
+    assert site['s3']['bucket'] == 'phys-lab' and site['s3']['prefix'] == ''
 
 
 def test_a_bad_storage_block_is_a_site_error(ant_stack, tmp_path):
@@ -143,8 +143,8 @@ def probe(ant_stack, monkeypatch):
 
 def test_markers_that_match_say_nothing(ant_stack, tmp_path, probe):
     site = _storage_site(ant_stack, tmp_path)
-    client = probe({('phys', 'lab/_anthive_bucket.json'): _marker('lab', 'unit'),
-                    ('phys', 'partner/_anthive_bucket.json'): _marker('partner', 'partner-site'),
+    client = probe({('phys-lab', '_anthive_bucket.json'): _marker('lab', 'unit'),
+                    ('phys-partner', '_anthive_bucket.json'): _marker('partner', 'partner-site'),
                     ('ext', '_anthive_bucket.json'): _marker('ext', 'unit')})
     assert ant_stack.bucket_marker_check(site) == []
     assert len(client.calls) == 3
@@ -152,7 +152,7 @@ def test_markers_that_match_say_nothing(ant_stack, tmp_path, probe):
 
 def test_marker_verdicts_become_problems_and_advice(ant_stack, tmp_path, probe):
     site = _storage_site(ant_stack, tmp_path)
-    probe({('phys', 'lab/_anthive_bucket.json'): _marker('lab', 'someone-else'),
+    probe({('phys-lab', '_anthive_bucket.json'): _marker('lab', 'someone-else'),
            ('ext', '_anthive_bucket.json'): _marker('elsewhere', 'unit')})     # partner: no marker, ro: fine
     problems = {problem.id: problem for problem in ant_stack.bucket_marker_check(site)}
     assert set(problems) == {'bucket_marker_other_writer', 'bucket_marker_wrong_name'}
@@ -162,7 +162,7 @@ def test_marker_verdicts_become_problems_and_advice(ant_stack, tmp_path, probe):
 
 def test_a_missing_marker_on_a_writable_bucket_is_advice(ant_stack, tmp_path, probe):
     site = _storage_site(ant_stack, tmp_path)
-    probe({('phys', 'partner/_anthive_bucket.json'): _marker('partner', 'partner-site')})
+    probe({('phys-partner', '_anthive_bucket.json'): _marker('partner', 'partner-site')})
     advice = ant_stack.bucket_marker_check(site)
     assert sorted(item.id for item in advice) == ['bucket_marker_missing', 'bucket_marker_missing']
     assert all(item.scope == ant_stack.ADVICE_SCOPE for item in advice)
@@ -191,6 +191,58 @@ def test_a_collection_that_names_an_unconfigured_bucket_is_advice(ant_stack, tmp
     assert [item.id for item in advice] == ['bucket_not_configured']
     assert 'Lost' in advice[0] and "'gone'" in advice[0] and '_staging' not in advice[0]
     assert advice[0].scope == ant_stack.ADVICE_SCOPE
+
+
+def test_a_keyless_site_gets_no_bucket_not_configured_advice(ant_stack, tmp_path):
+    """s3.enabled false and no storage: block (keyless containers, the buckets live in the host's own
+    anthive.yaml): collections that name buckets are not reported, by the advice nor by the whole check."""
+    site = ant_stack.load_site(_write_site(tmp_path, s3={'enabled': False}))
+    ant_stack.ensure_secrets(site)
+    store = site['_h5adstore']
+    for group, line in (('Own', 'bucket: bds2\n'), ('Copied', 'bucket: bds1\n')):
+        (store / group).mkdir()
+        (store / group / 'index.md').write_text(f'---\ngroup: {group}\n{line}---\n')
+    assert ant_stack.bucket_collection_advice(site) == []
+    assert not any(getattr(item, 'id', '').startswith('bucket_') for item in ant_stack.check(site))
+
+
+@pytest.mark.parametrize('prefix', ['lab', 'lab/', '/x/y/'])
+def test_a_bucket_with_a_prefix_is_refused(ant_stack, tmp_path, prefix):
+    storage = json.loads(json.dumps(STORAGE))
+    storage['buckets']['partner']['prefix'] = prefix
+    with pytest.raises(ant_stack.SiteError, match=r'bucket_prefix_not_allowed') as raised:
+        ant_stack.load_site(_write_site(tmp_path, storage=storage))
+    assert 'storage.buckets.partner.prefix' in str(raised.value)
+
+
+def test_an_empty_prefix_is_accepted(ant_stack, tmp_path):
+    storage = json.loads(json.dumps(STORAGE))
+    storage['buckets']['partner']['prefix'] = ''
+    storage['buckets']['ext']['prefix'] = '/'
+    assert ant_stack.load_site(_write_site(tmp_path, storage=storage))['s3']['bucket'] == 'phys-lab'
+
+
+@pytest.mark.parametrize('endpoint', ['s3.example.org', 'https://s3.example.org/'])
+def test_two_named_buckets_in_one_physical_bucket_are_refused(ant_stack, tmp_path, endpoint):
+    storage = json.loads(json.dumps(STORAGE))
+    storage['buckets']['partner'].update(bucket='phys-lab', endpoint=endpoint)
+    with pytest.raises(ant_stack.SiteError, match='bucket_shared_physical') as raised:
+        ant_stack.load_site(_write_site(tmp_path, storage=storage))
+    assert "'phys-lab'" in str(raised.value)
+
+
+def test_one_physical_name_at_two_endpoints_is_still_the_config_refusal(ant_stack, tmp_path):
+    storage = json.loads(json.dumps(STORAGE))
+    storage['buckets']['partner'].update(bucket='ext')            # ext lives at other.example.org
+    with pytest.raises(ant_stack.SiteError, match='two endpoints'):
+        ant_stack.load_site(_write_site(tmp_path, storage=storage))
+
+
+def test_a_legacy_prefix_without_storage_still_works(ant_stack, tmp_path):
+    site = ant_stack.load_site(_write_site(tmp_path, s3={'enabled': True, 'endpoint': 's3.example.org',
+                                                         'bucket': 'b', 'prefix': 'intern'}))
+    assert site['s3']['prefix'] == 'intern' and site.get('_storage') is None
+    assert ant_stack.bucket_layout_advice(site) == []
 
 
 def test_an_explicit_s3_enabled_false_conflicts_but_the_default_does_not(ant_stack, tmp_path):
@@ -275,8 +327,8 @@ def _copy(site, access='internal', source_access='internal', **source_overrides)
 
 
 def _owner(ant_stack, monkeypatch, mus='access=internal\nagreement=vib\n', duckdb=b'duck'):
-    objects = {('phys', 'partner/Shared/data.duckdb'): (duckdb, {}),
-               ('phys', 'partner/Shared/data.h5ad.mus'): (mus.encode(), {})}
+    objects = {('phys-partner', 'Shared/data.duckdb'): (duckdb, {}),
+               ('phys-partner', 'Shared/data.h5ad.mus'): (mus.encode(), {})}
     client = OwnerBucketClient(objects)
     monkeypatch.setattr(ant_stack, 'MARKER_PROBE_CLIENT', lambda site, entry: client)
     return objects
@@ -326,7 +378,7 @@ def test_an_owner_object_that_is_gone_is_advice_unavailable(ant_stack, tmp_path,
     site = _storage_site(ant_stack, tmp_path)
     _copy(site)
     objects = _owner(ant_stack, monkeypatch)
-    del objects[('phys', 'partner/Shared/data.duckdb')]
+    del objects[('phys-partner', 'Shared/data.duckdb')]
     advice = ant_stack.copied_dataset_check(site)
     assert [item.id for item in advice] == ['copied_dataset_unavailable']
     assert 'missing' in advice[0]

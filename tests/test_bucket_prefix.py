@@ -320,13 +320,10 @@ def test_stack_prefixes_follow_s3_prefix(ant_stack, tmp_path):
     assert ant_stack.bucket_layout_advice(site) == []
 
 
-def test_empty_prefix_is_advice_with_an_id_and_never_blocks(ant_stack, tmp_path):
+def test_a_site_at_the_bucket_root_gets_no_advice(ant_stack, tmp_path):
+    """One physical bucket per site, used from its root, is the rule (2026-12-20): s3_prefix_empty is gone."""
     site = _stack_site(ant_stack, tmp_path, s3=S3_ON)
-    advice = ant_stack.bucket_layout_advice(site)
-    assert [item.id for item in advice] == ['s3_prefix_empty']
-    assert all(ant_stack.PROBLEM_ID_RE.fullmatch(item.id) for item in advice)
-    assert advice[0].scope == ant_stack.ADVICE_SCOPE
-    assert ant_stack.blocking_for_up(advice) == [] and ant_stack.failing_for_check(advice) == []
+    assert ant_stack.bucket_layout_advice(site) == []
     assert ant_stack.watch_prefixes(site) == ('__incoming/', '')
 
 

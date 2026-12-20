@@ -437,6 +437,23 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
   ingest into the default bucket, refusal on a read-only bucket with ETags unchanged, marker checks, a legacy
   site's keys unchanged).
 
+### 2.54.1 (unreleased): keyless containers, one physical bucket per named bucket
+
+- 2026-12-20, Mark: buckets are physically different buckets, always used from their root. `ant-stack` refuses a
+  `storage:` bucket with a prefix (`bucket_prefix_not_allowed`) and two named buckets on one endpoint and
+  physical bucket (`bucket_shared_physical`) when it loads site.yaml (`_one_physical_bucket_each`, on the raw
+  block before lib/config parses it; lib/config still accepts prefixes). The advice `s3_prefix_empty` is
+  removed, `bucket_collection_advice` returns nothing with `s3.enabled: false` (the call site already skipped it).
+- Keyless sites (S3 off in the containers, keys in a host `anthive.yaml`): `ant sync pull --include-copies`
+  pulls copies from the owner's bucket, checked against the `source:` block (HEAD first, then the streamed bytes
+  with `If-Match`), temp file + rename, records in `<state_dir>/copy_pulls.json`; a mismatch places nothing and
+  ends the run with exit 1. `ant share status --write-status` writes `<state_dir>/share_status.json`
+  (`lib/share.write_status_file`, format `anthive.share_status/1`); an api with S3 off takes the copies'
+  deviations from it (`source_check` in `data_location`), re-reading a changed file every 30 s at most.
+  `_METADATA_CACHE_VERSION` unchanged (12). Tests: `tests/test_ant_sync_copies.py`,
+  `tests/test_keyless_copies_minio.py`, additions to `tests/test_share.py`, `tests/test_ant_serve_copies.py`,
+  `tests/test_ant_stack_storage.py`.
+
 ## ant-serve (from bin/api/CLAUDE.md)
 
 Measured timings and release notes that explained a rule in bin/api/CLAUDE.md; the rules stay there.

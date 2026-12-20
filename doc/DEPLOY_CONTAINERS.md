@@ -553,7 +553,7 @@ Run these from `/srv/anthive/anthive4`.
 | reset a password | Authelia mode: **Users**, "New password" (or the user's own *Forgot password* when the site sends mail). Basic mode, or the users from `site.yaml`: `bin/ops/ant-stack passwd <name>` (basic mode: then `restart caddy`) |
 | make someone admin, change groups | Authelia mode: **Users**, "Edit", tick `admins`. Basic mode: `auth.admins` in `site.yaml` |
 | lock someone out | Authelia mode: **Users**, "Disable" (their MCP links are revoked at once). Basic mode: remove them from `auth.users`, `init`, `restart caddy` |
-| get new datasets | `cd ../h5adstore && git pull && cd ../anthive4`, then `bin/ops/ant-stack ingest -- ant sync pull --include-duckdb 'Collection/*'` (a `sync_policy.mode: priority` site: `ant sync pull` without a filter or `--include-duckdb`); the pull asks the api to rescan, else `bin/ops/ant-stack restart api`; datasets copied from another site (`source:` in the `.md`) are skipped, they are read from the owner's bucket |
+| get new datasets | `cd ../h5adstore && git pull && cd ../anthive4`, then `bin/ops/ant-stack ingest -- ant sync pull --include-duckdb 'Collection/*'` (a `sync_policy.mode: priority` site: `ant sync pull` without a filter or `--include-duckdb`); the pull asks the api to rescan, else `bin/ops/ant-stack restart api`; datasets copied from another site (`source:` in the `.md`) are skipped, they are read from the owner's bucket (a keyless site pulls them on the host with `--include-copies`, see "Keyless containers (host-side sync)") |
 | see what runs | `bin/ops/ant-stack ps` |
 | read logs | `bin/ops/ant-stack logs api` (or `web`, `mcp`, `caddy`, `authelia`, `accounts`) |
 | restart one part | `bin/ops/ant-stack restart api` (several: `restart api web mcp`) |
@@ -948,8 +948,8 @@ s3:
    to `PutObject`, the multipart calls, `CopyObject`, `HeadObject`, `GetObject`, `DeleteObject` and listing on
    `<s3.prefix>/__deposits/*` (where uploads land) and `<s3.prefix>/__incoming/*` (where complete copies them)
    if your object store can scope keys (with an empty `s3.prefix` these are `__deposits/*` and `__incoming/*`).
-   Every site that shares the bucket needs its own `s3.prefix` and `site.name` (or `datasets.site_id`), and
-   only one watcher may read an incoming prefix; `check` reminds you (see "Buckets"). Without these files the api presigns with the read-write pair
+   Every site needs its own `site.name` (or `datasets.site_id`) and a default bucket of its own, and only one
+   watcher may read an incoming prefix; `check` reminds you (see "Buckets"). Without these files the api presigns with the read-write pair
    (`s3_access_key_id`), and `check` warns that the api container then holds the catalogue's write key.
 2. Run the watcher on the host, as the uid the containers run as: `bin/ops/ant-stack watch` (since 2.46.1;
    systemd: fill in `config/examples/anthive-ingest-watch-stack.service.example`). It starts
@@ -1168,15 +1168,18 @@ delete) where the store can.
 
 ### Buckets
 
-A site keeps its data in one or more **named buckets**. A named bucket is a place in an object store: an
-endpoint, a physical bucket and a fixed prefix in it. Several named buckets can sit side by side in one physical
-bucket (`lab/` and `partner/` in `anthive4a`), or each can have a physical bucket of its own. The design is in
-`doc/DESIGN_multi_bucket.md`; this section covers what is built (phases 0 to 2: buckets, sharing a dataset, moving and deleting). Giving another site a
-dataset is described in "Sharing a dataset with another site" below.
+A site keeps its data in one or more **named buckets**. A named bucket is one physical bucket at one endpoint,
+used from its root. Every named bucket has a physical bucket of its own: no prefixes, and no two names for one
+physical bucket (decided 2026-12-20). `ant-stack check` and `up` refuse a bucket entry with a `prefix`
+(`bucket_prefix_not_allowed`) and two entries that name the same endpoint and physical bucket
+(`bucket_shared_physical`). The design is in `doc/DESIGN_multi_bucket.md`; this section covers what is built
+(phases 0 to 2: buckets, sharing a dataset, moving and deleting). Giving another site a dataset is described in
+"Sharing a dataset with another site" below.
 
 **A site without `storage:` changes nothing.** Its `s3` block is one named bucket, `home`, read-write and the
-default, with `s3.prefix` as its prefix. Every key stays `<s3.prefix><store path>`, as in earlier releases. Most
-sites need nothing else from this section until they read a second bucket.
+default, with `s3.prefix` as its prefix. Every key stays `<s3.prefix><store path>`, as in earlier releases, and
+a non-empty `s3.prefix` keeps working. Most sites need nothing else from this section until they read a second
+bucket.
 
 **Each collection says where its files are.** A collection's `index.md` may carry `bucket: <name>`; a
 collection without that line is in the site's default bucket. Site-level files (`_catalog/`, `_library/`,
@@ -1195,23 +1198,25 @@ storage:
     lab:
       endpoint: fsn1.your-objectstorage.com
       region: fsn1
-      bucket: anthive4a
-      prefix: lab             # the same on every site that names this bucket
+      bucket: anthive-lab       # a physical bucket of its own, used from its root
     partner:
       endpoint: fsn1.your-objectstorage.com
       region: fsn1
-      bucket: anthive4a
-      prefix: partner
-      mode: ro                # read only on this site; another site writes it
+      bucket: anthive-partner
+      mode: ro                  # read only on this site; another site writes it
 ```
 
 - `mode` is `rw` (the default) or `ro`. The default bucket must be `rw`: ingest, deposits and the site-level
   folders are written there. `holds` (`any`, `open`, `restricted`, `public`) says what the bucket is meant to hold; `check` warns
   about a dataset that does not fit it (see "What a bucket holds").
-- With `storage:` set, leave the location out of the `s3` block. ant-stack fills `s3.bucket`, `s3.prefix` and
-  `s3.endpoint` from the default bucket, so the deposit, incoming and catalog prefixes follow it. An `s3.bucket`,
-  `s3.prefix` or `s3.endpoint` that says something else, or `s3.enabled: false`, stops `check` and `up` with
-  `storage_conflicts_s3`. `s3.api_access` keeps its meaning.
+- No `prefix`. A bucket entry with a prefix stops `check` and `up` (`bucket_prefix_not_allowed`), and so do two
+  entries for one physical bucket at one endpoint (`bucket_shared_physical`). Create a physical bucket for each
+  named bucket.
+- With `storage:` set, leave the location out of the `s3` block. ant-stack fills `s3.bucket`, `s3.prefix` (empty)
+  and `s3.endpoint` from the default bucket, so the deposit, incoming and catalog prefixes follow it. An
+  `s3.bucket`, `s3.prefix` or `s3.endpoint` that says something else, or `s3.enabled: false`, stops `check` and
+  `up` with `storage_conflicts_s3`. `s3.api_access` keeps its meaning. A site whose containers hold no S3 key
+  at all leaves `storage:` out of site.yaml; see "Keyless containers (host-side sync)".
 - Keys never go into site.yaml. Put each bucket's read-write pair in
   `<state_dir>/secrets/s3_<name>_access_key_id` and `s3_<name>_secret_access_key`, and a read pair in
   `s3_<name>_read_access_key_id` and `s3_<name>_read_secret_access_key`. The default bucket may keep using
@@ -1221,18 +1226,19 @@ storage:
 - An `endpoint` is a host name (`https://` is assumed) or a full URL, so `http://127.0.0.1:9000` works for
   MinIO and similar. A bucket entry may set `use_path_style: true` (path-style addressing, which MinIO and
   most self-hosted stores need). Both are set per bucket.
-- Bucket names are free; pick descriptive ones (`bds-public`, `bds-intern`) and use one name for one place in
-  every site of the lab. A physical bucket name can be used at one endpoint only per site, because S3 calls
-  name a bucket and never an endpoint.
+- Bucket names are free; pick descriptive ones (`bds-public`, `bds-intern`) and use one name for one physical
+  bucket in every site of the lab. A physical bucket name can be used at one endpoint only per site, because
+  S3 calls name a bucket and never an endpoint.
 
 A site whose `anthive.yaml` is written by hand puts the same `storage:` block there, with the keys in each
 bucket entry (`access_key_id`, `secret_access_key`), and sets `datasets_deposit_site_id` (the site name the
-marker checks).
+marker checks). lib/config still reads a `prefix` there; only `ant-stack` refuses it, so leave it out in a
+hand-written file too.
 
 #### The bucket marker: one writer per bucket
 
-Each named bucket holds one small object, `<prefix>_anthive_bucket.json`, that names the bucket and the one site
-that writes it. Write it once, on the writer site:
+Each named bucket holds one small object at its root, `_anthive_bucket.json`, that names the bucket and the one
+site that writes it. Write it once, on the writer site:
 
 ```bash
 bin/ops/ant-stack ingest -- ant storage init-bucket lab
@@ -1250,7 +1256,7 @@ the collections in each and the marker state; `ant storage check` exits 1 when a
 | `bucket_marker_other_writer` | a writable bucket's marker names another site: every write there is refused | yes |
 | `bucket_marker_wrong_name` | the marker names another bucket: two names for one place, or one name for two | yes |
 | `bucket_marker_invalid` | the marker is not a usable marker | yes |
-| `bucket_not_configured` | a collection's `bucket:` names a bucket site.yaml does not have; its datasets are not served or synced | no (advice) |
+| `bucket_not_configured` | a collection's `bucket:` names a bucket site.yaml does not have; its datasets are not served or synced. Not checked with `s3.enabled: false` (keyless: the buckets live in the host's config) | no (advice) |
 
 A read-only bucket whose marker names another site is the normal case and says nothing. A bucket without a
 marker (every bucket of a site upgraded from an earlier release) keeps working with the warning until
@@ -1268,38 +1274,44 @@ Every S3 write of the dataset pushers and every S3 delete of any Anthive tool pa
    - a site-level key is in the default bucket,
    - a dataset key belongs to a collection folder of this site's store whose `bucket:` is that bucket.
 
-So a site never touches another site's collections in a shared physical bucket, even with an empty prefix: a
-root site's store has no `intern` collection, so `intern/...` is refused. The client every tool uses also
-refuses any write call on a read-only bucket before a request is sent, as a second layer. A refused key is
-logged with the code `S3GateRefused` and stays; `ant sync push` prints `[REFUSED]` and goes on, and skips the
-files of read-only collections with `[SKIP]`. The gate stops mistakes in Anthive's own tools, not a person with
-the keys and the aws command.
+A site therefore writes only below its own collections. On an older layout where a site without `storage:`
+shares a physical bucket with another site, a root site's store has no `intern` collection, so `intern/...` is
+refused. The client every tool uses also refuses any write call on a read-only bucket before a request is sent,
+as a second layer. A refused key is logged with the code `S3GateRefused` and stays; `ant sync push` prints
+`[REFUSED]` and goes on, and skips the files of read-only collections with `[SKIP]`. The gate stops mistakes in
+Anthive's own tools, not a person with the keys and the aws command.
 
-#### Two sites, one physical bucket
+#### Two sites
 
-Give each site its own named bucket (its own prefix) and make it the writer there; name the other site's bucket
-`mode: ro` where a site reads it. Each site keeps its own `site.name`, `state_dir`, secrets, h5adstore clone and
-ports. Run `init-bucket` once on each writer site.
+Each site writes its own physical bucket (or buckets) and is the writer named in their markers; a site names
+another site's bucket with `mode: ro` where it reads it. Each site keeps its own `site.name`, `state_dir`,
+secrets, h5adstore clone and ports. Run `init-bucket` once on each writer site.
 
 1. **One checkout, one site file per site**, for example `/srv/anthive/sites/anthive.yaml` and
    `/srv/anthive/sites/intern.yaml`, named in every `ant-stack` command with `--site <file>` or
    `ANTHIVE_SITE=<file>`. `site.public_url`, `hostnames` and the ports must differ between the sites.
-2. **Prefixes.** Neither prefix may lie inside the other's collections. An empty prefix (the bucket root) works
-   next to a prefixed site, because the gate only lets a site write below its own collections; `check` still
-   prints advice for it (`s3_prefix_empty`).
-3. **Deposits stay on their site.** Each site's watcher reads only its own incoming folder (`P/__incoming/`)
-   and publishes into its own default bucket. `check` warns (`s3_incoming_outside_prefix`,
-   `s3_catalog_outside_prefix`) when the incoming or catalog prefix lies outside the site's prefix.
+2. **One physical bucket per named bucket.** Two sites never write the same physical bucket, and neither does
+   one site under two names. A site at the root of its bucket is the normal case and gets no warning.
+3. **Deposits stay on their site.** Each site's watcher reads only its own incoming folder (`__incoming/` of its
+   default bucket) and publishes into that bucket.
 4. **Reading the other site's datasets.** A site serves a dataset of another site's bucket only as a copy of the
    metadata made with `ant share copy`; see "Sharing a dataset with another site". The reading site names the
-   owner's bucket with `mode: ro` and holds a read key for it.
+   owner's bucket with `mode: ro` and holds a read key for it (in its secrets, or, keyless, in the host's
+   config).
 
-To name the buckets of a running site without moving data: add a `storage:` block whose default bucket has the
-site's current endpoint, physical bucket and `s3.prefix` (every key stays the same), remove the location from
-the `s3` block, put the keys in the per-bucket secret files, run `check` and `up`, then
+#### Naming the buckets of a running site
+
+A site at the root of its bucket (`s3.prefix` empty) names its bucket without moving data: add a `storage:` block
+whose default bucket has the site's current endpoint and physical bucket (every key stays the same), remove the
+location from the `s3` block, put the keys in the per-bucket secret files, run `check` and `up`, then
 `ant-stack ingest -- ant storage init-bucket <name>` and `ant-stack ingest -- ant storage stamp` (it adds
 `bucket: <default>` to every collection without one, as a minimal one-line edit, and commits the changed
 `index.md` files in the h5adstore; `--dry-run` lists them, `--no-commit` leaves the commit to you).
+
+A site with a non-empty `s3.prefix` cannot take a `storage:` block as it is. It keeps working without one. To
+name its buckets, copy its objects to the root of a new physical bucket first (for example
+`aws s3 sync s3://<old bucket>/<prefix>/ s3://<new bucket>/`, then compare the object counts and sizes), point
+the default bucket at the new one, and remove the old objects only after the site has run from the new bucket.
 
 #### Shared folders are retired
 
@@ -1362,7 +1374,7 @@ bin/ops/ant-stack ingest -- ant storage move LabG --to bds-private            # 
 bin/ops/ant-stack ingest -- ant storage move LabG --to bds-private --apply
 ```
 
-`move` copies every object below `<prefix>LabG/` to the target bucket (a server-side copy when both buckets
+`move` copies every object below `LabG/` to the target bucket (a server-side copy when both buckets
 share a key pair, a streamed copy through the host otherwise), compares size and sha256 of every copy with the
 source (the `x-amz-meta-sha256` of the object, or the hash of its bytes when it has none), and only then changes
 the `bucket:` line of `LabG/index.md` and commits that one file in the store repository (`--no-commit` leaves the
@@ -1387,7 +1399,7 @@ bin/ops/ant-stack ingest -- ant storage drop-old LabG --approved-by "Your Name" 
 ```
 
 `drop-old` checks that every object of the old copy exists in the new bucket with the same size and sha256, lists
-any that do not (nothing is deleted then), and deletes only keys below `<old prefix>LabG/` through the delete
+any that do not (nothing is deleted then), and deletes only keys below `LabG/` through the delete
 gate. It needs `--force` while `share_with` is not empty, and clears the record afterwards. Every applied move and
 deletion appends a JSON line (time, action, collection, buckets, counts, the `--approved-by` name, the OS user)
 to `<state_dir>/storage_audit.jsonl`. A new move of the same collection waits until `drop-old` has run.
@@ -1406,7 +1418,7 @@ bin/ops/ant-stack ingest -- ant storage drop-collection LabG --bucket bds-privat
 ```
 
 The first form is a dry run that prints the number of objects and their total size. `--apply` deletes every key
-below `<prefix>LabG/` of that bucket through the delete gate and prints a summary. The bucket must be `mode: rw`
+below `LabG/` of that bucket through the delete gate and prints a summary. The bucket must be `mode: rw`
 with a marker that names this site. The command refuses while the store still holds the collection's `index.md` or any of its dataset `.md` files
 and `bucket:` names this bucket; the message says which it found. A folder with only data files in it
 does not count. If the collection's `index.md` is there but names another bucket, the objects are a leftover copy
@@ -1420,6 +1432,93 @@ A bucket may say what it is meant to hold with `holds: open`, `restricted`, `pub
 `ant-stack check` and `ant storage check` then warn about a dataset that does not fit its bucket: a restricted
 agreement in a bucket marked `open` or `public`, a dataset with `access: public` in one marked `restricted`
 (`bucket_holds_mismatch` in `check`). It is a warning only. The curator decides which bucket a collection is in.
+
+#### Keyless containers (host-side sync)
+
+A site can keep every S3 key out of its containers. The containers then serve local files only, and a cron job
+on the host, with the keys in a folder only that user can read, pulls the data and checks the copied datasets.
+This works with several named buckets and with datasets copied from other sites (since 2.54.1).
+
+**site.yaml** has no `storage:` block and turns S3 off:
+
+```yaml
+s3:
+  enabled: false
+```
+
+`check` then asks for no key files, and does not report collections whose `bucket:` site.yaml does not name
+(`bucket_not_configured` is not checked): the buckets live in the host's config.
+
+**The host's anthive.yaml**, in a folder of the run_as user with mode 0700 (here `/etc/anthive-host/`, so
+`chmod 700 /etc/anthive-host` and `chmod 600 /etc/anthive-host/anthive.yaml`), names the site's store and
+state folder and every bucket, one physical bucket per named bucket and no prefix:
+
+```yaml
+# /etc/anthive-host/anthive.yaml (mode 0600, folder mode 0700)
+h5adstore: /srv/anthive/h5adstore          # the site's data.h5adstore
+state_dir: /srv/anthive/state              # the site's state_dir (the api reads share_status.json there)
+datasets_deposit_site_id: intern           # the site's site.name (the bucket markers name it)
+api_url: http://127.0.0.1:8079             # the tools listener, if published (see below)
+storage:
+  default_bucket: bds-intern
+  buckets:
+    bds-intern:                            # this site's own bucket
+      endpoint: fsn1.your-objectstorage.com
+      region: fsn1
+      bucket: anthive4a
+      mode: rw
+      access_key_id: <read-write key id>
+      secret_access_key: <read-write secret>
+    bds-public:                            # another site's bucket, read only
+      endpoint: fsn1.your-objectstorage.com
+      region: fsn1
+      bucket: <that site's physical bucket>
+      mode: ro
+      access_key_id: <read key id>
+      secret_access_key: <read secret>
+```
+
+Name every bucket that a collection's `bucket:` or a copy's `source.bucket` names. A bucket the host only reads
+needs only a read pair. The host config is not rendered by ant-stack and never enters a container.
+
+**The cron job** runs as the run_as user, every hour, with `uv` on `PATH` (see "Run syncs from cron or a systemd
+timer"):
+
+```
+PATH=<HOME>/.local/bin:/usr/local/bin:/usr/bin:/bin
+ANTHIVE_CONFIG=/etc/anthive-host/anthive.yaml
+
+17 * * * *  flock -n /tmp/anthive-sync.lock sh -c 'git -C /srv/anthive/h5adstore pull --ff-only -q; /srv/anthive/anthive4/bin/ops/ant-sync pull --include-duckdb --include-copies; /srv/anthive/anthive4/bin/ops/ant-share status --write-status' >> /srv/anthive/logs/sync-pull.log 2>&1
+```
+
+- `ant sync pull --include-copies` also pulls the datasets copied from another site (a `source:` block in the
+  `.md`): their `.duckdb`, `.h5ad` and sidecar parquets, from the owner's bucket named in `source.bucket`. Each
+  duckdb is checked against `source.duckdb_sha256` or `source.duckdb_etag` and each h5ad against
+  `source.sha256`, before the download and on the downloaded bytes. A file the owner changed since the copy is
+  not placed: the pull prints `[REFUSED] ... ant share copy --update ...` and exits 1, and the copy keeps the
+  file it had (or stays unavailable if it had none). After `ant share copy --update` the next pull replaces the
+  file. Files are written to a temporary name and renamed into place, so a hard link of the old file elsewhere
+  keeps its bytes. Nothing is ever written to the owner's bucket. Without the flag copies are skipped, as before.
+  Leave out `--include-duckdb` on a `sync_policy.mode: priority` site. Copies are pulled whole, outside the
+  priority budget.
+- `ant share status --write-status` probes the owner's buckets and writes the result to
+  `<state_dir>/share_status.json` (key `share_status_file`, env `ANTHIVE_SHARE_STATUS_FILE`), atomically. The file
+  holds per copy its store path, ids, the owner site and named bucket, the probe outcome (`ok`, `missing`,
+  `forbidden`, `unreachable`), the deviations and the time of the check; never an endpoint, a physical bucket or a
+  key. The api, which cannot probe, shows these deviations to admins in `data_location`, with
+  `source_check: {"from": "host", "checked_at": ..., "probe": ...}`. It reads the file at each catalogue scan and
+  takes a changed file within about 30 seconds without a rescan. A file older than two days, or one it cannot
+  read, is ignored with one line in the api log. The command exits 1 when a copy has a problem (an access more
+  open than the owner's), as `ant share status` does.
+- **The rescan.** The pull asks the api to rescan when it placed a `.duckdb`, through `api_url`. From the host
+  the api is reachable only through Caddy's tools listener, `http://127.0.0.1:<ports.tools>` (default 8079),
+  which `up` publishes while deposits or artefacts are on; the call needs the internal secret, which the pull
+  finds because the host config's `state_dir` is the site's. On a site without that listener the pull prints
+  `ant-serve catalog refresh: skipped`: add `; /srv/anthive/anthive4/bin/ops/ant-stack restart api` to the job
+  when the log shows a placed file, or restart the api by hand after a pull that brought new data. New copies
+  and updated files are served only after a rescan; the deviations need none.
+
+Until the first pull has placed a copy's duckdb, the api lists the copy as unavailable (`forbidden`).
 
 ### Sharing a dataset with another site
 
@@ -1494,6 +1593,11 @@ copied from another site` for each. A `.duckdb` placed in a copy's folder by han
 dataset: the `.md` `source:` block decides, so the copy keeps its `served_from`, its deviation checks and its
 refusals (`POST /admin/refresh-views` answers 409 for it).
 
+The one exception is a site whose containers hold no S3 key (see "Keyless containers (host-side sync)"). Its
+api cannot read the owner's bucket, so the host's cron pulls the copy's files with `ant sync pull
+--include-copies`, checked against the `source:` block, and never places a file the owner changed since the
+copy. The copy stays a copy: same `source:` block, same refusals, nothing pushed back.
+
 **Access.** A copy may be stricter than the owner's `access` and never more open. `ant md-check` reports a
 more open copy as `copy_access_more_open` and `ant-stack check` stops on it.
 
@@ -1520,7 +1624,8 @@ is down is listed as unavailable.
 
 **What users see.** `/databases` and `/databases/{id}/info` carry `served_from` (`{"site": "<owner>"}` for a copy,
 absent otherwise), `available` and `unavailable_reason`. Admins also get `data_location` (`bucket`, `mode`,
-`source_deviations`). No endpoint, physical bucket or prefix is shown to anyone else. The MCP tools say
+`source_deviations`, and on a keyless site `source_check`, which says the deviations come from the host's
+check and when it ran). No endpoint, physical bucket or prefix is shown to anyone else. The MCP tools say
 "data held by site <owner>" for a copy.
 
 ### A mirror with a hand-picked subset (symlinked stores and library)
@@ -1769,7 +1874,8 @@ Read every entry between your current version (top-right of the site, or
 | **2.52.1** | Fixes from the 2.52.0 scratch check. (1) `ant-stack check` really probes the registry of sites: its script header lacked boto3, so on a host the probe never ran and `check` warned `[shared_registry_unreadable]` ("No module named 'boto3'") on every S3 site and could not see a taken site id. (2) `ant shared drop-own-copy` ran only inside the container: on a host it failed with "No module named 'numpy'"; it now reads the deposits database directly. | Same as 2.52.0. A site already on 2.52.0: check out v2.52.1, set `images.tag: 2.52.1`, `pull`, `check`, `up`. |
 | **2.52.2** | (1) `auth.smtp.subject` sets the subject of every mail Authelia sends (default `[Anthive] {title}`), so sites that send from one mailbox can be told apart, for example `[Anthive intern] {title}`; `check` advises `[smtp_subject_no_title]` when `{title}` is missing. (2) The front door shows an animated ant logo (a still frame with reduced motion); every other page keeps the static logo. | None. To use the new subject: set `auth.smtp.subject` in `site.yaml`, `check`, `up` (Authelia reads it at start). |
 | **2.53.0** | Dataset status (see "Dataset status: agreements and owners"): every dataset shows whether it is private or public, the agreement the data is held under and the lab that owns it, on its page, its collection and `/collections`, with filters in the API and the MCP server. (1) New optional keys `anthive.dataset_agreements` and `anthive.dataset_owners` in `site.yaml`; each replaces the default list. (2) `check` fails `[restricted_data_public]` when a dataset with a restricted agreement (Synapse, VIB, KU Leuven, MTA, or one the site does not list) is public, and `[restricted_data_anonymous]` when restricted datasets would be visible without a login (`internal_requires_auth: false`); a site without logins that hides its private datasets only gets advice. (3) Deposits without `agreement=` or `owner=` in the sidecar are held for an admin. (4) The technology vocabulary has `10x_flex`. (5) Shared bucket fixes from an end-to-end check of two prefixed sites and a root site: `ant ingest prune --include-catalog-orphans` no longer deletes artefact files or the S3 copies of catalogued datasets that are not local (priority mode, inactive datasets), and clears its ledger; `ant shared gc` never sweeps a deeper shared folder; a detach never replaces a newer own file with an older shared copy; uploads refuse keys below `_shared/` or another site's prefix; `check` fails `[shared_catalog_prefix_taken]` when `datasets.catalog_prefix` lies at or below another registered site's prefix. | `ant-stack check`: fix any `[restricted_data_public]` dataset (set `access: internal` or correct its agreement) before `up`. Add your own labs to `anthive.dataset_owners` if they are not in the default list. Then `ant-stack pull`, `ant-stack up`. |
-| **2.54.0** | Access tier and PI (see "Dataset status: agreements and owners"): every dataset and collection shows one of three badges, Public, Internal or Private, with the PI (the owner lab) next to it, in the web UI, the API (`access_tier`, filter `access_tier=`) and the MCP server. Internal means private data under one of the site's in-house agreements or an open one; Private means private data under any other agreement or with no agreement. New optional key `anthive.dataset_internal_agreements` in `site.yaml` (default `[vib, kuleuven]`; it replaces the default list). The old `/collections?vis=` links still work. Also: `ant convert` refuses an `.md` without `layers_include` when the `.h5ad` has expression (`--allow-no-layers` to build one without on purpose), and expression queries on a dataset without layers answer 409 `no_expression_layers` instead of a 500; `ant-stack check` prints the id in brackets on PROBLEM lines as on WARNING lines; `ant-stack pull` no longer offers to remove `:latest` or other tags of the image the site uses. Named buckets (see "Buckets" and "Sharing a dataset with another site", doc/DESIGN_multi_bucket.md, phases 0, 1 and 2). (1) New optional `storage:` block: several named buckets (endpoint, physical bucket, prefix, `mode: rw|ro`), keys in `secrets/s3_<name>_*`; a collection's `index.md` says `bucket: <name>`. A site without `storage:` keeps one bucket `home` from its `s3` block and every key stays the same. (2) A marker object `<prefix>_anthive_bucket.json` names each bucket's one writer (`ant storage init-bucket`); writes and deletes need it (a missing marker warns). New `ant storage status`, `check`, `init-bucket`, `stamp`. Phase 2 adds `ant storage move`, `drop-old` and `drop-collection` (dry runs unless `--apply`, audit lines in `<state_dir>/storage_audit.jsonl`), a `holds:` warning in `check`, and `--force` for `ant ingest purge` and `ant-inactive mark` while `share_with` lists readers; `ant ingest prune` never deletes a removed collection's files. (3) The delete and write gate has new rules: a site writes only below its own collections in its writable buckets, site-level files only in the default bucket; the registry `_shared/_sites/` is no longer read or written. (4) Shared folders (2.52) are retired: `ant shared`, `s3.shared` and `shared_folder:` are gone; ant-stack drops `s3.shared` with a warning. (5) New `check` ids `bucket_marker_*`, `bucket_key_missing`, `bucket_not_configured`; `storage_conflicts_s3` stops `check` and `up`; `shared_site_id_taken`, `shared_catalog_prefix_taken` and `shared_registry_unreadable` are gone. (6) Phase 1: a dataset can be copied between sites with `share_with` (owner) and `ant share copy` (reader). A copy carries a `source:` block and is refused by every tool that changes data (`copied from site <x>; change it there`, 409 `copied_dataset` in ant-serve). ant-serve builds the dataset list from the `.md` files and lists a copy that cannot be read as `available: false` (503 on data routes); `/databases` adds `served_from`, `available`, `unavailable_reason` and, for admins, `data_location`. `ant sync push` keeps the `.h5ad.mus` of shared datasets current in the bucket. `ant sync pull` skips copied datasets; a copy on a site whose api has no S3 access is listed as unavailable (`forbidden`). New `check` ids `source_incomplete`, `copy_access_more_open` (blocking) and `source_data_changed`, `source_terms_changed`, `source_annotation_differs`, `copied_dataset_unavailable` (advice). | If a script of yours runs `ant convert` on an `.md` without `layers_include`, add the list (see "Convert your own .h5ad"). If your lab's own data uses an agreement other than `vib` or `kuleuven`, list your in-house agreements under `anthive.dataset_internal_agreements`; otherwise those datasets read Private. Then `ant-stack pull`, `ant-stack up`. Named buckets: A site without `storage:`: none; the tools that write log once that its bucket has no marker, which `ant-stack ingest -- ant storage init-bucket home` writes (optional). A site that used `ant shared`: before the upgrade give every dataset with `shared_folder:` its own copy again (push it, then remove the line) or it is served from its own prefix and may be missing there. Objects below `_shared/` and `P/_catalog/shared_refs.json` are left alone; an admin may remove them. To name buckets: "Buckets", last paragraph of "Two sites, one physical bucket". To share a dataset: "Sharing a dataset with another site". |
+| **2.54.0** | Access tier and PI (see "Dataset status: agreements and owners"): every dataset and collection shows one of three badges, Public, Internal or Private, with the PI (the owner lab) next to it, in the web UI, the API (`access_tier`, filter `access_tier=`) and the MCP server. Internal means private data under one of the site's in-house agreements or an open one; Private means private data under any other agreement or with no agreement. New optional key `anthive.dataset_internal_agreements` in `site.yaml` (default `[vib, kuleuven]`; it replaces the default list). The old `/collections?vis=` links still work. Also: `ant convert` refuses an `.md` without `layers_include` when the `.h5ad` has expression (`--allow-no-layers` to build one without on purpose), and expression queries on a dataset without layers answer 409 `no_expression_layers` instead of a 500; `ant-stack check` prints the id in brackets on PROBLEM lines as on WARNING lines; `ant-stack pull` no longer offers to remove `:latest` or other tags of the image the site uses. Named buckets (see "Buckets" and "Sharing a dataset with another site", doc/DESIGN_multi_bucket.md, phases 0, 1 and 2). (1) New optional `storage:` block: several named buckets (endpoint, physical bucket, prefix, `mode: rw|ro`), keys in `secrets/s3_<name>_*`; a collection's `index.md` says `bucket: <name>`. A site without `storage:` keeps one bucket `home` from its `s3` block and every key stays the same. (2) A marker object `<prefix>_anthive_bucket.json` names each bucket's one writer (`ant storage init-bucket`); writes and deletes need it (a missing marker warns). New `ant storage status`, `check`, `init-bucket`, `stamp`. Phase 2 adds `ant storage move`, `drop-old` and `drop-collection` (dry runs unless `--apply`, audit lines in `<state_dir>/storage_audit.jsonl`), a `holds:` warning in `check`, and `--force` for `ant ingest purge` and `ant-inactive mark` while `share_with` lists readers; `ant ingest prune` never deletes a removed collection's files. (3) The delete and write gate has new rules: a site writes only below its own collections in its writable buckets, site-level files only in the default bucket; the registry `_shared/_sites/` is no longer read or written. (4) Shared folders (2.52) are retired: `ant shared`, `s3.shared` and `shared_folder:` are gone; ant-stack drops `s3.shared` with a warning. (5) New `check` ids `bucket_marker_*`, `bucket_key_missing`, `bucket_not_configured`; `storage_conflicts_s3` stops `check` and `up`; `shared_site_id_taken`, `shared_catalog_prefix_taken` and `shared_registry_unreadable` are gone. (6) Phase 1: a dataset can be copied between sites with `share_with` (owner) and `ant share copy` (reader). A copy carries a `source:` block and is refused by every tool that changes data (`copied from site <x>; change it there`, 409 `copied_dataset` in ant-serve). ant-serve builds the dataset list from the `.md` files and lists a copy that cannot be read as `available: false` (503 on data routes); `/databases` adds `served_from`, `available`, `unavailable_reason` and, for admins, `data_location`. `ant sync push` keeps the `.h5ad.mus` of shared datasets current in the bucket. `ant sync pull` skips copied datasets; a copy on a site whose api has no S3 access is listed as unavailable (`forbidden`). New `check` ids `source_incomplete`, `copy_access_more_open` (blocking) and `source_data_changed`, `source_terms_changed`, `source_annotation_differs`, `copied_dataset_unavailable` (advice). | If a script of yours runs `ant convert` on an `.md` without `layers_include`, add the list (see "Convert your own .h5ad"). If your lab's own data uses an agreement other than `vib` or `kuleuven`, list your in-house agreements under `anthive.dataset_internal_agreements`; otherwise those datasets read Private. Then `ant-stack pull`, `ant-stack up`. Named buckets: A site without `storage:`: none; the tools that write log once that its bucket has no marker, which `ant-stack ingest -- ant storage init-bucket home` writes (optional). A site that used `ant shared`: before the upgrade give every dataset with `shared_folder:` its own copy again (push it, then remove the line) or it is served from its own prefix and may be missing there. Objects below `_shared/` and `P/_catalog/shared_refs.json` are left alone; an admin may remove them. To name buckets: "Buckets", "Naming the buckets of a running site". To share a dataset: "Sharing a dataset with another site". |
+| **2.54.1** | Keyless containers with named buckets and copies (see "Keyless containers (host-side sync)"). (1) `ant sync pull --include-copies` pulls the datasets copied from another site from the owner's bucket named in `source.bucket`, checks the duckdb against `source.duckdb_sha256` or `source.duckdb_etag` and the h5ad against `source.sha256`, and never places a file the owner changed since the copy (`[REFUSED]`, exit 1); without the flag nothing changes. It keeps what it placed in `<state_dir>/copy_pulls.json`. (2) `ant share status --write-status [PATH]` writes the copies' probe outcome and deviations to `<state_dir>/share_status.json` (new key `share_status_file`, env `ANTHIVE_SHARE_STATUS_FILE`); an api with S3 off shows them to admins in `data_location`, with `source_check`. (3) One physical bucket per named bucket, used from its root (decided 2026-12-20): `check` and `up` refuse a `storage:` bucket with a `prefix` (`bucket_prefix_not_allowed`) and two named buckets on one endpoint and physical bucket (`bucket_shared_physical`). A site without `storage:` keeps its `s3.prefix`. The advice `s3_prefix_empty` is gone, and `bucket_not_configured` is not checked with `s3.enabled: false`. | A site with a `prefix` in a `storage:` bucket: move its objects to a physical bucket of its own first (see "Naming the buckets of a running site"); `check` names the entry. A keyless site that serves copies: write the host's `anthive.yaml` and the cron job of "Keyless containers (host-side sync)". Then `ant-stack pull`, `ant-stack up`. |
 
 #### Upgrading to 2.41.0
 

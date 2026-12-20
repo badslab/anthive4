@@ -1039,6 +1039,289 @@ def _print_skipped_copies(copied: Set[str], filter_pattern: Optional[str] = None
         print(f"  SKIP {stem}: copied from another site; read from the owner's bucket, not pulled")
 
 
+#: ``<state_dir>/copy_pulls.json``: per copied dataset pulled with ``--include-copies``, the source-block values
+#: each placed file was verified against, with the size and mtime it was placed with. A local file that still
+#: matches its record is not hashed again; one that does not (or a changed ``source:`` block) is checked anew.
+COPY_PULLS_FILE = 'copy_pulls.json'
+COPY_READ_BYTES = 8 * 1024 ** 2
+
+
+class _CopyRefused(Exception):
+    """One file of a copied dataset is not placed; ``failure`` False for a skip that is not an error."""
+
+    def __init__(self, message: str, failure: bool = True):
+        super().__init__(message)
+        self.failure = failure
+
+
+def _copy_records_path() -> Path:
+    import config as config_module  # noqa: PLC0415
+    return config_module.get_state_dir() / COPY_PULLS_FILE
+
+
+def _load_copy_records(path: Path) -> Dict[str, dict]:
+    import json  # noqa: PLC0415
+    try:
+        records = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return records if isinstance(records, dict) else {}
+
+
+def _save_copy_records(path: Path, records: Dict[str, dict]) -> None:
+    import json  # noqa: PLC0415
+    from durable_io import durable_write_text  # noqa: PLC0415
+    durable_write_text(path, json.dumps(records, indent=1, sort_keys=True) + '\n')
+
+
+def _copy_expected(source: dict, kind: str) -> Dict[str, str]:
+    """What the ``source:`` block records for one file of a copy: the duckdb's ETag and sha256, the h5ad's
+    sha256 (``source.sha256``). Empty values are left out; sidecars have no record (``{}``)."""
+    if kind == 'duckdb':
+        expected = {'etag': str(source.get('duckdb_etag') or '').strip().strip('"'),
+                    'sha256': str(source.get('duckdb_sha256') or '').strip().lower()}
+    elif kind == 'h5ad':
+        expected = {'sha256': str(source.get('sha256') or '').strip().lower()}
+    else:
+        expected = {}
+    return {name: value for name, value in expected.items() if value}
+
+
+def _object_matches(expected: Dict[str, str], info) -> Tuple[bool, str]:
+    """Whether the owner's object (a HEAD, ``share.ObjectInfo``) is the one the source block recorded, decided
+    as ``share.deviations`` decides ``source_data_changed``: the sha256 when both sides have one, else the ETag."""
+    if expected.get('sha256') and info.sha256:
+        return info.sha256 == expected['sha256'], f"sha256 {info.sha256}, the copy recorded {expected['sha256']}"
+    if expected.get('etag') and info.etag:
+        return info.etag == expected['etag'], f"ETag {info.etag}, the copy recorded {expected['etag']}"
+    return True, ''
+
+
+def _file_matches(path: Path, expected: Dict[str, str], sha256: Optional[str] = None,
+                  etag: Optional[str] = None) -> Tuple[bool, str]:
+    """Whether a local file holds what ``expected`` records (sha256 first, else the ETag); ``sha256`` is the
+    file's hash when already known. An ETag whose part size cannot be recomputed cannot disprove the file."""
+    if expected.get('sha256'):
+        actual = sha256 or sha256_file(path)
+        return actual == expected['sha256'], f"sha256 {actual}, the copy recorded {expected['sha256']}"
+    reference = expected.get('etag') or etag
+    if reference:
+        same = _same_content(path, reference)
+        return same is not False, f"the bytes do not give ETag {reference}"
+    return True, ''
+
+
+def _local_record_current(local: Path, record: Optional[dict], expected: Dict[str, str]) -> bool:
+    if not record or not local.exists() or record.get('expected') != expected:
+        return False
+    info = local.stat()
+    return record.get('size') == info.st_size and record.get('mtime_ns') == info.st_mtime_ns
+
+
+def _record_for(local: Path, expected: Dict[str, str]) -> dict:
+    info = local.stat()
+    return {'expected': expected, 'size': info.st_size, 'mtime_ns': info.st_mtime_ns}
+
+
+def _download_verified(client, bucket: str, key: str, local: Path, etag: str, size: int,
+                       expected: Dict[str, str], label: str) -> None:
+    """Stream one object into a temp file next to ``local`` (GET pinned to ``etag`` with IfMatch), hash it on the
+    way, check it against ``expected`` (or, with no record, against the ETag) and only then rename it over the
+    name (lib/durable_io: a new inode, so a hard link of the old file elsewhere keeps its bytes). A mismatch
+    removes the temp file and raises :class:`_CopyRefused`; ``local`` is then untouched."""
+    import os  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+    from durable_io import durable_replace  # noqa: PLC0415
+    local.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp_name = tempfile.mkstemp(prefix=f'.{local.name}.', suffix='.partial', dir=str(local.parent))
+    temp = Path(temp_name)
+    digest = hashlib.sha256()
+    try:
+        body = client.get_object(Bucket=bucket, Key=key, IfMatch=f'"{etag}"')['Body']
+        progress = _ProgressCallback(label, size)
+        with os.fdopen(handle, 'wb') as out:
+            for chunk in body.iter_chunks(COPY_READ_BYTES):
+                out.write(chunk)
+                digest.update(chunk)
+                progress(len(chunk))
+        if temp.stat().st_size != size:
+            raise _CopyRefused(f'{label}: got {temp.stat().st_size} bytes, the object has {size}; not placed')
+        same, why = _file_matches(temp, expected, sha256=digest.hexdigest(), etag=etag)
+        if not same:
+            raise _CopyRefused(f"{label}: the downloaded file is not the one the copy recorded ({why}); not placed")
+        durable_replace(temp, local)
+    except BaseException:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _copy_files(client, named, stem: str) -> Dict[str, Tuple[str, dict]]:
+    """``{store rel: (kind, listing entry)}`` of a copied dataset's data files in its owner's bucket: the
+    ``.duckdb``, the ``.h5ad`` and the sidecars of exactly this stem (layer parquets, ``.de`` and ``.scores``
+    parquets). Never the ``.md`` or the ``.h5ad.mus`` (the copy keeps its own, in git)."""
+    folder, _, name = stem.rpartition('/')
+    folder_key = named.key(folder + '/')
+    found: Dict[str, Tuple[str, dict]] = {}
+    for page in client.get_paginator('list_objects_v2').paginate(Bucket=named.bucket, Prefix=named.key(stem + '.')):
+        for obj in page.get('Contents') or []:
+            file_name = obj['Key'][len(folder_key):]
+            rel = f'{folder}/{file_name}'
+            if file_name == f'{name}.duckdb':
+                found[rel] = ('duckdb', obj)
+            elif file_name == f'{name}.h5ad':
+                found[rel] = ('h5ad', obj)
+            elif _sidecar_stem(file_name) == name and file_name.endswith(BUNDLE_SUFFIXES):
+                found[rel] = ('sidecar', obj)
+    return found
+
+
+COPY_FILE_ORDER = ('duckdb', 'h5ad', 'sidecar')
+
+
+def _pull_one_copy(client, data_folder: Path, stem: str, source: dict, named, files: Dict[str, Tuple[str, dict]],
+                   records_path: Path, records: dict, dry_run: bool, api_url: str,
+                   min_free_bytes: Optional[int], overwritten: list) -> Dict[str, int]:
+    """The files of one copied dataset, duckdb first (see :func:`_pull_copies`). Returns counts
+    ``{placed, current, failures, duckdb_placed}``."""
+    counts = {'placed': 0, 'current': 0, 'failures': 0, 'duckdb_placed': 0}
+    owner, bucket_name = source.get('site') or '?', named.name
+    dataset_records = dict(records.get(stem) or {})
+    duckdb_ok = False
+    for rel, (kind, obj) in sorted(files.items(), key=lambda item: (COPY_FILE_ORDER.index(item[1][0]), item[0])):
+        if kind != 'duckdb' and not duckdb_ok:
+            break                                  # nothing of a dataset whose duckdb was refused
+        local = data_folder / rel
+        expected = _copy_expected(source, kind)
+        label = f'{rel} (from site {owner}, bucket {bucket_name})'
+        try:
+            if kind in ('duckdb', 'h5ad') and not expected:
+                what = 'duckdb_etag or duckdb_sha256' if kind == 'duckdb' else 'sha256'
+                raise _CopyRefused(f"{label}: the source block records no {what}, so the file cannot be checked; "
+                                   f"not pulled (`ant share copy --update` records it)", failure=kind == 'duckdb')
+            if kind == 'sidecar':
+                # sidecars have no record in the source block: they come only with a duckdb that matched it,
+                # when missing here, or when that duckdb was replaced in this run and they differ
+                if local.exists() and (not counts['duckdb_placed']
+                                       or _same_content(local, obj.get('ETag')) is not False):
+                    continue
+            elif _local_record_current(local, dataset_records.get(kind), expected):
+                counts['current'] += 1
+                duckdb_ok = duckdb_ok or kind == 'duckdb'
+                continue
+            elif local.exists() and _file_matches(local, expected)[0]:
+                if not dry_run:
+                    dataset_records[kind] = _record_for(local, expected)
+                    records[stem] = dataset_records
+                counts['current'] += 1
+                duckdb_ok = duckdb_ok or kind == 'duckdb'
+                continue
+            info = share_lib.head_info(client, named.bucket, named.key(rel))
+            matches, why = _object_matches(expected, info)
+            if not matches:
+                raise _CopyRefused(
+                    f"{label}: the owner's object is not the one the copy recorded ({why}); the owner changed the "
+                    f"data since the copy. Not placed. See `ant share status`, and run `ant share copy --update "
+                    f"{source.get('db_id') or stem} --from <owner checkout>` when the new data's metadata is wanted")
+            if min_free_bytes is not None and (_free_space(data_folder) - info.size) < min_free_bytes:
+                raise _CopyRefused(f"{label}: would push below min_free_space; not pulled")
+            reason = 'absent locally' if not local.exists() else 'local file differs from the source block'
+            action = 'UPDATE' if local.exists() else 'DOWNLOAD'
+            if dry_run:
+                print(f"  [would {action}] {label}  ({_fmt_size(info.size)}): {reason}")
+                counts['placed'] += 1
+                duckdb_ok = duckdb_ok or kind == 'duckdb'
+                continue
+            print(f"  [{action}] {label}  ({_fmt_size(info.size)}): {reason}")
+            if kind == 'duckdb' and local.exists():
+                _release_db(api_url, rel)                 # never replace a duckdb under an open handle
+                overwritten.append(_db_id_from_rel(rel))
+            _download_verified(client, named.bucket, named.key(rel), local, info.etag, info.size, expected, label)
+            if kind != 'sidecar':
+                dataset_records[kind] = _record_for(local, expected)
+                records[stem] = dataset_records
+                _save_copy_records(records_path, records)
+            counts['placed'] += 1
+            if kind == 'duckdb':
+                duckdb_ok = True
+                counts['duckdb_placed'] = 1
+        except _CopyRefused as refused:
+            print(f"  [{'REFUSED' if refused.failure else 'SKIP'}] {refused}")
+            counts['failures'] += int(refused.failure)
+            if kind == 'duckdb':
+                break
+        except Exception as exc:  # noqa: BLE001 - a read error of one file: reported, the other datasets go on
+            print(f"  [ERROR] {label}: {share_lib.classify_error(exc)} ({type(exc).__name__}); not placed")
+            counts['failures'] += 1
+            if kind == 'duckdb':
+                break
+    return counts
+
+
+def _pull_copies(client, data_folder: Path, copied: Set[str], filter_pattern: Optional[str], dry_run: bool,
+                 api_url: str, min_free_bytes: Optional[int]) -> int:
+    """``ant sync pull --include-copies``: bring the data of datasets copied from another site (a ``source:``
+    block) from the OWNER's bucket (``source.bucket``, which this config must name; a read key is enough) to
+    local disk, for a site whose api reads no bucket (doc/DEPLOY_CONTAINERS.md, "Keyless containers").
+
+    The ``.duckdb`` is checked against ``source.duckdb_sha256`` / ``source.duckdb_etag`` and the ``.h5ad``
+    against ``source.sha256``, before the download (a HEAD) and after it (the bytes, from a GET pinned to the
+    ETag). An object that is not the one the copy recorded (the owner changed the data since the copy) is never
+    placed: it is reported with the advice ``ant share copy --update`` and counts as a failure. The other files
+    of a dataset wait for its duckdb; sidecars (layer, DE and score parquets) have no record in the source block
+    and come only with a duckdb that matched it, checked against their own ETag. A local file that differs from
+    the source block (the copy was updated) is pulled again. Read calls only: nothing is written to any bucket.
+    Returns the number of failures (the caller exits 1)."""
+    import urllib.parse  # noqa: PLC0415
+    records_path = _copy_records_path()
+    records = _load_copy_records(records_path)
+    totals = {'placed': 0, 'current': 0, 'failures': 0, 'duckdb_placed': 0}
+    overwritten: list = []
+    print("\nCopied datasets (--include-copies): data from the owner's bucket, checked against the source block")
+    try:
+        for stem in sorted(copied):
+            names = (stem, f'{stem}.h5ad', f'{stem}.duckdb', f'{stem}.md')
+            if filter_pattern and not any(fnmatch.fnmatch(name, filter_pattern) for name in names):
+                continue
+            source = storage_lib.read_source(data_folder / f'{stem}.md') or {}
+            bucket_name = str(source.get('bucket') or '')
+            named = _STORAGE.buckets.get(bucket_name) if _multi() else None
+            if named is None:
+                print(f"  [ERROR] {stem}: the owner's bucket {bucket_name!r} (source.bucket) is not in this config's "
+                      f"storage: block; name it there with mode: ro and a read key")
+                totals['failures'] += 1
+                continue
+            try:
+                files = _copy_files(client, named, stem)
+            except Exception as exc:  # noqa: BLE001 - one copy's bucket must not stop the others
+                print(f"  [ERROR] {stem}: cannot list it in bucket {bucket_name!r} "
+                      f"({share_lib.classify_error(exc)}, {type(exc).__name__})")
+                totals['failures'] += 1
+                continue
+            if f'{stem}.duckdb' not in files:
+                print(f"  [MISSING] {stem}: no duckdb in the owner's bucket {bucket_name!r} (withdrawn by site "
+                      f"{source.get('site') or '?'}?); nothing pulled")
+                continue
+            counts = _pull_one_copy(client, data_folder, stem, source, named, files, records_path, records,
+                                    dry_run, api_url, min_free_bytes, overwritten)
+            for name, value in counts.items():
+                totals[name] += value
+    finally:
+        if not dry_run:
+            _save_copy_records(records_path, records)
+            for db_id in overwritten:
+                _admin_post(api_url, f"/admin/restore/{urllib.parse.quote(db_id, safe='/')}")
+            if totals['duckdb_placed']:
+                status = _admin_post(api_url, "/admin/rescan", timeout=600)
+                print("ant-serve catalog refresh: "
+                      + ("ok" if status == 200 else f"skipped (ant-serve not reachable / status={status})"))
+    print(f"Copies: {'would place' if dry_run else 'placed'}={totals['placed']} file(s)  "
+          f"up to date={totals['current']}  failed={totals['failures']}")
+    return totals['failures']
+
+
 def _dataset_stem(rel: str) -> Optional[str]:
     """The store-relative dataset stem of a per-dataset file (``G1/a`` for ``G1/a.h5ad``,
     ``G1/a.duckdb``, ``G1/a.layer.X.by_gene.parquet``, ``G1/a.de.parquet``), or None."""
@@ -1558,7 +1841,8 @@ def _run_priority(args, policy: dict, s3_cfg: dict, data_folder: Path, *,
     catalogued, inactive = _catalogue(data_folder)
     copied = _copied_stems(data_folder)
     s3_all_duckdbs = {rel: meta for rel, meta in s3_all_duckdbs.items() if _dataset_stem(rel) not in copied}
-    _print_skipped_copies({stem for stem in copied if stem in catalogued}, filter_pattern)
+    if not getattr(args, 'include_copies', False):
+        _print_skipped_copies({stem for stem in copied if stem in catalogued}, filter_pattern)
     s3_meta = {rel: meta for rel, meta in s3_all_duckdbs.items() if _dataset_stem(rel) in catalogued}
     bundles = {rel: all_bundles.get(rel, {}) for rel in s3_meta}
     uncatalogued = {
@@ -1755,7 +2039,25 @@ def _priority_pulls(rows, globals_plan, do_pull, do_evict, policy, data_folder, 
         print(f"  skipped (no room): {skipped_no_room} dataset(s)")
 
 
-def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
+def _maybe_pull_copies(args, client, data_folder: Path, dry_run: bool, cfg: dict, policy: dict) -> int:
+    """``--include-copies``: :func:`_pull_copies` over the catalogued copies; the number of failures."""
+    if not getattr(args, 'include_copies', False):
+        return 0
+    if not _multi():
+        print("ERROR: --include-copies needs a storage: block that names the owners' buckets (mode: ro, a read "
+              "key); this config has none", file=sys.stderr)
+        return 1
+    catalogued, _inactive = _catalogue(data_folder)
+    copied = {stem for stem in _copied_stems(data_folder) if stem in catalogued}
+    if not copied:
+        print('\nCopied datasets (--include-copies): none in this store')
+        return 0
+    return _pull_copies(client, data_folder, copied, getattr(args, 'filter', None), dry_run, _ant_serve_url(cfg),
+                        policy['min_free_bytes'])
+
+
+def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> int:
+    """Pull the store's files; returns the number of copied datasets that failed (``--include-copies``)."""
     client   = _s3_client(s3_cfg)
     bucket   = s3_cfg['bucket']
     prefix   = s3_cfg.get('prefix', '') or ''
@@ -1781,8 +2083,9 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
                   "the priority fill already pulls duckdbs with their sidecars)")
         _run_priority(args, policy, s3_cfg, data_folder,
                       do_evict=args.evict, do_pull=True, dry_run=dry_run)
+        copy_failures = _maybe_pull_copies(args, client, data_folder, dry_run, cfg, policy)
         _pull_artefacts(args, cfg, s3_cfg, data_folder, dry_run, policy['min_free_bytes'])
-        return
+        return copy_failures
 
     # Policy mode determines the candidate extension set BEFORE
     # explicit flags. --only / --include-duckdb still override (for ad-hoc
@@ -1803,7 +2106,7 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
             allowed.add(ext)
         if not allowed:
             print('ant-sync pull: --only is empty — nothing to pull.')
-            return
+            return 0
         print(f'(pulling only {sorted(allowed)} per --only)')
     elif args.include_duckdb:
         allowed = SYNC_EXTENSIONS
@@ -1835,7 +2138,8 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
     # files (root indexes, caches, facet results, static/) always.
     catalogued, inactive = _catalogue(data_folder)
     copied = _copied_stems(data_folder)
-    _print_skipped_copies({stem for stem in copied if stem in catalogued}, args.filter)
+    if not getattr(args, 'include_copies', False):
+        _print_skipped_copies({stem for stem in copied if stem in catalogued}, args.filter)
     uncatalogued: Dict[str, list] = {}
     for rel in sorted(s3_index):
         if _is_shared_file(rel):
@@ -1977,7 +2281,9 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
     if uncatalogued:
         print(f"  not catalogued (not pulled)={len(uncatalogued)}", end='')
     print()
+    copy_failures = _maybe_pull_copies(args, client, data_folder, dry_run, cfg, policy)
     _pull_artefacts(args, cfg, s3_cfg, data_folder, dry_run, policy['min_free_bytes'])
+    return copy_failures
 
 
 def _pull_artefacts(args, cfg: dict, s3_cfg: dict, data_folder: Path, dry_run: bool,
@@ -2305,6 +2611,16 @@ def main() -> None:
     )
 
     pull_sub.add_argument(
+        '--include-copies', action='store_true',
+        help=("Also pull the data of datasets copied from another site (a source: block in the .md): the "
+              ".duckdb, the .h5ad and their sidecars, from the OWNER's bucket named in source.bucket (this "
+              "config's storage: block must name it, a read key is enough). Each duckdb and h5ad is checked "
+              "against the source block; one the owner changed since the copy is not placed, is reported "
+              "(run `ant share copy --update`) and makes the pull exit 1. For a site whose containers read no "
+              "bucket (doc/DEPLOY_CONTAINERS.md, \"Keyless containers\"). Copies are pulled whole, outside the "
+              "sync_policy budget."),
+    )
+    pull_sub.add_argument(
         '--artefacts', default=None, metavar='PATTERN',
         help=('Also pull the large files of these artefacts (comma-separated fnmatch patterns on '
               '<group_id>/<scope>/<artefact_id> or ...@v<N>, e.g. "S20/SIE/*"). Inline files and previews '
@@ -2384,10 +2700,18 @@ def main() -> None:
             sys.exit(2)
         if args.command == 'push' and args.library_only:
             require_primary(tool='ant-sync push')
+        copy_failures = 0
         if not args.library_only:
-            (cmd_push if args.command == 'push' else cmd_pull)(args, s3_cfg, data_folder)
+            if args.command == 'push':
+                cmd_push(args, s3_cfg, data_folder)
+            else:
+                copy_failures = cmd_pull(args, s3_cfg, data_folder) or 0
         if not args.no_library:
             _sync_library(args, s3_cfg, push=(args.command == 'push'))
+        if copy_failures:
+            print(f'Error: {copy_failures} file(s) of copied datasets were not placed (see REFUSED and ERROR '
+                  f'above)', file=sys.stderr)
+            sys.exit(1)
     elif args.command == 'library':
         sys.exit(1 if _sync_library(args, s3_cfg) else 0)
     elif args.command == 'evict':

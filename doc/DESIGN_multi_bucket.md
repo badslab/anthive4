@@ -1,7 +1,9 @@
 # Several buckets, datasets shared by copying their metadata
 
 Phases 0 (2026-12-19), 1 and 2 (2026-12-20) are built and released in 2.54.0 (see "Deviations in phase 0", "Deviations in phase 1"
-and "Deviations in phase 2" at the end). Phase 3 (a log of dataset use) is not built.
+and "Deviations in phase 2" at the end). Phase 3 (a log of dataset use) is not built. 2.54.1 adds one physical
+bucket per named bucket (decided 2026-12-20, item 9 of "Answered") and keyless containers (see "Keyless
+containers and one physical bucket per bucket (2.54.1)").
 Written 2026-12-19 from Mark's model of that day. It replaces two earlier designs:
 
 - the parked proposal of the same morning (one site with a home, a restricted and a partner bucket, placement
@@ -30,11 +32,12 @@ Written 2026-12-19 from Mark's model of that day. It replaces two earlier design
 
 ## The model
 
-1. **A bucket has a name**, the same on every site: `bds1`, `bds2`. A bucket here is an endpoint, a bucket and a
-   fixed prefix. The prefix belongs to the bucket, not to a site, so one physical bucket can hold several named
-   buckets side by side (this is how the current data migrate without a copy, see "Migration").
-2. **Each collection says where its files are**: `bucket: bds1` in its `index.md`. A key is
-   `<bucket prefix><Group>/<file>`, exactly the key of today when the bucket prefix equals today's `s3.prefix`.
+1. **A bucket has a name**, the same on every site: `bds1`, `bds2`. A bucket here is an endpoint and a physical
+   bucket, used from its root. Every named bucket has a physical bucket of its own (decided 2026-12-20). The
+   first version of this text let a fixed prefix belong to the bucket, so that several named buckets could sit
+   in one physical bucket; that is dropped, and `ant-stack` refuses a prefix in a `storage:` bucket.
+2. **Each collection says where its files are**: `bucket: bds1` in its `index.md`. A key is `<Group>/<file>` at
+   the root of that bucket, exactly the key of today on a site with an empty `s3.prefix`.
 3. **Each bucket has one writer site**, named in the bucket's marker object. Other sites may hold a read-only key
    pair for it.
 4. **Every site has a default bucket.** Ingest, deposits and new collections go there, and the watcher stamps
@@ -157,17 +160,19 @@ storage:
     bds2:
       endpoint: fsn1.your-objectstorage.com
       region: fsn1
-      bucket: anthive4a
-      prefix: ''                      # part of the bucket, the same on every site that names bds2
+      bucket: anthive-public          # a physical bucket of its own (not created yet), used from its root
       mode: rw
       holds: any                      # any | open | restricted (optional, checked, see "Safety")
     bds1:
       endpoint: fsn1.your-objectstorage.com
       region: fsn1
-      bucket: anthive4a
-      prefix: intern/
+      bucket: anthive4a               # the intern site's data, at the root of anthive4a
       mode: ro
 ```
+
+No `prefix`: `ant-stack check` and `up` refuse one (`bucket_prefix_not_allowed`) and two names for one endpoint
+and physical bucket (`bucket_shared_physical`). `lib/config.parse_storage_block` still reads a prefix (a
+hand-written `anthive.yaml`, older tests); only `ant-stack` enforces the rule.
 
 - Keys go in `secrets/s3_<bucket>_access_key_id` and `s3_<bucket>_secret_access_key`, read-only pairs in
   `s3_<bucket>_read_*` for the api, as `s3_read_*` today. `ant-stack` renders them into the roles that need them
@@ -179,7 +184,7 @@ storage:
 
 ### The bucket marker
 
-Each named bucket holds one small object, `<prefix>_anthive_bucket.json`: `{"name": "bds1", "writer": "intern"}`,
+Each named bucket holds one small object at its root, `_anthive_bucket.json`: `{"name": "bds1", "writer": "intern"}`,
 written once by `ant storage init-bucket` from the writer site. Every site checks at start and in `check` that
 the marker's name equals the name it uses (two sites that call one bucket by two names, or one name for two
 buckets, are caught), and writes or deletes only when the marker names itself as writer. This replaces the
@@ -205,8 +210,9 @@ fields and refuses the owner's fields of the table above. The N-bucket client ro
 read-only bucket before a request is sent, as a second layer. The static test that every S3 delete passes the
 gate stays.
 
-Nested prefixes become harmless: a site deletes only below its own collections, so `intern/` inside the root of
-`anthive4a` is never touched by the root site, whatever its gate knows.
+With one physical bucket per named bucket there are no nested prefixes. The rule that a site deletes only below
+its own collections still protects the older layout of two sites without `storage:` in one physical bucket (one
+at the root, one below its `s3.prefix`).
 
 ### Privacy: three layers, each protects one thing
 
@@ -268,7 +274,7 @@ dataset does not remove the reader's copy; the reader sees it unavailable (`miss
 
 | Channel | Change |
 | --- | --- |
-| REST | `/databases` and `/databases/{id}/info` add `served_from` (`{site: "intern"}` for copied datasets, absent for own ones), `available` and `unavailable_reason`. Admins get `data_location` (`bucket`, `mode`, `source_deviations`). No endpoint, physical bucket or prefix for non-admins |
+| REST | `/databases` and `/databases/{id}/info` add `served_from` (`{site: "intern"}` for copied datasets, absent for own ones), `available` and `unavailable_reason`. Admins get `data_location` (`bucket`, `mode`, `source_deviations`; on a keyless site since 2.54.1 also `source_check`). No endpoint, physical bucket or prefix for non-admins |
 | Web | a "from intern" badge on copied datasets next to the owner chip, an "unavailable" badge; annotate and rescore controls hidden on copied datasets. Help page topic in the same round |
 | MCP | `get_dataset_info` and `search_datasets` say "data held by site intern"; tools that change data refuse copied datasets with that reason |
 | vark, pyvark | readers need nothing (new fields are optional); writes to a copied dataset get 409 `copied_dataset` |
@@ -285,17 +291,24 @@ listing in ant-serve, the `shared_folder` handling in `h5ad_merge`, `ingest_pipe
 breaking that only adopted shared datasets need. With them go the open calls on the DE copy-on-write fix and on
 gc, renamed sites, nested prefixes and an unreadable registry.
 
-## Migration (no data move)
+## Migration
 
-Today one physical bucket, `anthive4a`, holds the dev site at its root and the intern site below `intern/`.
+Corrected 2026-12-20. The intern site's data are at the root of the physical bucket `anthive4a` (its
+`s3.prefix` is `''`), not below `intern/`. Under the one-physical-bucket rule:
 
-1. Name both: the root becomes one named bucket, `intern/` another. Their prefixes are today's `s3.prefix`
-   values, so every key stays the same.
-2. `ant storage init-bucket` on each writer site writes the marker.
-3. `ant storage stamp` on each site writes `bucket:` into its collections. Commit.
-4. Set `share_with` on the owner's datasets and run `ant share copy` on the reader.
-5. Later, where layer-3 separation matters, create separate buckets in separate Hetzner projects and
+1. The intern site names `anthive4a` as its default bucket (`bds1`), with no prefix. Every key stays the same, so
+   this needs no data move.
+2. The new anthive site gets a physical bucket of its own (`bds2`; not created yet) and writes only there. It
+   names `bds1` with `mode: ro` where it reads the intern site's datasets.
+3. `ant storage init-bucket` on each writer site writes the marker at the root of its bucket.
+4. `ant storage stamp` on each site writes `bucket:` into its collections. Commit.
+5. Set `share_with` on the owner's datasets and run `ant share copy` on the reader.
+6. Later, where layer-3 separation matters, create further buckets in separate Hetzner projects and
    `ant storage move` collections into them.
+
+A site that still runs with a non-empty `s3.prefix` keeps working without `storage:`. To name its buckets it first
+copies its objects to the root of a physical bucket of its own (`doc/DEPLOY_CONTAINERS.md`, "Naming the buckets
+of a running site").
 
 ## Phases
 
@@ -365,7 +378,9 @@ longer lists buckets.
    owner's DuckDB, so `refresh-views` answers 409 `copied_dataset`. The reader's mapping applies where views
    are built from the `.md` at query time.
 4. **`ant sync pull` of a copy** still reads from the owner's bucket. A local duckdb would be preferred by the
-   scan and would no longer be compared with the owner's, so pull of copies is not advised.
+   scan and would no longer be compared with the owner's, so pull of copies is not advised. Since 2.54.1 a
+   keyless site is the exception: its api cannot read any bucket, so the host pulls copies with
+   `--include-copies`, checked against the `source:` block (see the 2.54.1 section below).
 5. **A stale bucket `.h5ad.mus` stops `copy`.** The owner must run `ant sync push` first, or the copy would
    record terms the bucket does not hold. The owner site name comes from the bucket marker's writer, or `--site`.
 6. **`copy --update`** takes the owner's `.h5ad.mus` entirely, except a stricter reader `access`, which stays.
@@ -416,6 +431,46 @@ Where the code built in phase 2 differs from the text above, and why. Phase 2 is
     local MinIO on 2026-12-20). The streamed copy between two key pairs is covered by the router's unit tests, not
     by a second key pair on MinIO.
 
+## Keyless containers and one physical bucket per bucket (2.54.1)
+
+An extension of phase 1, not a change of its rules: copies are still read-only, carry their `source:` block and
+are refused by every tool that changes data.
+
+1. **One physical bucket per named bucket** (decided 2026-12-20). `ant-stack` refuses, when it loads site.yaml (so
+   `check`, `up` and every other command stop, as for `storage_conflicts_s3`), a `storage:` bucket with a
+   non-empty `prefix` (`bucket_prefix_not_allowed`) and two named buckets on the same endpoint and physical bucket
+   (`bucket_shared_physical`; endpoints compared by host name, so `https://x` and `x` are one). The advice
+   `s3_prefix_empty` is gone: under this rule the bucket root is the normal case. A site without `storage:` keeps
+   its `s3.prefix` and the advice about incoming and catalog prefixes outside it.
+2. **Keyless sites.** site.yaml has no `storage:` and `s3.enabled: false`; the host's `anthive.yaml`
+   (`ANTHIVE_CONFIG`, mode 0600 in a 0700 folder) has the `storage:` block with the keys, the site's store and
+   `state_dir`. `check` does not report `bucket_not_configured` with S3 off: the containers name no bucket, the
+   host config does.
+3. **`ant sync pull --include-copies`** (opt-in; without it copies are skipped as before). For each copy it lists
+   the owner's bucket from `source.bucket` (the bucket must be named in the host config, a read pair is enough)
+   and pulls the duckdb first. The duckdb must match `source.duckdb_sha256`, else `source.duckdb_etag`; the h5ad
+   `source.sha256`. Both are checked on the HEAD before any download and on the bytes afterwards (the GET carries
+   `If-Match` with the HEAD's ETag, the sha256 is computed while streaming, the size compared). A mismatch is
+   `[REFUSED]` with the `ant share copy --update` hint, nothing is placed, and the run exits 1 at the end. A copy
+   whose `source:` has no duckdb hash is refused; an h5ad without `source.sha256` is skipped with a note.
+   Sidecar files (DE and score parquets) cannot be checked against the `source:` block, so they are pulled only
+   when the duckdb matched in the same run (or they are missing locally), and checked against their own ETag and
+   size. Files are written to a temporary name in the same folder and renamed (the hard-link invariant); the
+   owner's bucket gets no write. What was placed is recorded in `<state_dir>/copy_pulls.json` (expected hash,
+   size, mtime), so an unchanged file is not hashed again each hour. A copy whose duckdb is not in the bucket is
+   `[MISSING]` and not a failure (the api lists it unavailable anyway). Copies are pulled whole, outside the
+   priority budget.
+4. **The host's check reaches the api through a file.** `ant share status --write-status [PATH]` writes
+   `anthive.share_status/1` JSON (key `share_status_file`, env `ANTHIVE_SHARE_STATUS_FILE`, default
+   `<state_dir>/share_status.json`) with `lib/durable_io`: per copy the store path, db id, owner site, named
+   bucket, probe outcome (`ok`, `missing`, `forbidden`, `unreachable`), deviations (code and message, as
+   `lib/share` makes them) and the check time. No endpoint, physical bucket or key. An api with S3 off reads it at
+   each scan and, outside scans, again when its mtime changes (at most every 30 s, on a `data_location` call), so
+   the hourly check shows without a rescan. A file older than two days or one it cannot parse is ignored with one
+   log line per file version. Admins see `source_check: {from: host, checked_at, probe}` in `data_location`.
+   An api that probes the buckets itself ignores the file. `_METADATA_CACHE_VERSION` stays 12: `data_location`
+   is added per request, never cached.
+
 ## Answered (Mark, 2026-12-19 and 2026-12-20)
 
 1. Copying a dataset gets no caveat and no version bump, on either side. The "from intern" badge says where the
@@ -438,5 +493,8 @@ Where the code built in phase 2 differs from the text above, and why. Phase 2 is
    the 2.54.0 work, as 2.54.0.
 8. (2026-12-20) The guide's new sections are checked on a scratch site with two local MinIO buckets and two sites
    (a writer and a reader), `ant share copy` and a deviation warning included, before the merge into main.
+9. (2026-12-20) Buckets are physically different buckets and always live at the bucket root: no prefixes, one
+   physical bucket per named bucket. `ant-stack` enforces it for `storage:`; the legacy single-bucket
+   `s3.prefix` keeps working.
 
 No open questions left.

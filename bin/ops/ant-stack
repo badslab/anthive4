@@ -192,7 +192,7 @@ class Problem(str):
 PROBLEM_ID_RE = re.compile(r'[a-z][a-z0-9]*(_[a-z0-9]+)*')
 
 # Advice: `check` prints it as a WARNING with its id and still exits 0; `up` and `init` never stop for it
-# (an empty s3.prefix on a bucket that may be used by two sites, ``bucket_layout_advice``).
+# (for example an incoming prefix outside s3.prefix, ``bucket_layout_advice``).
 ADVICE_SCOPE = 'advice'
 
 # Scopes that do not stop `up` / `init` (they only matter to `check` and `ingest`). ``users_file_move``:
@@ -843,6 +843,7 @@ def storage_settings(site: dict) -> dict | None:
             if isinstance(entry, dict) and (entry.get('access_key_id') or entry.get('secret_access_key')):
                 raise SiteError(f"storage.buckets.{name}: keys never go into site.yaml; put them in "
                                 f"<state_dir>/secrets/s3_{name}_access_key_id and s3_{name}_secret_access_key")
+        _one_physical_bucket_each(block['buckets'])
     try:
         parsed = config_module.parse_storage_block(block)
     except config_module.ConfigError as exc:
@@ -867,6 +868,30 @@ def storage_settings(site: dict) -> dict | None:
                'endpoint': default['endpoint'], 'region': default['region'],
                'use_path_style': default['use_path_style']})
     return parsed
+
+
+def _one_physical_bucket_each(buckets: dict) -> None:
+    """A site's named buckets are physically different buckets, each used from its root (Mark, 2026-12-20;
+    doc/DESIGN_multi_bucket.md): a prefix is refused (``bucket_prefix_not_allowed``), and so are two names for one
+    endpoint and physical bucket (``bucket_shared_physical``). Checked on the raw ``storage.buckets`` before
+    lib/config parses it, which still accepts prefixes (tests, and the legacy ``s3.prefix`` of a site without
+    ``storage:``, which keeps working); this is the site rule."""
+    import config as config_module  # noqa: PLC0415
+    places: dict[tuple[str, str], str] = {}
+    for name, entry in buckets.items():
+        if not isinstance(entry, dict):
+            continue                                   # lib/config reports the shape
+        prefix = str(entry.get('prefix') or '').strip().strip('/')
+        if prefix:
+            raise SiteError(f"storage.buckets.{name}.prefix is {prefix!r}: a named bucket is a physical bucket of its "
+                            f"own, used from its root; leave prefix out (bucket_prefix_not_allowed)")
+        physical = str(entry.get('bucket') or '').strip()
+        place = (config_module.endpoint_host(entry.get('endpoint')), physical)
+        if physical and place in places:
+            raise SiteError(f"storage.buckets.{places[place]} and storage.buckets.{name} name the same physical "
+                            f"bucket {physical!r}: give every named bucket a physical bucket of its own "
+                            f"(bucket_shared_physical)")
+        places[place] = name
 
 
 def bucket_key_files(site: dict, name: str, access: str) -> list[tuple[str, str]]:
@@ -2214,28 +2239,13 @@ def _writable_by(path: Path, uid: int, gid: int) -> bool:
 
 
 def bucket_layout_advice(site: dict) -> list[str]:
-    """Advice (scope ``advice``: printed as a warning, never blocking) about this site's place in its (default)
-    bucket (doc/DEPLOY_CONTAINERS.md, "Buckets"). ant-stack cannot see the other sites, so these are about this
-    site's own layout: an empty prefix, and an incoming or catalog prefix outside it."""
+    """Advice (scope ``advice``: printed as a warning, never blocking) about a legacy site with an ``s3.prefix``
+    (doc/DEPLOY_CONTAINERS.md, "Buckets"): an incoming or catalog prefix outside it. A site at the bucket root
+    gets none: one physical bucket per site, used from its root, is the rule since 2026-12-20 (the
+    ``s3_prefix_empty`` advice that asked for a prefix per site is gone)."""
     advice: list[str] = []
     prefix = site_s3_prefix(site)
-    bucket = (site.get('s3') or {}).get('bucket')
     if not prefix:
-        storage_block = site.get('_storage')
-        if storage_block is not None:
-            default_name = storage_block['default_bucket']
-            where = f"storage.buckets.{default_name}.prefix: {site['site']['name']!r}"
-            owner = f"the root of bucket {default_name!r}"
-        else:
-            where = f"s3.prefix: {site['site']['name']!r}"
-            owner = f"the root of bucket {bucket!r}"
-        advice.append(Problem(
-            f"the prefix is empty: this site owns {owner}. That is fine while no other site "
-            f"uses the bucket. A bucket used by two sites needs a prefix per site (e.g. {where}): a site at the "
-            f"root lists every other site's keys (ant-sync and ant-ingest leave them alone and say so), and two "
-            f"sites without a prefix overwrite each other's catalogue manifest and watch the same "
-            f"__incoming/. See doc/DEPLOY_CONTAINERS.md, \"Buckets\"",
-            id='s3_prefix_empty', scope=ADVICE_SCOPE))
         return advice
     incoming, catalog = watch_prefixes(site)
     if _watcher_enabled(site) and _central_block(site) is None and not incoming.startswith(prefix):
@@ -2335,7 +2345,10 @@ def bucket_marker_check(site: dict) -> list[str]:
 
 def bucket_collection_advice(site: dict) -> list[str]:
     """Advice ``bucket_not_configured``: a collection of the store whose index.md names a bucket site.yaml does
-    not configure (its datasets are not served and not synced)."""
+    not configure (its datasets are not served and not synced). Silent with ``s3.enabled: false``: a keyless site
+    keeps its buckets in the host's own anthive.yaml (doc/DEPLOY_CONTAINERS.md, "Keyless containers")."""
+    if not (site.get('s3') or {}).get('enabled'):
+        return []
     store = site.get('_h5adstore')
     if not store or not Path(store).is_dir():
         return []

@@ -295,11 +295,10 @@ s3:
   endpoint: null     # e.g. s3.example.org (https:// is assumed; a full URL such as http://127.0.0.1:9000 works too)
   region: null       # e.g. example-region
   bucket: null       # e.g. example-bucket
-  # This site's folder in the bucket. Everything the site writes goes below it (datasets, the catalogue
-  # manifest, archived versions, artefacts, facet results, the paper library, deposits). Two sites that share
-  # one bucket each need their own prefix, neither inside the other, e.g. "anthive" and "intern"; with ""
-  # this site owns the bucket root and sees every other site's keys in its listings (`check` warns).
-  # doc/DEPLOY_CONTAINERS.md, "Buckets".
+  # Leave "": a site uses its bucket from the root, and every site has a physical bucket of its own
+  # (decided 2026-12-20). A non-empty prefix still works on a site without storage: (everything the site
+  # writes then goes below it), but such a site cannot add a storage: block before its objects move to the
+  # root of a bucket of its own. doc/DEPLOY_CONTAINERS.md, "Buckets".
   prefix: ""
   use_path_style: false
   # Keys: <state_dir>/secrets/s3_access_key_id and s3_secret_access_key.
@@ -326,22 +325,24 @@ s3:
 # another site"); the owner lists this site in share_with in the dataset's .md. A site with copies needs
 # s3.api_access: read and a read pair for every bucket of the site (its own default bucket too); without
 # api_access read a copy is listed as unavailable. A bucket entry may set use_path_style: true (MinIO and
-# similar) and an http:// endpoint.
+# similar) and an http:// endpoint. Every named bucket is a physical bucket of its own, used from its root:
+# `check` and `up` refuse a prefix (bucket_prefix_not_allowed) and two names for one physical bucket at one
+# endpoint (bucket_shared_physical). A site whose containers hold no S3 key leaves storage: out, sets
+# s3.enabled: false and names its buckets in a host-side anthive.yaml (doc/DEPLOY_CONTAINERS.md "Keyless
+# containers (host-side sync)").
 # storage:
 #   default_bucket: lab
 #   buckets:
 #     lab:
 #       endpoint: s3.example.org
 #       region: example-region
-#       bucket: example-bucket
-#       prefix: anthive
+#       bucket: example-lab-bucket
 #       mode: rw
 #       holds: any          # optional: any (default), open, restricted or public; `check` warns when a
 #                           # dataset's agreement or access does not fit (a check, never a placement rule)
 #     partner:
 #       endpoint: s3.example.org
-#       bucket: partner-bucket
-#       prefix: ""
+#       bucket: example-partner-bucket
 #       mode: ro
 
 resources:
