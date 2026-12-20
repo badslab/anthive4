@@ -641,7 +641,7 @@ _SERVE_WANTED = {
     '_facet_results_location',
     '_facet_rows_response', '_FACET_ROWS_LIMIT_JSON', '_FACET_ROWS_LIMIT_CSV', '_facet_rows_limit',
     'get_facet_tests', 'get_facet_test_genes', 'get_facet_test_modules', 'get_facet_test_volcano',
-    'get_facet_tests_across_datasets', '_tested_facet', '_facet_test_datasets',
+    'get_facet_tests_across_datasets', '_tested_facet', '_facet_test_datasets', '_with_help_skipping',
     'get_facet_recurring_genes', 'get_facet_gene_effects', 'get_gene_facet_effects', 'get_facet_cohorts',
     '_scope_param', '_facet_scope_of', '_SCOPE_QUERY_DESC', '_with_help', '_FACET_HELP_TOPICS', '_no_scope_reason',
     # 2.45: gene detection, modality, module and gene set views
@@ -708,6 +708,15 @@ class _FakeRegistry:
         self.metadata_cache = {'G1/ds1': {'title': 'Dataset one', 'sha256': 'abc123'},
                                'G2/ds2': {'title': 'Dataset two'},
                                'M1/mus': {'title': 'Mouse dataset', 'facet_scope': 'xenograft_human_in_mouse'}}
+
+    def unavailable_ids(self) -> frozenset:
+        return frozenset()
+
+    def unavailable_visible(self) -> list:
+        return []
+
+    def available_metadata(self) -> dict:
+        return self.metadata_cache
 
 
 def _no_pooled_db(db_id: str):
@@ -1393,6 +1402,9 @@ class _WarmRegistry:
 
     def internal_db_ids(self) -> frozenset:
         return self._hidden
+
+    def unavailable_ids(self) -> frozenset:
+        return frozenset()
 
 
 def _warmup_namespace(calls: List[Any], fail: bool = False, hidden: frozenset = frozenset(),

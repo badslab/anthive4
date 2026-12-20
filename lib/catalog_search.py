@@ -369,12 +369,13 @@ def search_datasets(databases: Sequence[Mapping[str, Any]], words: Sequence[str]
 
 
 def dataset_row(db: Mapping[str, Any]) -> Dict[str, Any]:
-    """The few fields a result list shows for a dataset."""
+    """The few fields a result list shows for a dataset, with ``served_from`` (copied datasets), ``available`` and
+    ``unavailable_reason`` (unreadable ones) so a list can badge them. Public fields only."""
     collection = db.get('collection') or {}
     db_id = str(db.get('id') or '')
     group_id = str(db.get('group_id') or db_id.split('/')[0])
     file_id = str(db.get('file_id') or (db_id.split('/', 1)[1] if '/' in db_id else db_id))
-    return {
+    row = {
         'db_id': db_id,
         'group_id': group_id,
         'file_id': file_id,
@@ -390,6 +391,12 @@ def dataset_row(db: Mapping[str, Any]) -> Dict[str, Any]:
         'access_tier': db.get('access_tier'),
         'owner': db.get('owner'),
     }
+    if db.get('served_from'):
+        row['served_from'] = db['served_from']
+    row['available'] = db.get('available', True) is not False
+    if not row['available']:
+        row['unavailable_reason'] = db.get('unavailable_reason')
+    return row
 
 
 def _geneset_text(summary: Mapping[str, Any]) -> str:
@@ -676,7 +683,8 @@ def search(query: str, databases: Sequence[Mapping[str, Any]], *,
         raise ValueError(f"unknown search kind(s): {', '.join(sorted(unknown))}")
     words = query_words(query)
     labels = labels if labels is not None else vocabulary_labels()
-    visible_ids = {str(db.get('id')) for db in databases}
+    # a dataset that cannot be read now is listed, but its precomputed gene statistics are not counted
+    visible_ids = {str(db.get('id')) for db in databases if db.get('available', True) is not False}
     gene_words: List[str] = []
     genes: Optional[List[Dict[str, Any]]] = None
     suggestions: List[str] = []
@@ -846,6 +854,7 @@ def catalogue_summary(databases: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     primary = [db for db in databases if (db.get('designation') or 'primary') == 'primary']
     return {
         'n_datasets': len(databases),
+        'n_unavailable': sum(1 for db in databases if db.get('available', True) is False),
         'n_collections': len(groups),
         'n_cells': sum(int(db.get('n_cells') or 0) for db in databases),
         # reanalyses and QC companions reuse cells another dataset serves: not counted twice
@@ -876,7 +885,7 @@ def catalogue_stats(databases: Sequence[Mapping[str, Any]], *, gene_index: Optio
     when the site does not have them), the number of mouse datasets and the 5 most recently updated datasets.
     Donors are not counted: there is no reliable cross-dataset donor count (see the help page)."""
     summary = catalogue_summary(databases)
-    visible = {str(db.get('id')) for db in databases}
+    visible = {str(db.get('id')) for db in databases if db.get('available', True) is not False}
     summary.update({
         'n_mouse': sum(1 for db in databases if 'mouse' in [v.lower() for v in as_list(db.get('organism'))]),
         'n_genes': gene_index.count_in(visible) if gene_index is not None else None,

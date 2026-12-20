@@ -500,17 +500,35 @@ class AnthiveMCP(FastMCP):
                 raise ToolError(f"Unknown argument(s) for {name}: {', '.join(unknown)}. "
                                 f"Known: {', '.join(sorted(known))}. Nothing was done.")
         ctx_token = _current_identity.set(identity)
+        skipped_token = _skipped_unavailable_seen.set(set())
         try:
             result = await super().call_tool(name, arguments)
+            skipped = set(_skipped_unavailable_seen.get() or ())
         finally:
+            _skipped_unavailable_seen.reset(skipped_token)
             _current_identity.reset(ctx_token)
         _raise_on_error_text(result)
-        return result
+        return _with_skipped_note(result, skipped)
 
 
 # Tools report an API refusal as the text "Error <HTTP status>: <body>". Raised here, the MCP layer answers
 # with isError true (and the same text), so clients see a failed call instead of a successful one.
 _ERROR_TEXT = re.compile(r'^Error [1-5][0-9][0-9]: ')
+
+
+def _with_skipped_note(result: Any, skipped: set) -> Any:
+    """``result`` with a plain sentence added when a cross-dataset call skipped unavailable datasets."""
+    sentence = skipped_unavailable_sentence(skipped)
+    if not sentence:
+        return result
+    note = TextContent(type='text', text=sentence)
+    if isinstance(result, CallToolResult):
+        return result.model_copy(update={'content': [*result.content, note]})
+    if isinstance(result, tuple) and result and isinstance(result[0], (list, tuple)):
+        return ([*result[0], note], *result[1:])
+    if isinstance(result, (list, tuple)):
+        return [*result, note]
+    return result
 
 
 def _raise_on_error_text(result: Any) -> None:
@@ -685,6 +703,42 @@ class ServerWarmingUp(Exception):
     """ant-serve answered 503 {status: warming_up}; str() is the message for the user."""
 
 
+class DatasetUnavailable(Exception):
+    """ant-serve answered 503 {status: unavailable} for one dataset; str() is the message for the user."""
+
+
+def dataset_unavailable_message(reason: Any) -> str:
+    """The plain sentence for a per-dataset call on a dataset whose data cannot be read now."""
+    return f"The data of this dataset cannot be read right now ({reason or 'unknown'}). It is retried at the next catalogue scan."
+
+
+# ids of datasets a cross-dataset answer skipped as unavailable, collected per tool call (see ``AnthiveMCP.call_tool``)
+_skipped_unavailable_seen = contextvars.ContextVar('anthive_mcp_skipped_unavailable', default=None)
+MAX_SKIPPED_LISTED = 10
+
+
+def note_skipped_unavailable(data: Any) -> None:
+    """Remember ``skipped_unavailable`` (or a nested ``donors.skipped_unavailable`` list) of an API answer."""
+    seen = _skipped_unavailable_seen.get()
+    if seen is None or not isinstance(data, dict):
+        return
+    for candidate in (data, data.get('donors')):
+        if isinstance(candidate, dict) and isinstance(candidate.get('skipped_unavailable'), list):
+            seen.update(str(db_id) for db_id in candidate['skipped_unavailable'])
+
+
+def skipped_unavailable_sentence(db_ids: Any) -> str:
+    """One plain sentence naming the datasets a cross-dataset answer left out because their data cannot be read
+    now ('' for none). At most ``MAX_SKIPPED_LISTED`` ids are named."""
+    ids = sorted(db_ids or ())
+    if not ids:
+        return ''
+    shown = ', '.join(ids[:MAX_SKIPPED_LISTED]) + (f' and {len(ids) - MAX_SKIPPED_LISTED} more' if len(ids) > MAX_SKIPPED_LISTED else '')
+    noun = 'dataset was' if len(ids) == 1 else 'datasets were'
+    return (f"Note: {len(ids)} {noun} left out of this answer because the data cannot be read right now "
+            f"({shown}); they come back at the next catalogue scan.")
+
+
 async def api_request(client, method: str, url: str, **kwargs):
     """One ant-serve request; a 503 ``warming_up`` is retried once when ``retry_after`` is short, else it
     raises ``ServerWarmingUp`` with a plain message instead of a bare HTTP error. Other errors as before
@@ -696,6 +750,9 @@ async def api_request(client, method: str, url: str, **kwargs):
                 body = response.json()
             except ValueError:
                 body = {}
+            detail = body.get('detail') if isinstance(body, dict) else None
+            if isinstance(detail, dict) and detail.get('status') == 'unavailable':
+                raise DatasetUnavailable(dataset_unavailable_message(detail.get('unavailable_reason')))
             if isinstance(body, dict) and body.get('status') == 'warming_up':
                 try:
                     wait = float(body.get('retry_after') or response.headers.get('Retry-After') or 30)
@@ -1146,7 +1203,9 @@ def main() -> None:
         response = await api_request(_http_client, 'GET', url,
                                      params={k: v for k, v in params.items() if v is not None},
                                      headers=_identity_headers())
-        return response.json()
+        data = response.json()
+        note_skipped_unavailable(data)
+        return data
 
     _uploads_state = {'enabled': True, 'checked': 0.0}
 
@@ -1174,7 +1233,9 @@ def main() -> None:
         """POST JSON body to ant-serve and return JSON response."""
         url = f"{api_base_url}{path}"
         response = await api_request(_http_client, 'POST', url, json=body, headers=_identity_headers())
-        return response.json()
+        data = response.json()
+        note_skipped_unavailable(data)
+        return data
 
     async def _get_image(path: str, **params) -> bytes:
         """GET image bytes from an ant-serve plot endpoint (legacy)."""
@@ -1289,7 +1350,9 @@ def main() -> None:
                     row.get('collection'), ', '.join(row.get('organism') or []), ', '.join(row.get('cell_types') or []),
                     ', '.join(row.get('diseases') or []),
                     f"{_count_text(row.get('n_cells'))} cells" if row.get('n_cells') else '',
-                    'reanalysis' if row.get('designation') == 'reanalysis' else '') if part)
+                    'reanalysis' if row.get('designation') == 'reanalysis' else '',
+                    f"data held by site {row['served_from']['site']}" if (row.get('served_from') or {}).get('site') else '',
+                    f"unavailable now ({row.get('unavailable_reason') or 'unknown'})" if row.get('available') is False else '') if part)
                 lines.append(f"  {row.get('db_id')}  {row.get('title')}  [{facts}]"
                              f"  found in: {', '.join(row.get('matched_in') or [])}")
         collections = data.get('collections')
@@ -1398,6 +1461,8 @@ def main() -> None:
                  f"Collections: {value('n_collections')}",
                  f"Cells: {value('n_cells')} (primary datasets only: {value('n_cells_primary')})",
                  f"Genes with expression statistics: {value('n_genes')}",
+                 *([f"Datasets whose data cannot be read right now: {value('n_unavailable')} (listed, but left out of gene counts and cross-dataset answers)"]
+                   if data.get('n_unavailable') else []),
                  f"Gene sets: {value('n_genesets')}   Papers: {value('n_papers')}   Artefacts: {value('n_artefacts')}"]
         status = data.get('dataset_status')
         if isinstance(status, dict):      # admins only (REST 2.53.0): the curation view of the dataset status

@@ -100,6 +100,18 @@ Phase 0 changes no REST route, MCP tool or client. Phase 1 adds fields to two RE
   `.md` files and no longer lists the buckets. MCP: `get_dataset_info` and `search_datasets` say "data held by
   site <owner>" for a copy; no MCP tool changes dataset data. Clients (pyvark, vark, skills) may show
   `served_from` and `available`; a client that ignores them keeps working, but should not retry the 503.
+* Cross-dataset routes skip unavailable datasets and say which (additive field `skipped_unavailable`, a sorted list
+  of db_ids the caller may see; a hidden dataset never appears in it): `GET /gene_stats_all` (not counted in
+  `n_skipped`), `GET /module-variability` (stored rows of such a dataset are left out), `GET /genes/{gene}/detection`,
+  `GET /facets`, `GET /facets/{name}`, `GET /facets/cohorts`, the facet test views (`/facets/{name}/tests`,
+  `/effects`, `/effects/top`, `/effects/overview`, `/modules/top`, `/genes/{gene}/facet-effects`,
+  `/genesets/.../facet-effects`), the donor variability routes and, per group, `GET /donor-groups` (`donors.skipped_unavailable`,
+  not counted in `n_datasets_without_donor`). `GET /genesets/.../rank` lists such a dataset in `not_available`.
+  `GET /search` dataset rows add `served_from`, `available` and `unavailable_reason` (the same public fields as
+  `GET /databases`); `GET /stats` adds `n_unavailable` and counts genes only in readable datasets, as the gene
+  numbers of `GET /search`. Start-up jobs (score index, module rank warm-up, facet warm-up) skip them too.
+  MCP: a cross-dataset tool adds one plain sentence naming the skipped datasets; a per-dataset tool on an
+  unavailable dataset answers "The data of this dataset cannot be read right now (<reason>)".
 
 Phase 2 (still no REST, MCP or client change):
 

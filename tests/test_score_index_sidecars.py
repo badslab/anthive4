@@ -36,6 +36,15 @@ class _Registry:
     def __init__(self, databases: Dict[str, str]) -> None:
         self.databases = databases
 
+    def unavailable_ids(self) -> frozenset:
+        return frozenset()
+
+    def unavailable_visible(self) -> list:
+        return []
+
+    def available_metadata(self) -> dict:
+        return self.metadata_cache
+
     def get_database_path(self, db_id: str) -> str:
         return self.databases[db_id]
 

@@ -1565,6 +1565,18 @@ class DatabaseRegistry:
         """db_ids listed but not readable now."""
         return frozenset(self._unavailable_all)
 
+    def unavailable_visible(self) -> List[str]:
+        """Sorted db_ids listed but not readable now that the current request may see (a hidden dataset never
+        appears in a skipped list for a caller who cannot see it)."""
+        visible = self.databases
+        return sorted(db_id for db_id in self._unavailable_all if db_id in visible)
+
+    def available_metadata(self) -> Dict[str, Dict[str, Any]]:
+        """``metadata_cache`` without the datasets that cannot be read now: the input of every route that
+        iterates datasets and needs their data."""
+        unavailable = self._unavailable_all
+        return {db_id: meta for db_id, meta in self.metadata_cache.items() if db_id not in unavailable}
+
     def _apply_dataset_status(self, cache: Dict[str, Dict[str, Any]]) -> None:
         """Set ``agreement_class`` and ``access_tier`` of every entry from the site's ``dataset_agreements``
         and ``dataset_internal_agreements`` (a config change counts after a restart or rescan, cached entries
@@ -4451,7 +4463,7 @@ def _dataset_donor_keys(db_id: str) -> Optional[Dict[str, str]]:
     from donor_keys import donor_keys  # noqa: PLC0415
     try:
         db_url = str(registry.get_database_path(db_id))
-    except KeyError:
+    except (KeyError, UnavailableDatabaseError):
         return None
     mtime = None
     if not db_url.startswith('s3://'):
@@ -4552,6 +4564,7 @@ def list_donor_groups(
     if donor_group and donor_group not in groups:
         raise HTTPException(status_code=404, detail=f"No dataset has donor_group {donor_group!r}")
     rows = []
+    unavailable = set(registry.unavailable_visible())
     if donor_counts:
         from donor_keys import COUNT_BASIS, summarize  # noqa: PLC0415
     for slug in sorted(groups):
@@ -4560,7 +4573,8 @@ def list_donor_groups(
         if donor_counts:
             key_maps: Dict[str, Optional[Dict[str, str]]] = {}
             for dataset in datasets:
-                keys = _dataset_donor_keys(dataset['db_id']) if dataset['db_id'] else None
+                keys = (_dataset_donor_keys(dataset['db_id'])
+                        if dataset['db_id'] and dataset['db_id'] not in unavailable else None)
                 key_maps[dataset['db_id']] = keys
                 dataset['n_donors'] = len(keys) if keys is not None else None
                 dataset['n_donors_uid'] = (sum(1 for kind in keys.values() if kind == 'uid')
@@ -4572,7 +4586,9 @@ def list_donor_groups(
                 **summarize(counted),
                 'n_donors_primary': summarize(primary)['n_donors'],
                 'n_datasets_counted': len(counted),
-                'n_datasets_without_donor': len(datasets) - len(counted),
+                'n_datasets_without_donor': len(datasets) - len(counted)
+                                            - sum(1 for d in datasets if d['db_id'] in unavailable),
+                'skipped_unavailable': sorted(d['db_id'] for d in datasets if d['db_id'] in unavailable),
                 'basis': COUNT_BASIS,
             }
         rows.append({
@@ -5286,7 +5302,7 @@ def _module_rank_warm_ids(mode: str, priority: Sequence[str]) -> List[str]:
     served dataset in id order (those without a score sidecar are skipped cheaply by ``_module_rank_means``)."""
     if mode == 'off' or registry is None:
         return []
-    served = set(registry._databases_all)
+    served = set(registry._databases_all) - registry.unavailable_ids()
     first = [db_id for db_id in dict.fromkeys(priority) if db_id in served]
     if mode == 'priority':
         return first
@@ -6070,6 +6086,7 @@ async def get_gene_stats_all(
     - **results**: list of per-database entries, each with `db_id`, `title`, `n_cells`, `layer`, `stats`
     - **n_databases**: number of databases queried
     - **n_skipped**: number of databases skipped (no default_layer or error)
+    - **skipped_unavailable**: db_ids listed but unreadable now (not queried, not counted in n_skipped)
     - **n_filtered**: number of databases excluded by filters / remote flag
     - **cache_hits / cache_misses / cache_writes**: counters for visibility
 
@@ -6112,7 +6129,8 @@ async def get_gene_stats_all(
     n_filtered = 0
     n_skipped_no_layer = 0
     n_excluded_secondary = 0
-    for db_id_inner, meta in registry.metadata_cache.items():
+    skipped_unavailable = registry.unavailable_visible()
+    for db_id_inner, meta in registry.available_metadata().items():
         if exclude_secondary and meta.get('is_secondary') is True:
             n_excluded_secondary += 1
             continue
@@ -6273,7 +6291,12 @@ async def get_gene_stats_all(
                 for (db_id_, meta_, layer_, fp_) in targets
             }
             for fut in as_completed(futures):
-                entry, h, m, w, p = fut.result()
+                try:
+                    entry, h, m, w, p = fut.result()
+                except Exception as exc:  # noqa: BLE001 - one dataset must not fail the fleet answer
+                    log.warning("gene_stats_all: %s failed: %s", futures[fut], exc)
+                    skipped_local += 1
+                    continue
                 h_total += h
                 m_total += m
                 w_total += w
@@ -6328,6 +6351,7 @@ async def get_gene_stats_all(
         'case_sensitive': case_sensitive,
         'n_databases': len(results),
         'n_skipped': n_skipped,
+        'skipped_unavailable': skipped_unavailable,
         'n_filtered': n_filtered,
         'n_excluded_secondary': n_excluded_secondary,
         'exclude_secondary': exclude_secondary,
@@ -12675,7 +12699,7 @@ async def analytics_query(db_id: str, request: AnalyticsQueryRequest, http_reque
                         if _mv_path.exists() else None)
         # The fleet-wide parquet lists every dataset: leave out the ones hidden
         # from this caller, as GET /module-variability does (issue #4).
-        _exclusions = ({"module_variability": ("dataset", sorted(_hidden_db_ids()))}
+        _exclusions = ({"module_variability": ("dataset", sorted(set(_hidden_db_ids()) | set(registry.unavailable_visible())))}
                        if _extra_views else None)
         _caller = _sql_caller(http_request)
         body = await asyncio.to_thread(
@@ -14180,6 +14204,8 @@ def _build_score_index() -> None:
         return
 
     for db_id in registry.databases.keys():
+        if db_id in registry.unavailable_ids():
+            continue                      # listed but unreadable now: no scores indexed until the next scan
         try:
             db_url = registry.get_database_path(db_id)
             conn = connection_pool.get_connection(db_url)
@@ -14603,7 +14629,10 @@ def get_geneset_rank(
     datasets: List[Dict[str, Any]] = []
     not_available: List[Dict[str, str]] = []
     for scored_db in scored_in:
-        means, reason = _module_rank_means(scored_db)
+        try:
+            means, reason = _module_rank_means(scored_db)
+        except UnavailableDatabaseError as exc:
+            means, reason = None, f"the data of this dataset cannot be read right now ({exc.reason})"
         if means is None:
             not_available.append({'db_id': scored_db, 'reason': reason})
             continue
@@ -14754,6 +14783,10 @@ def get_module_variability(
     hidden = _hidden_db_ids()
     if hidden:
         working = working[~working['dataset'].isin(hidden)]
+    skipped_unavailable = registry.unavailable_visible()
+    if skipped_unavailable:
+        # stored rows of a dataset whose data cannot be read now are not served as if it were there
+        working = working[~working['dataset'].isin(skipped_unavailable)]
     n_excluded_secondary = 0
     if exclude_secondary and not dataset:
         secondary = _secondary_db_ids()
@@ -14827,6 +14860,7 @@ def get_module_variability(
         "n_total": int(len(df)),
         "truncated": bool(truncated),
         "n_excluded_secondary": n_excluded_secondary,
+        "skipped_unavailable": skipped_unavailable,
         "sort": sort,
         "skipped_datasets": {
             skipped_id: reason
@@ -14947,9 +14981,10 @@ def _collect_facet_columns_per_dataset() -> Dict[str, Dict[str, str]]:
     Reads from the cached metadata list so no DuckDB scan is needed.
     """
     result: Dict[str, Dict[str, str]] = {}
+    unavailable = registry.unavailable_ids()
     for db in registry.list_databases():
         db_id = db.get('id')
-        if not db_id:
+        if not db_id or db_id in unavailable:
             continue
         obs = db.get('obs') or {}
         facets: Dict[str, str] = {}
@@ -15099,7 +15134,7 @@ def get_facet_tests_across_datasets(
     overview = _facet_results().facet_overview(test_facet, _facet_test_datasets(), top_genes=top_genes,
                                                exclude_secondary=exclude_secondary,
                                                scope=_scope_param(scope, allow_all=True))
-    return _with_help({**overview, 'facet_column': facet_results_lib.FACET_COLUMN.get(test_facet, 'ant_' + test_facet),
+    return _with_help_skipping({**overview, 'facet_column': facet_results_lib.FACET_COLUMN.get(test_facet, 'ant_' + test_facet),
                        'q_threshold': facet_results_lib.Q_THRESHOLD}, *_FACET_HELP_TOPICS)
 
 
@@ -15114,10 +15149,21 @@ def _tested_facet(facet_name: str) -> str:
     return test_facet
 
 
+def _with_help_skipping(payload: Dict[str, Any], *topic_ids: str) -> Dict[str, Any]:
+    """``_with_help`` plus ``skipped_unavailable``: the datasets the caller sees that are listed but unreadable
+    now and so left out of a cross-dataset answer."""
+    out = _with_help(payload, *topic_ids)
+    out['skipped_unavailable'] = registry.unavailable_visible()
+    return out
+
+
 def _facet_test_datasets() -> List[Dict[str, Any]]:
-    """Every served dataset with its result location, title and sha256."""
+    """Every served, readable dataset with its result location, title and sha256 (unavailable ones are left out)."""
     datasets: List[Dict[str, Any]] = []
+    unavailable = registry.unavailable_ids()
     for db_id in sorted(registry.databases):
+        if db_id in unavailable:
+            continue                      # its stored results are not served while its data cannot be read
         try:
             group_folder, stem = _facet_results_location(db_id)
         except HTTPException:
@@ -15154,7 +15200,7 @@ def _detection_tables() -> Dict[Tuple[str, str], "pd.DataFrame"]:
     frame = index.frame()
     if frame is None:
         return {}
-    candidates = gene_detection_lib.candidate_datasets(registry.metadata_cache)
+    candidates = gene_detection_lib.candidate_datasets(registry.available_metadata())
     signature = (id(frame), tuple(sorted((db_id, info['scope'], str(info['group']), info['n_cells'])
                                          for db_id, info in candidates.items())))
     # One slot per visibility (all datasets, or without the internal ones for an
@@ -15273,9 +15319,9 @@ def get_gene_detection(gene: str):
     gene statistics and the per-gene cache only (never a live scan); ``n_missing`` counts datasets without one.
     """
     _facet_warm_gate()   # after the parameter checks (unknown facet: 404); 503 warming_up while the start-up warm-up builds these caches
-    candidates = gene_detection_lib.candidate_datasets(registry.metadata_cache)
+    candidates = gene_detection_lib.candidate_datasets(registry.available_metadata())
     result = gene_detection_lib.gene_detection(gene.strip(), candidates, _detection_lookup)
-    return {**result, 'partial': result['n_missing'] > 0}
+    return {**result, 'partial': result['n_missing'] > 0, 'skipped_unavailable': registry.unavailable_visible()}
 
 
 @app.get("/facets/{facet_name}/effects/overview", tags=["facet-tests"])
@@ -15308,7 +15354,7 @@ def get_facet_effects_overview(
             entry['detection'] = pill
             entry['low_detection'] = None if pill is None else pill['low_detection']
             entry['gene_flags'] = _context_gene_flags(entry['gene'], card['celltype_group'], result['scope'])
-    return _with_help(result, *_FACET_HELP_TOPICS)
+    return _with_help_skipping(result, *_FACET_HELP_TOPICS)
 
 
 @app.get("/facets/{facet_name}/modules/top", tags=["facet-tests"])
@@ -15349,7 +15395,7 @@ def get_facet_top_modules(
         row['quality_sensitive'] = bool(info and info['quality']['quality_sensitive'])
         row['directionless'] = bool(info and info['directionless'])
         row['n_genes'] = info['n_genes'] if info else None
-    return _with_help(result, *_FACET_HELP_TOPICS, 'module-replication')
+    return _with_help_skipping(result, *_FACET_HELP_TOPICS, 'module-replication')
 
 
 _MODULE_INFO_CACHE: Dict[str, Optional[Dict[str, Any]]] = {}
@@ -15467,7 +15513,7 @@ def get_geneset_facet_effects(
                              'per_facet': {name: facet_rules_lib.module_gate(name) for name in wanted}}}
     if scope is None:
         result['by_scope'] = by_scope
-    return _with_help(result, *_FACET_HELP_TOPICS, 'module-replication')
+    return _with_help_skipping(result, *_FACET_HELP_TOPICS, 'module-replication')
 
 
 @app.get("/facets/{facet_name}/effects/top", tags=["facet-tests"])
@@ -15535,7 +15581,7 @@ def get_facet_recurring_genes(
         row['low_detection'] = None if pill is None else pill['low_detection']
         row['gene_flags'] = _context_gene_flags(row['gene'], result['celltype_group'], result['scope'],
                                                 row.get('gene_flags'))
-    return _with_help(result, *_FACET_HELP_TOPICS)
+    return _with_help_skipping(result, *_FACET_HELP_TOPICS)
 
 
 
@@ -15593,7 +15639,7 @@ def get_facet_gene_effects(
     card = _facet_results().gene_effects(
         test_facet, gene, _facet_test_datasets(), cell_type=cell_type,
         exclude_secondary=exclude_secondary, scope=_scope_param(scope))
-    return _with_help(_with_gene_context(card, gene, _detection_tables(), _forest_mode(forest)), *_FACET_HELP_TOPICS)
+    return _with_help_skipping(_with_gene_context(card, gene, _detection_tables(), _forest_mode(forest)), *_FACET_HELP_TOPICS)
 
 
 
@@ -15675,7 +15721,7 @@ def get_gene_facet_effects(
                               'strongest_facet': facet_results_lib.strongest_facet(facets)}
     if scope is None:
         result['by_scope'] = by_scope
-    return _with_help(result, *_FACET_HELP_TOPICS)
+    return _with_help_skipping(result, *_FACET_HELP_TOPICS)
 
 
 
@@ -15808,7 +15854,8 @@ def _gene_count_fetcher(db_id: str, layer: str):
         if key in seen:
             return seen[key]
         result: Optional[pd.DataFrame] = None
-        if file_index < len(members) and members[file_index] in registry.databases:
+        if (file_index < len(members) and members[file_index] in registry.databases
+                and members[file_index] not in registry.unavailable_ids()):
             with _pooled_db(members[file_index]) as db:
                 try:
                     # One gene, exact case first: matching every case variant returned the rows of APOE and
@@ -16105,7 +16152,7 @@ def get_gene_donor_variability(
                     exclude_secondary=exclude_secondary)
     if not card['units']:
         raise HTTPException(status_code=404, detail=f'no donor variability result for {gene} in scope {resolved}')
-    return _with_help(card, *_DV_HELP_TOPICS)
+    return _with_help_skipping(card, *_DV_HELP_TOPICS)
 
 
 @app.get("/genesets/{study}/{experiment}/{name}/donor-variability", tags=["donor-variability"])
@@ -16131,7 +16178,7 @@ def get_geneset_donor_variability(
                     exclude_secondary=exclude_secondary)
     if not card['units']:
         raise HTTPException(status_code=404, detail=f'no donor variability result for {study}/{experiment}/{name} in scope {resolved}')
-    return _with_help(card, *_DV_HELP_TOPICS)
+    return _with_help_skipping(card, *_DV_HELP_TOPICS)
 
 
 @app.get("/donor-variability/top", tags=["donor-variability"])
@@ -16158,7 +16205,7 @@ def get_donor_variability_top(
     resolved = _scope_param(scope) or facet_scopes_lib.DEFAULT_SCOPE
     result = _dv_call(_donor_variability().top, _facet_test_datasets(), resolved, cell_type, feature_type, rung, limit,
                       min_cohorts, exclude_secondary)
-    return _with_help(result, *_DV_HELP_TOPICS)
+    return _with_help_skipping(result, *_DV_HELP_TOPICS)
 
 
 
@@ -16174,12 +16221,12 @@ def get_facet_cohorts():
     ``pool:`` row with such a member (``facet_results.pool_is_visible``)."""
     _facet_warm_gate()   # the cohort table shares the facet reader the warm-up holds
     hidden = _hidden_db_ids()
-    served = set(registry.databases) if registry is not None else set()
+    served = set(registry.databases) - registry.unavailable_ids() if registry is not None else set()
     table = {db_id: record for db_id, record in _facet_results().cohorts().items()
              if (facet_results_lib.pool_is_visible(record.get('pool_members') or [], served, hidden)
                  if db_id.startswith(facet_results_lib.POOL_PREFIX)
                  else db_id in served and db_id not in hidden)}
-    return {'status': 'DRAFT', 'n_datasets': len(table),
+    return {'status': 'DRAFT', 'n_datasets': len(table), 'skipped_unavailable': registry.unavailable_visible(),
             'datasets': [{'db_id': db_id, **{k: v for k, v in record.items() if k != 'role_internal'}}
                          for db_id, record in sorted(table.items())]}
 
@@ -16224,6 +16271,7 @@ async def list_facets():
     visible = _facets_visible()
     rows = [{**row, 'hidden_by_config': facet_hidden_by_config(row['facet'], visible)} for row in rows]
     return {"n_facets": len(rows), "facets": rows,
+            "skipped_unavailable": registry.unavailable_visible(),
             "facets_visible": visible,
             "definitions_status": _facet_definitions_status()}
 
@@ -16437,7 +16485,8 @@ async def get_facet_detail(
     datasets_with_type = [d for d, _ in dataset_kinds if d not in excluded]
 
     # Pull dataset metadata (title, group, n_cells) from the cache.
-    dbs_by_id = {d['id']: d for d in registry.list_databases() if d.get('id')}
+    unavailable_ids = registry.unavailable_ids()
+    dbs_by_id = {d['id']: d for d in registry.list_databases() if d.get('id') and d['id'] not in unavailable_ids}
     dataset_summaries: List[Dict[str, Any]] = []
     total_n_cells = 0
     for db_id, kind in dataset_kinds:
@@ -16541,6 +16590,7 @@ async def get_facet_detail(
         'scopes': scopes_listing,
         'n_datasets': len(dataset_kinds),
         'n_excluded_secondary': sum(1 for d, _ in dataset_kinds if d in excluded),
+        'skipped_unavailable': registry.unavailable_visible(),
         'exclude_secondary': exclude_secondary,
         'total_n_cells': total_n_cells,
         'datasets': dataset_summaries,

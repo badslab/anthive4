@@ -512,6 +512,12 @@ def pick(endpoints, auth=None):
 - `served_from`, `available`, `unavailable_reason` are public; `data_location` (bucket, mode, deviations) only for
   admins (`_with_data_location` through `_caller_is_admin`). Never add an endpoint, physical bucket or prefix to a
   non-admin answer. `_METADATA_CACHE_VERSION` is 12.
+- **A route or job that iterates datasets skips unavailable ones and reports them** (`skipped_unavailable`, from
+  `registry.unavailable_visible()`, which respects the hidden set; inputs from `registry.available_metadata()` or
+  `_facet_test_datasets()`, never raw `registry.databases` / `metadata_cache` when the data are read). One dataset
+  must not fail a cross-dataset answer: contain its exception, and never count it as "no layer" or "no donor".
+  ant-mcp collects the field in `_get` and appends one sentence (`AnthiveMCP.call_tool`); a per-dataset 503
+  `unavailable` becomes `DatasetUnavailable`. Tests: `tests/test_unavailable_aggregate_routes.py`.
 - Write routes of a copy answer 409 `copied_dataset` (`_refuse_copied_dataset`); `put_dataset_source` and
   `put_dataset_mus_source` refuse the owner's terms. ant-mcp: `_held_by_line` (no MCP tool changes dataset data).
 - Tests that lift ant-serve definitions by AST need new global names added to their harness; see

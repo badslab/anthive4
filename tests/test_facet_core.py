@@ -294,6 +294,15 @@ class _Registry:
         self.gene_stats_index = _Index()
         self.gene_stats_cache = _Cache()
 
+    def unavailable_ids(self) -> frozenset:
+        return frozenset()
+
+    def unavailable_visible(self) -> list:
+        return []
+
+    def available_metadata(self) -> dict:
+        return self.metadata_cache
+
     def list_databases(self):
         return [{'id': db_id, **meta} for db_id, meta in self.metadata_cache.items()]
 

@@ -303,6 +303,15 @@ def _build_duckdb(path: Path, api_config: Dict[str, Any]) -> Tuple[List[str], Li
 
 
 class _FakeRegistry:
+    def unavailable_ids(self) -> frozenset:
+        return frozenset()
+
+    def unavailable_visible(self) -> list:
+        return []
+
+    def available_metadata(self) -> dict:
+        return self.metadata_cache
+
     def __init__(self, tmp_path: Path):
         self._db_md_bases: Dict[str, Path] = {}
         self.data_folder = tmp_path

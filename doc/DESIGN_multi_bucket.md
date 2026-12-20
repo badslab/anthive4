@@ -372,9 +372,10 @@ longer lists buckets.
    Only datasets directly in a collection folder (`Group/file.md`) are copied.
 7. **No MCP tool changes dataset data** (only `rescan_databases` and `upload_paper` write), so none needed a
    refusal; the wording change is in `get_dataset_info` and `search_datasets`.
-8. **Not audited.** Routes that aggregate over every dataset receive `UnavailableDatabaseError` from the pool for
-   an unavailable one; the per-dataset routes and the guard are covered by tests, the aggregate routes were not
-   walked one by one.
+8. **Aggregate routes audited (done).** Every route and job that iterates datasets skips an unavailable one and
+   reports it in `skipped_unavailable` where the answer reports coverage; see the changelog of `doc/API_CHANGELOG.md`
+   ("Unreleased: named buckets"). Precomputed tables (module variability, facet results) are filtered the same way:
+   the stored rows of an unreadable dataset are not served as if its data were there.
 9. **No new dependency.** Every script header uses packages already in `docker/requirements-app.lock`.
 
 ## Deviations in phase 2
