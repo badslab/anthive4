@@ -29,7 +29,7 @@ the spec drifting away from the running code.
 
 ---
 
-## 2.54.1 (unreleased)
+## 2.54.1 (2026-12-20): keyless containers with named buckets and copies
 
 Additive, admins only. `API_VERSION` and the metadata cache version (12) unchanged. Clients need no change.
 
