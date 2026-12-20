@@ -29,7 +29,7 @@ the spec drifting away from the running code.
 
 ---
 
-## Unreleased (2.54.0): access tier and PI
+## 2.54.0 (2026-12-20): access tier, PI and named buckets
 
 Additive (`doc/DESIGN_dataset_status.md`, "Access tier"). Metadata cache version 11. Clients: pyvark and vark
 can add the field and the filter; older clients keep working and ignore them.
@@ -62,7 +62,7 @@ can add the field and the filter; older clients keep working and ignore them.
   (exit 1, nothing written); `--allow-no-layers` builds such a dataset on purpose. Not a REST change, listed
   here because it is how a dataset without layers came to be served.
 
-## Unreleased: named buckets
+### Named buckets and datasets shared between sites
 
 Phase 0 changes no REST route, MCP tool or client. Phase 1 adds fields to two REST answers (listed last; additive,
 `API_VERSION` unchanged, metadata cache version 12). `doc/DESIGN_multi_bucket.md`; operator guide

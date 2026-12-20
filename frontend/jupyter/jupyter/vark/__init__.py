@@ -42,7 +42,10 @@ from .exceptions import (
     ArtefactPurgingError,
     ArtefactRateLimitedError,
     ArtefactStorageUnavailableError,
+    CopiedDataset,
     DatasetDepositError,
+    DatasetsSkippedWarning,
+    DatasetUnavailable,
     DepositHeldError,
     DepositNotOwnerError,
     DepositQuotaError,
@@ -69,11 +72,12 @@ from .exceptions import (
 # Backward-compatibility alias (matches antclient 1.x).
 AntClient = AnthiveClient
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"
 __all__ = [
     "AnthiveClient", "AntClient", "VarkConfigError", "__version__",
     "AnthiveAPIError", "AnthiveWarmingUpError", "ServerWarmingUpWarning",
     "QueryTruncatedWarning",
+    "DatasetUnavailable", "CopiedDataset", "DatasetsSkippedWarning",
     "DatasetDepositError", "DepositNotOwnerError", "DepositQuotaError",
     "DepositHeldError", "DepositStoppedError",
     "ArtefactError", "ArtefactNotFoundError", "ArtefactFileNotFoundError", "ArtefactNotOnThisSiteError",

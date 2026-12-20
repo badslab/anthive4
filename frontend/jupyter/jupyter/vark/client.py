@@ -43,7 +43,8 @@ from ._credentials import (
     find_vark_credentials_for,
     find_vark_server_by_name,
 )
-from .exceptions import (AnthiveWarmingUpError, ArtefactDownloadError,
+from .exceptions import (AnthiveWarmingUpError, DatasetsSkippedWarning,
+                         raise_for_bucket_answer, ArtefactDownloadError,
                          ArtefactError, ArtefactFileNotFoundError,
                          ArtefactIntegrityError,
                          ArtefactPurgedWarning, DepositHeldError,
@@ -57,7 +58,7 @@ from .exceptions import (AnthiveWarmingUpError, ArtefactDownloadError,
 _LOG = logging.getLogger('vark')
 
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"
 __all__ = ["AnthiveClient", "VarkConfigError"]
 
 
@@ -158,31 +159,47 @@ def _csv_param(value: Union[str, Sequence[str]]) -> str:
 #: is ``access: internal`` (sign-in needed), ``public`` is ``access: public``.
 DATASET_VISIBILITIES = ('private', 'public')
 
+#: Values of a dataset's ``access_tier`` (REST API 2.54.0+): ``public``
+#: (open to anyone), ``internal`` (sign-in needed; in-house agreement or
+#: an open one) and ``private`` (sign-in needed; restricted external
+#: agreement, or none).
+DATASET_ACCESS_TIERS = ('public', 'internal', 'private')
+
 #: REST API version that added the dataset status fields and filters.
 DATASET_STATUS_API = '2.53.0'
+
+#: REST API version that added ``access_tier`` and the named-bucket fields.
+ACCESS_TIER_API = '2.54.0'
 
 StatusFilter = Union[str, Sequence[str], None]
 
 #: Status filters with a closed set of values (checked before sending,
 #: sent in lower case; the server answers 422 for anything else).
-_CLOSED_STATUS_FILTERS = {'visibility': DATASET_VISIBILITIES}
+_CLOSED_STATUS_FILTERS = {'visibility': DATASET_VISIBILITIES,
+                          'access_tier': DATASET_ACCESS_TIERS}
 
 
 def _status_filter_params(owner: StatusFilter, agreement: StatusFilter,
-                          visibility: StatusFilter) -> Dict[str, str]:
-    """The ``owner`` / ``agreement`` / ``visibility`` query parameters of
-    the dataset status filters (REST API 2.53.0+) as comma lists.
+                          visibility: StatusFilter,
+                          access_tier: StatusFilter = None
+                          ) -> Dict[str, str]:
+    """The ``owner`` / ``agreement`` / ``visibility`` / ``access_tier``
+    query parameters of the dataset status filters (REST API 2.53.0+,
+    ``access_tier`` 2.54.0+) as comma lists.
 
-    Empty values are left out. ``visibility`` is checked here, as the
-    server does (422), so a typo fails before any request, and sent in
-    lower case.
+    Empty values are left out. ``visibility`` and ``access_tier`` are
+    checked here, as the server does (422), so a typo fails before any
+    request, and sent in lower case.
 
     Raises:
-        ValueError: A visibility other than ``private`` or ``public``.
+        ValueError: A visibility other than ``private`` or ``public``, or
+            an access tier other than ``public``, ``internal`` or
+            ``private``.
     """
     params: Dict[str, str] = {}
     for key, value in (('owner', owner), ('agreement', agreement),
-                       ('visibility', visibility)):
+                       ('visibility', visibility),
+                       ('access_tier', access_tier)):
         if value is None:
             continue
         items = [value] if isinstance(value, str) else list(value)
@@ -547,6 +564,7 @@ class AnthiveClient:
                 response = requests.request(method, url, **kwargs)
             warming = self._warming_up(response)
             if warming is None:
+                raise_for_bucket_answer(response)
                 return response
             retry_after, body = warming
             remaining = self.warmup_max_wait - waited
@@ -577,7 +595,27 @@ class AnthiveClient:
             timeout=self.timeout, auth=self.auth, verify=self.verify,
         )
         response.raise_for_status()
-        return response.json()
+        return self._warn_skipped(response.json())
+
+    @staticmethod
+    def _warn_skipped(body: Any) -> Any:
+        """Emit :class:`DatasetsSkippedWarning` when a cross-dataset
+        answer carries ``skipped_unavailable`` (REST API 2.54.0+, at the
+        top level or under ``donors``); return ``body`` unchanged."""
+        if not isinstance(body, dict):
+            return body
+        skipped = list(body.get('skipped_unavailable') or [])
+        donors = body.get('donors')
+        if isinstance(donors, dict):
+            skipped += [db_id for db_id in
+                        donors.get('skipped_unavailable') or []
+                        if db_id not in skipped]
+        if skipped:
+            warnings.warn(DatasetsSkippedWarning(
+                f"{len(skipped)} dataset(s) cannot be read now and were "
+                f"left out of this answer: {', '.join(map(str, skipped))}",
+                skipped), stacklevel=4)
+        return body
 
     def _get_raw(self, path: str,
                  params: Optional[Dict] = None) -> 'requests.Response':
@@ -598,7 +636,7 @@ class AnthiveClient:
             timeout=self.timeout, auth=self.auth, verify=self.verify,
         )
         response.raise_for_status()
-        return response.json()
+        return self._warn_skipped(response.json())
 
     def _request(self, method: str, path: str, *,
                  timeout: Optional[float] = None,
@@ -612,7 +650,9 @@ class AnthiveClient:
                       auth=self.auth, verify=self.verify, **kwargs)
         if method.upper() == 'GET':
             return self._send('GET', url, **common)
-        return requests.request(method, url, **common)
+        response = requests.request(method, url, **common)
+        raise_for_bucket_answer(response)
+        return response
 
     # ── Info endpoints ───────────────────────────────────────────────────
 
@@ -678,9 +718,18 @@ class AnthiveClient:
 
     # ── Database discovery ──────────────────────────────────────────────
 
-    def _server_too_old_for_status(self, url: str) -> ServerTooOldError:
+    def _server_too_old_for_status(self, url: str,
+                                   missing: Sequence[str] = ()
+                                   ) -> ServerTooOldError:
         """The error for a server that ignored the dataset status filters
-        (it predates REST API 2.53.0 and answered every dataset)."""
+        (it predates REST API 2.53.0 and answered every dataset); when
+        only ``access_tier`` is among the ``missing`` filters the server
+        needs 2.54.0."""
+        tier_only = list(missing) == ['access_tier']
+        required = ACCESS_TIER_API if tier_only else DATASET_STATUS_API
+        names = ('the access_tier filter' if tier_only else
+                 'the dataset status filters (owner, agreement, '
+                 'visibility, access_tier)')
         server_version = None
         try:
             server_version = self.get_version().get('version')
@@ -688,10 +737,9 @@ class AnthiveClient:
             pass
         return ServerTooOldError(
             f"this anthive server (REST API "
-            f"{server_version or 'version unknown'}) ignores the dataset "
-            f"status filters (owner, agreement, visibility); "
-            f"they need anthive REST API {DATASET_STATUS_API}+ (url: {url})",
-            status_code=200, required_version=DATASET_STATUS_API,
+            f"{server_version or 'version unknown'}) ignores {names}; "
+            f"it needs anthive REST API {required}+ (url: {url})",
+            status_code=200, required_version=required,
             server_version=server_version)
 
     @_cache_short(ttl=60)
@@ -703,8 +751,21 @@ class AnthiveClient:
                       owner: StatusFilter = None,
                       agreement: StatusFilter = None,
                       visibility: StatusFilter = None,
+                      access_tier: StatusFilter = None,
                       ) -> Union[List[Dict], Any]:
         """``GET /databases``. List every available dataset.
+
+        Access tier and named buckets (REST API 2.54.0+). Every row
+        carries ``access_tier`` (``'public'``, ``'internal'`` or
+        ``'private'``, derived from ``access`` and ``agreement``; the
+        PI is the ``owner`` field). A dataset this site copied from
+        another site adds ``served_from`` (``{'site': <owner site>}``;
+        absent for own datasets). ``available`` is ``False`` when its
+        data cannot be read now, with ``unavailable_reason``
+        (``'missing'``, ``'unreachable'`` or ``'forbidden'``); data calls
+        on it raise :class:`DatasetUnavailable`. Admins also get
+        ``data_location``. All are plain columns in
+        ``format='dataframe'`` (a column appears when any row has it).
 
         Dataset status (REST API 2.53.0+). Every row carries
         ``visibility`` (``'private'`` or ``'public'``, derived from
@@ -792,32 +853,38 @@ class AnthiveClient:
             agreement: Only datasets held under these agreements (REST
                 API 2.53.0+); ``'none'`` matches a dataset without one.
             visibility: ``'private'``, ``'public'`` or both (REST API
-                2.53.0+), sent in lower case. The status filters run on
+                2.53.0+), sent in lower case.
+            access_tier: ``'public'``, ``'internal'``, ``'private'``, a
+                comma list or a list (REST API 2.54.0+), sent in lower
+                case; see :attr:`DATASET_ACCESS_TIERS`. The status filters run on
                 the server, with OR within one filter and AND across
                 filters; the server matches case-insensitively and reads
                 spaces and hyphens as ``_``.
 
         Raises:
             ValueError: A ``visibility`` other than ``private`` or
-                ``public`` (checked before any request; the server
-                answers 422).
+                ``public``, or an ``access_tier`` other than ``public``,
+                ``internal`` or ``private`` (checked before any request;
+                the server answers 422).
             ServerTooOldError: A status filter was given but the server
                 answered rows without that field (``owner``,
-                ``agreement`` or ``visibility``): it predates REST API
-                2.53.0 and ignored the filter, so the rows are not
-                filtered.
+                ``agreement``, ``visibility`` or ``access_tier``): it
+                predates REST API 2.53.0 (2.54.0 for ``access_tier``)
+                and ignored the filter, so the rows are not filtered.
         """
-        status_params = _status_filter_params(owner, agreement, visibility)
+        status_params = _status_filter_params(owner, agreement, visibility,
+                                              access_tier)
         params: Dict[str, str] = dict(status_params)
         if refresh:
             params['refresh'] = 'true'
         response = _self._get('/databases', params=params or None)
         databases = (response.get('databases', response)
                      if isinstance(response, dict) else response)
-        if status_params and any(key not in row for row in databases
-                                 for key in status_params):
+        missing = [key for key in status_params
+                   if any(key not in row for row in databases)]
+        if missing:
             raise _self._server_too_old_for_status(
-                f'{_self.base_url}/databases')
+                f'{_self.base_url}/databases', missing)
         if primary_only:
             databases = [db for db in databases
                          if not db.get('is_secondary', False)]
@@ -940,6 +1007,9 @@ class AnthiveClient:
         collection without datasets answers with ``datasets: []``, its
         ``title`` and ``access``; see :meth:`list_analysis_collections`.
 
+        REST API 2.54.0+ adds ``access_tiers`` (the sorted distinct
+        tiers of the datasets you may see).
+
         REST API 2.53.0+ adds ``owners``, ``agreements`` and
         ``visibilities``: the sorted distinct values of the collection's
         datasets you may see (a dataset without an owner or agreement
@@ -951,6 +1021,10 @@ class AnthiveClient:
         return _self._get(f'/groups/{group_id}')
 
     # ── Catalogue search and front-page numbers (REST API 2.48.0+) ──────
+
+    #: Values of a dataset's ``access_tier`` and of ``access_tier=``
+    #: (REST API 2.54.0+).
+    DATASET_ACCESS_TIERS = DATASET_ACCESS_TIERS
 
     #: Values of a dataset's ``visibility`` and of the ``visibility=``
     #: filter (REST API 2.53.0+).
@@ -1034,6 +1108,11 @@ class AnthiveClient:
                 of the one group named in ``kind`` as a DataFrame
                 (needs pandas; empty when the group is ``None``).
 
+        REST API 2.54.0+: dataset rows add ``access_tier``, ``owner``
+        and, for copies and unreadable datasets, ``served_from``,
+        ``available`` and ``unavailable_reason``; collection hits add
+        ``access_tiers`` and ``owners``. A dataframe keeps every column.
+
         Raises:
             ValueError: An unknown ``kind``, an empty ``q``, or
                 ``format='dataframe'`` without exactly one ``kind``.
@@ -1102,6 +1181,9 @@ class AnthiveClient:
         ``owner_missing``, ``open_without_license``) and
         ``public_restricted`` (the db_ids that are public although their
         agreement is restricted or unlisted; this list should be empty).
+        REST API 2.54.0+ adds ``access_tier`` counts to it, and
+        ``n_unavailable`` (datasets listed but unreadable now; gene
+        counts cover readable datasets only).
 
         Raises:
             ServerTooOldError: The server has no ``/stats`` (it needs
@@ -1186,6 +1268,7 @@ class AnthiveClient:
                            owner: StatusFilter = None,
                            agreement: StatusFilter = None,
                            visibility: StatusFilter = None,
+                           access_tier: StatusFilter = None,
                            include_remote: bool = False,
                            refresh: bool = False,
                            exclude_secondary: bool = True,
@@ -1203,7 +1286,9 @@ class AnthiveClient:
 
         Dataset status filters (REST API 2.53.0+), sent the same way:
         ``owner`` (lab ids), ``agreement`` (e.g. ``'cellxgene,synapse'``)
-        and ``visibility`` (``private`` / ``public``); ``'none'`` matches
+        and ``visibility`` (``private`` / ``public``); ``access_tier``
+        (``public`` / ``internal`` / ``private``, REST API 2.54.0+) works
+        the same way; ``'none'`` matches
         a dataset without an owner or agreement. OR within a filter, AND
         across filters, and the server echoes them under ``filters``.
         The result rows do not carry the status fields; join with
@@ -1211,10 +1296,17 @@ class AnthiveClient:
 
         Raises:
             ValueError: A ``visibility`` other than ``private`` or
-                ``public``, before any request.
+                ``public``, or an ``access_tier`` other than ``public``,
+                ``internal`` or ``private``, before any request.
             ServerTooOldError: A status filter was given and the
                 server's ``filters`` echo lacks it: the server predates
-                REST API 2.53.0 and ignored it.
+                REST API 2.53.0 (2.54.0 for ``access_tier``) and ignored
+                it.
+
+        Datasets listed but unreadable now (REST API 2.54.0+) are left
+        out; the answer then carries ``skipped_unavailable`` (a list of
+        db_ids, not counted in ``n_skipped``) and the client emits a
+        :class:`DatasetsSkippedWarning`.
 
         ``exclude_secondary`` (default ``True``, the server's default on
         REST API 2.43.0+): secondary datasets (reanalyses of
@@ -1233,7 +1325,8 @@ class AnthiveClient:
                            ('tissue', tissue)):
             if value:
                 params[key] = _csv_param(value)
-        status_params = _status_filter_params(owner, agreement, visibility)
+        status_params = _status_filter_params(owner, agreement, visibility,
+                                              access_tier)
         params.update(status_params)
         if include_remote:
             params['include_remote'] = True
@@ -1245,10 +1338,11 @@ class AnthiveClient:
         if status_params:
             echoed = (response.get('filters')
                       if isinstance(response, dict) else None)
-            if (not isinstance(echoed, dict)
-                    or any(key not in echoed for key in status_params)):
+            echoed = echoed if isinstance(echoed, dict) else {}
+            missing = [key for key in status_params if key not in echoed]
+            if missing:
                 raise self._server_too_old_for_status(
-                    f'{self.base_url}/gene_stats_all')
+                    f'{self.base_url}/gene_stats_all', missing)
         if format == 'dataframe':
             import pandas as pd
             rows = []
@@ -5603,6 +5697,9 @@ class AnthiveClient:
         when all of them are). An analysis collection holds artefacts
         that belong to no single dataset; it is listed by the ``access``
         of its ``index.md``, so internal ones need a sign-in.
+
+        REST API 2.54.0+ adds ``access_tiers`` to each collection
+        (a list column in ``format='dataframe'``).
 
         REST API 2.53.0+ adds ``owners``, ``agreements`` and
         ``visibilities`` to each collection: the sorted distinct values

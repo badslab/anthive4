@@ -33,7 +33,7 @@ Sister docs:
 
 ---
 
-## Upgrading a host install to named buckets (unreleased)
+## Upgrading a host install to 2.54 (named buckets)
 
 Pull the code and restart api, web and mcp together, and the ingest watcher if this host runs one. A host
 without `storage:` in `anthive.yaml` keeps one bucket, `home`, made from its `s3` block; every key stays the

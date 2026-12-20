@@ -411,7 +411,7 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
   `write_manifest(strict_records=True)`). `tests/test_s3_gate.py` scans the syntax tree as well: the regex
   missed `delete_object(Key=..., Bucket=...)`, aliases, `getattr` and the resource API.
 
-### Unreleased: named buckets
+### 2.54.0: named buckets
 
 - Phase 0 of `doc/DESIGN_multi_bucket.md` (2026-12-19, built on Mark's "build"): the `storage:` block in
   site.yaml and anthive.yaml (`config.get_storage`, `apply_storage` makes `s3` the default bucket's view;

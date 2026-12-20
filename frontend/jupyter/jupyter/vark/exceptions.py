@@ -12,10 +12,15 @@ handle have subclasses of :class:`DatasetDepositError`
 (:class:`DepositNotOwnerError`, :class:`DepositQuotaError`,
 :class:`DepositHeldError`). The dataset journal (REST API 2.49.0+) has
 its own family under :class:`JournalError`.
+
+Named buckets (REST API 2.54.0+) add :class:`DatasetUnavailable` (503, the
+data cannot be read now), :class:`CopiedDataset` (409, a write to a
+dataset copied from another site) and :class:`DatasetsSkippedWarning`.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -60,6 +65,115 @@ class AnthiveWarmingUpError(AnthiveAPIError):
                          response=response)
         self.retry_after = retry_after
         self.waited = waited
+
+
+def _detail_dict(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The error fields of an answer body: FastAPI nests a dict under
+    ``detail``, other answers carry the fields at the top level."""
+    body = body or {}
+    detail = body.get('detail')
+    return detail if isinstance(detail, dict) else body
+
+
+class DatasetUnavailable(AnthiveAPIError):
+    """503 ``{"status": "unavailable"}`` (REST API 2.54.0+): the data of
+    this dataset cannot be read now, for example a copy whose object is
+    missing or whose bucket does not answer. The dataset's ``/info``
+    still works; its data routes work again at the server's next
+    catalogue scan. :class:`vark.AnthiveClient` does not retry this
+    answer; wait ``retry_after`` seconds (or longer) before trying again.
+
+    Attributes:
+        reason: ``'missing'``, ``'unreachable'`` or ``'forbidden'``
+            (``''`` when the server did not say).
+        retry_after: Seconds from the ``Retry-After`` header (the server
+            sends 60), or ``None``.
+        db_id: The dataset id from the answer (``None`` on servers that
+            do not send it).
+    """
+
+    def __init__(self, message: str, *, reason: str = '',
+                 retry_after: Optional[float] = None,
+                 db_id: Optional[str] = None,
+                 body: Optional[Dict[str, Any]] = None,
+                 response: Optional[requests.Response] = None):
+        super().__init__(message, status_code=503, body=body,
+                         response=response)
+        self.reason = reason
+        self.retry_after = retry_after
+        self.db_id = db_id
+
+
+class CopiedDataset(AnthiveAPIError):
+    """409 ``copied_dataset`` (REST API 2.54.0+): a write route was
+    called on a dataset that this site copied from another site. Its data
+    belong to the owner, change them there.
+
+    Attributes:
+        site: The owner site, from the answer's ``site`` field, else
+            parsed from the message of an older server (``None`` when
+            neither names one).
+        db_id: The dataset id from the answer (``None`` on servers that
+            do not send it).
+    """
+
+    def __init__(self, message: str, *, site: Optional[str] = None,
+                 db_id: Optional[str] = None,
+                 body: Optional[Dict[str, Any]] = None,
+                 response: Optional[requests.Response] = None):
+        super().__init__(message, status_code=409, body=body,
+                         response=response)
+        self.site = site
+        self.db_id = db_id
+
+
+class DatasetsSkippedWarning(UserWarning):
+    """A cross-dataset answer left out datasets that are listed but
+    unreadable now (``skipped_unavailable``, REST API 2.54.0+). The result
+    is complete only for the other datasets.
+
+    Attributes:
+        db_ids: The skipped dataset ids.
+    """
+
+    def __init__(self, message: str, db_ids: Optional[List[str]] = None):
+        super().__init__(message)
+        self.db_ids: List[str] = list(db_ids or [])
+
+
+def raise_for_bucket_answer(response: requests.Response) -> None:
+    """Raise :class:`DatasetUnavailable` for a 503 ``unavailable`` answer
+    and :class:`CopiedDataset` for a 409 ``copied_dataset`` answer; any
+    other response is left alone (the caller's own mapping applies)."""
+    if response.status_code not in (409, 503):
+        return
+    try:
+        body = response.json()
+    except ValueError:
+        return
+    if not isinstance(body, dict):
+        return
+    fields = _detail_dict(body)
+    message = str(fields.get('message') or '')
+    if response.status_code == 503 and fields.get('status') == 'unavailable':
+        try:
+            retry_after: Optional[float] = float(
+                response.headers.get('Retry-After'))
+        except (TypeError, ValueError):
+            retry_after = None
+        raise DatasetUnavailable(
+            message or 'the data of this dataset cannot be read now',
+            reason=str(fields.get('unavailable_reason') or ''),
+            retry_after=retry_after, db_id=fields.get('db_id') or None,
+            body=body, response=response)
+    if response.status_code == 409 and fields.get('code') == 'copied_dataset':
+        site = fields.get('site') or None
+        if site is None:
+            match = re.search(r'copied from site (\S+?)(?:;|$)', message)
+            site = match.group(1) if match else None
+        raise CopiedDataset(message or 'dataset copied from another site',
+                            site=site, db_id=fields.get('db_id') or None,
+                            body=body, response=response)
 
 
 class DatasetDepositError(AnthiveAPIError):

@@ -153,6 +153,7 @@ class TestLoadConfig:
         )
 
         monkeypatch.setattr(config_module, "get_anthive_root", lambda: tmp_path)
+        monkeypatch.setenv("ANTHIVE_CONFIG", str(user_yaml))
         config = config_module.load_config()
         assert config["s3"]["bucket"] == "test-bucket"
         assert config["s3"]["region"] == "us-east-1"  # kept from defaults

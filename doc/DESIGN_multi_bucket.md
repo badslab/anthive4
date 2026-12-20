@@ -1,6 +1,6 @@
 # Several buckets, datasets shared by copying their metadata
 
-Phases 0 (2026-12-19), 1 and 2 (2026-12-20) are built (unreleased; see "Deviations in phase 0", "Deviations in phase 1"
+Phases 0 (2026-12-19), 1 and 2 (2026-12-20) are built and released in 2.54.0 (see "Deviations in phase 0", "Deviations in phase 1"
 and "Deviations in phase 2" at the end). Phase 3 (a log of dataset use) is not built.
 Written 2026-12-19 from Mark's model of that day. It replaces two earlier designs:
 
@@ -374,7 +374,7 @@ longer lists buckets.
    refusal; the wording change is in `get_dataset_info` and `search_datasets`.
 8. **Aggregate routes audited (done).** Every route and job that iterates datasets skips an unavailable one and
    reports it in `skipped_unavailable` where the answer reports coverage; see the changelog of `doc/API_CHANGELOG.md`
-   ("Unreleased: named buckets"). Precomputed tables (module variability, facet results) are filtered the same way:
+   ("2.54.0", "Named buckets and datasets shared between sites"). Precomputed tables (module variability, facet results) are filtered the same way:
    the stored rows of an unreadable dataset are not served as if its data were there.
 9. **No new dependency.** Every script header uses packages already in `docker/requirements-app.lock`.
 

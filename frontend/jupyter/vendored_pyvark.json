@@ -1,13 +1,13 @@
 {
   "package": "pyvark",
   "source": "https://codeberg.org/mfiers/pyvark",
-  "version": "0.14.0",
-  "commit": "bc674d29b76cf356faafb58dc12feac7edade0e2",
+  "version": "0.15.0",
+  "commit": "6d1048106ead8b20a34f02458cd36e5ac03e87e0",
   "files": {
-    "__init__.py": "c829e79ff0ca5e84ada94ce362cc9663fec3f0eaafc754ae9778acaf595e9d22",
+    "__init__.py": "06e0efaad32fbdac21051aebbc502fb279338adcb339c8280a93a9de876728fe",
     "_credentials.py": "7a8d455a942f0944fa3a1d9e384108e70e14f40a8b3b92cab493e79ea026007d",
-    "client.py": "ca9eb38feaa6f50fbcbe8c171342a4d3c02d332c2371bb7522d3b667ea334ec7",
-    "exceptions.py": "e840c143f6b587ea96641e966cc2007388150fee79a5b6d4212caaf06fd5e13a",
+    "client.py": "db5f65cd91052a74dec3e979773e7b684c45b13400205faf8c94d1eb6a8cdb55",
+    "exceptions.py": "e29e47759842b972697e45bac246b1de9a16b27f87bd70c7b38928d064172201",
     "helpers.py": "115930d15ec42fa8d29b24b4f482e2d16124a857dafd24e1f4cfcc51a648f286"
   }
 }
