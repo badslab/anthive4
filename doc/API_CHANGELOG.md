@@ -29,7 +29,7 @@ the spec drifting away from the running code.
 
 ---
 
-## 2.53.0 (2026-12-19): dataset status (visibility, agreement, owner)
+## 2.53.0 (2026-12-20): dataset status (visibility, agreement, owner)
 
 Additive (`doc/DESIGN_dataset_status.md`). Metadata cache version 10. Clients: pyvark and vark add the
 fields and filters; older clients keep working and simply ignore them.

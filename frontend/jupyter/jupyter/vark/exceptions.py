@@ -172,11 +172,14 @@ class ServerTooOldError(ArtefactError):
     collection listing need anthive REST API 2.47.0 or newer, the
     catalogue search (``search``) and the front-page numbers
     (``stats``) 2.48.0 or newer, the dataset journal (``journal_*``,
-    ``declare_use``) 2.49.0 or newer.
+    ``declare_use``) 2.49.0 or newer, the dataset status filters
+    (``owner=``, ``agreement=``, ``visibility=``) 2.53.0 or newer.
 
     Raised instead of a bare 404 when a route answers FastAPI's generic
     ``{"detail": "Not Found"}`` (a 2.47 server always sends a status
-    word on the artefact routes). It subclasses :class:`ArtefactError`
+    word on the artefact routes), and with ``status_code`` 200 when an
+    older server answered but ignored the dataset status filters. It
+    subclasses :class:`ArtefactError`
     for historical reasons; ``required_version`` names what the call
     needs.
 

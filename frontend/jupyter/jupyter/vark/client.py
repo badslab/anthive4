@@ -57,7 +57,7 @@ from .exceptions import (AnthiveWarmingUpError, ArtefactDownloadError,
 _LOG = logging.getLogger('vark')
 
 
-__version__ = "0.13.0"
+__version__ = "0.14.0"
 __all__ = ["AnthiveClient", "VarkConfigError"]
 
 
@@ -152,6 +152,54 @@ def _csv_param(value: Union[str, Sequence[str]]) -> str:
     if isinstance(value, str):
         return value
     return ','.join(str(item) for item in value)
+
+
+#: Values of a dataset's ``visibility`` (REST API 2.53.0+): ``private``
+#: is ``access: internal`` (sign-in needed), ``public`` is ``access: public``.
+DATASET_VISIBILITIES = ('private', 'public')
+
+#: REST API version that added the dataset status fields and filters.
+DATASET_STATUS_API = '2.53.0'
+
+StatusFilter = Union[str, Sequence[str], None]
+
+#: Status filters with a closed set of values (checked before sending,
+#: sent in lower case; the server answers 422 for anything else).
+_CLOSED_STATUS_FILTERS = {'visibility': DATASET_VISIBILITIES}
+
+
+def _status_filter_params(owner: StatusFilter, agreement: StatusFilter,
+                          visibility: StatusFilter) -> Dict[str, str]:
+    """The ``owner`` / ``agreement`` / ``visibility`` query parameters of
+    the dataset status filters (REST API 2.53.0+) as comma lists.
+
+    Empty values are left out. ``visibility`` is checked here, as the
+    server does (422), so a typo fails before any request, and sent in
+    lower case.
+
+    Raises:
+        ValueError: A visibility other than ``private`` or ``public``.
+    """
+    params: Dict[str, str] = {}
+    for key, value in (('owner', owner), ('agreement', agreement),
+                       ('visibility', visibility)):
+        if value is None:
+            continue
+        items = [value] if isinstance(value, str) else list(value)
+        parts = [part.strip() for item in items
+                 for part in str(item).split(',') if part.strip()]
+        if not parts:
+            continue
+        allowed = _CLOSED_STATUS_FILTERS.get(key)
+        if allowed is not None:
+            parts = [part.lower() for part in parts]
+            unknown = [part for part in parts if part not in allowed]
+            if unknown:
+                raise ValueError(
+                    f"{key} is {', '.join(allowed[:-1])} or {allowed[-1]}"
+                    f", not {', '.join(unknown)}")
+        params[key] = ','.join(parts)
+    return params
 
 
 def _filename_from_disposition(header: str) -> Optional[str]:
@@ -307,6 +355,15 @@ class AnthiveClient:
     proxy's ``Remote-User`` counts, so setting identity headers in
     :attr:`headers` does not sign you in. A call on loopback without a
     proxy (a local maintenance tool) counts as identified.
+
+    Dataset status (REST API 2.53.0+): datasets carry ``visibility``
+    (private or public), ``agreement``, ``agreement_class``,
+    ``agreement_ref`` and ``owner``; :meth:`get_databases` and
+    :meth:`get_gene_stats_all` filter on ``owner=``, ``agreement=`` and
+    ``visibility=``, and collections list the mix (``owners``,
+    ``agreements``, ``visibilities``). A server that predates 2.53.0
+    ignores the filters; pyvark then raises :class:`ServerTooOldError`
+    instead of returning unfiltered rows.
 
     Dataset deposits (REST API 2.46.0+): upload with the Go CLI,
     ``vark datasets upload``; pyvark only reads deposit state
@@ -621,13 +678,48 @@ class AnthiveClient:
 
     # ── Database discovery ──────────────────────────────────────────────
 
+    def _server_too_old_for_status(self, url: str) -> ServerTooOldError:
+        """The error for a server that ignored the dataset status filters
+        (it predates REST API 2.53.0 and answered every dataset)."""
+        server_version = None
+        try:
+            server_version = self.get_version().get('version')
+        except Exception:  # noqa: BLE001 - the message still helps
+            pass
+        return ServerTooOldError(
+            f"this anthive server (REST API "
+            f"{server_version or 'version unknown'}) ignores the dataset "
+            f"status filters (owner, agreement, visibility); "
+            f"they need anthive REST API {DATASET_STATUS_API}+ (url: {url})",
+            status_code=200, required_version=DATASET_STATUS_API,
+            server_version=server_version)
+
     @_cache_short(ttl=60)
     def get_databases(_self, refresh: bool = False,
                       format: str = "list",
                       primary_only: bool = False,
                       only_facet: Optional[Dict[str, List[str]]] = None,
+                      *,
+                      owner: StatusFilter = None,
+                      agreement: StatusFilter = None,
+                      visibility: StatusFilter = None,
                       ) -> Union[List[Dict], Any]:
         """``GET /databases``. List every available dataset.
+
+        Dataset status (REST API 2.53.0+). Every row carries
+        ``visibility`` (``'private'`` or ``'public'``, derived from
+        ``access``, which stays the only switch the server enforces),
+        ``agreement`` (the terms the data are held under, e.g.
+        ``'open'``, ``'cellxgene'``, ``'synapse'``, ``'vib'``,
+        ``'kuleuven'``, ``'mta'``; lower case, spaces and hyphens as
+        ``_``), ``agreement_class`` (``'open'`` or ``'restricted'``; an
+        agreement the site does not list counts as restricted, a dataset
+        without an agreement has ``None``), ``agreement_ref`` (free text
+        naming the agreement, e.g. a Synapse study id) and ``owner`` (the
+        lab id that answers for the data on this site), plus
+        ``data_use``. These are curation fields, not access gates: everyone
+        who may see a site sees all its datasets. They are plain columns
+        in ``format='dataframe'``.
 
         Reanalyses (``designation: reanalysis``, ``is_secondary: True``)
         are listed by default; pass ``primary_only=True`` to drop them.
@@ -694,11 +786,38 @@ class AnthiveClient:
                 Rows missing the ``collection`` block or the requested
                 key are dropped. Runs client-side, one facet per call.
                 Example: ``only_facet={"ant_disease": ["AD", "control"]}``.
+            owner: Only datasets of these owners (lab ids), one name, a
+                comma list or a list (REST API 2.53.0+). ``'none'``
+                matches a dataset without an owner.
+            agreement: Only datasets held under these agreements (REST
+                API 2.53.0+); ``'none'`` matches a dataset without one.
+            visibility: ``'private'``, ``'public'`` or both (REST API
+                2.53.0+), sent in lower case. The status filters run on
+                the server, with OR within one filter and AND across
+                filters; the server matches case-insensitively and reads
+                spaces and hyphens as ``_``.
+
+        Raises:
+            ValueError: A ``visibility`` other than ``private`` or
+                ``public`` (checked before any request; the server
+                answers 422).
+            ServerTooOldError: A status filter was given but the server
+                answered rows without that field (``owner``,
+                ``agreement`` or ``visibility``): it predates REST API
+                2.53.0 and ignored the filter, so the rows are not
+                filtered.
         """
-        params = {'refresh': 'true'} if refresh else None
-        response = _self._get('/databases', params=params)
+        status_params = _status_filter_params(owner, agreement, visibility)
+        params: Dict[str, str] = dict(status_params)
+        if refresh:
+            params['refresh'] = 'true'
+        response = _self._get('/databases', params=params or None)
         databases = (response.get('databases', response)
                      if isinstance(response, dict) else response)
+        if status_params and any(key not in row for row in databases
+                                 for key in status_params):
+            raise _self._server_too_old_for_status(
+                f'{_self.base_url}/databases')
         if primary_only:
             databases = [db for db in databases
                          if not db.get('is_secondary', False)]
@@ -755,6 +874,10 @@ class AnthiveClient:
         whether that was declared by the curators or inferred,
         ``disease_basis`` how the disease label was defined (so that
         "control" can be compared between studies).
+
+        REST API 2.53.0+ adds the dataset status: ``visibility``,
+        ``agreement``, ``agreement_class``, ``agreement_ref``, ``owner``
+        and ``data_use`` (described under :meth:`get_databases`).
         """
         return _self._get(f'/databases/{db_id}/info')
 
@@ -817,12 +940,21 @@ class AnthiveClient:
         collection without datasets answers with ``datasets: []``, its
         ``title`` and ``access``; see :meth:`list_analysis_collections`.
 
+        REST API 2.53.0+ adds ``owners``, ``agreements`` and
+        ``visibilities``: the sorted distinct values of the collection's
+        datasets you may see (a dataset without an owner or agreement
+        adds nothing), so a collection can show a mix.
+
         Raises ``HTTPError`` 404 if the 3-char ``group_id`` is unknown or
         hidden from you.
         """
         return _self._get(f'/groups/{group_id}')
 
     # ── Catalogue search and front-page numbers (REST API 2.48.0+) ──────
+
+    #: Values of a dataset's ``visibility`` and of the ``visibility=``
+    #: filter (REST API 2.53.0+).
+    DATASET_VISIBILITIES = DATASET_VISIBILITIES
 
     #: Result groups of :meth:`search`, the values ``kind=`` accepts.
     SEARCH_KINDS = ('datasets', 'collections', 'genes', 'genesets',
@@ -962,6 +1094,15 @@ class AnthiveClient:
         ``n_artefacts`` and ``recently_updated`` (5 datasets). Donors
         are not counted. The server caches the answer for 5 minutes.
 
+        REST API 2.53.0+ adds ``dataset_status`` for admins only (other
+        callers do not get the key): counts by ``visibility``,
+        ``agreement``, ``agreement_class`` and ``owner`` (a missing
+        value is counted under ``'none'``), ``findings`` (datasets per
+        curation finding code, e.g. ``agreement_missing``,
+        ``owner_missing``, ``open_without_license``) and
+        ``public_restricted`` (the db_ids that are public although their
+        agreement is restricted or unlisted; this list should be empty).
+
         Raises:
             ServerTooOldError: The server has no ``/stats`` (it needs
                 anthive REST API 2.48.0+).
@@ -1042,6 +1183,9 @@ class AnthiveClient:
                            source: Union[str, List[str], None] = None,
                            access: Union[str, List[str], None] = None,
                            tissue: Union[str, List[str], None] = None,
+                           owner: StatusFilter = None,
+                           agreement: StatusFilter = None,
+                           visibility: StatusFilter = None,
                            include_remote: bool = False,
                            refresh: bool = False,
                            exclude_secondary: bool = True,
@@ -1056,6 +1200,21 @@ class AnthiveClient:
         ``public``) and ``tissue``. ``include_remote=True`` also queries
         datasets that only live on S3 (slow); ``refresh=True`` bypasses
         the server cache.
+
+        Dataset status filters (REST API 2.53.0+), sent the same way:
+        ``owner`` (lab ids), ``agreement`` (e.g. ``'cellxgene,synapse'``)
+        and ``visibility`` (``private`` / ``public``); ``'none'`` matches
+        a dataset without an owner or agreement. OR within a filter, AND
+        across filters, and the server echoes them under ``filters``.
+        The result rows do not carry the status fields; join with
+        :meth:`get_databases` on ``db_id`` when you need them.
+
+        Raises:
+            ValueError: A ``visibility`` other than ``private`` or
+                ``public``, before any request.
+            ServerTooOldError: A status filter was given and the
+                server's ``filters`` echo lacks it: the server predates
+                REST API 2.53.0 and ignored it.
 
         ``exclude_secondary`` (default ``True``, the server's default on
         REST API 2.43.0+): secondary datasets (reanalyses of
@@ -1074,6 +1233,8 @@ class AnthiveClient:
                            ('tissue', tissue)):
             if value:
                 params[key] = _csv_param(value)
+        status_params = _status_filter_params(owner, agreement, visibility)
+        params.update(status_params)
         if include_remote:
             params['include_remote'] = True
         if refresh:
@@ -1081,6 +1242,13 @@ class AnthiveClient:
         if not exclude_secondary:
             params['exclude_secondary'] = 'false'
         response = self._get('/gene_stats_all', params=params)
+        if status_params:
+            echoed = (response.get('filters')
+                      if isinstance(response, dict) else None)
+            if (not isinstance(echoed, dict)
+                    or any(key not in echoed for key in status_params)):
+                raise self._server_too_old_for_status(
+                    f'{self.base_url}/gene_stats_all')
         if format == 'dataframe':
             import pandas as pd
             rows = []
@@ -4734,6 +4902,23 @@ class AnthiveClient:
         ``analysis_index_md`` are added. Members of the artefact upload
         or collection groups may read the vocabulary too.
 
+        REST API 2.53.0+ adds the dataset status. ``dataset_status``
+        holds ``agreements`` (each known agreement and its class,
+        ``open`` or ``restricted``), ``owners`` (the known lab ids),
+        ``classes``, ``forms`` (how to fill in ``agreement``,
+        ``agreement_ref`` and ``owner``), ``matching``, ``unlisted`` and
+        ``visibility``. ``sidecar_keys`` gains ``agreement``,
+        ``agreement_ref`` and ``owner``. A sidecar without ``agreement``
+        is held as ``agreement_unknown``, one without ``owner`` as
+        ``owner_unknown`` (both in ``held_reasons``; an admin decides);
+        a value outside the lists is a warning (an unlisted agreement
+        counts as restricted); ``access=public`` with a restricted or
+        unlisted agreement is refused when the upload is completed. An
+        update never changes ``access``, ``license``, ``agreement``,
+        ``agreement_ref`` or ``owner`` without an admin. The deposit
+        itself (and the sidecar) is written by ``vark datasets init`` /
+        ``vark datasets upload``; pyvark writes no sidecar.
+
         Raises:
             DatasetDepositError: 403 ``forbidden`` for callers outside
                 ``datasets_upload_groups``.
@@ -4785,7 +4970,10 @@ class AnthiveClient:
 
         Raises:
             DepositHeldError: ``state`` became ``held`` (waits for an
-                admin; ``held_reasons`` says why).
+                admin; ``held_reasons`` says why, e.g.
+                ``agreement_unknown`` or ``owner_unknown`` from REST API
+                2.53.0 on when the sidecar lacks ``agreement`` or
+                ``owner``).
             DepositStoppedError: ``state`` became ``failed``,
                 ``needs_decision``, ``rejected``, ``withdrawn``,
                 ``expired`` or ``superseded``.
@@ -5415,6 +5603,12 @@ class AnthiveClient:
         when all of them are). An analysis collection holds artefacts
         that belong to no single dataset; it is listed by the ``access``
         of its ``index.md``, so internal ones need a sign-in.
+
+        REST API 2.53.0+ adds ``owners``, ``agreements`` and
+        ``visibilities`` to each collection: the sorted distinct values
+        of the datasets in it that you may see (see
+        :meth:`get_databases`). In ``format='dataframe'`` they are list
+        columns.
 
         Args:
             kind: ``'datasets'`` or ``'analysis'``; sent only when given.

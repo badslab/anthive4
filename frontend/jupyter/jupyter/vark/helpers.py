@@ -49,6 +49,13 @@ def find_database(client,
                   f"({record.get('year', '')})")
             print(f"  - size        : {record.get('n_cells', '?')} cells "
                   f"/ {record.get('n_genes', '?')} genes")
+            if 'visibility' in record:   # dataset status, REST API 2.53.0+
+                agreement = record.get('agreement') or 'no agreement'
+                if record.get('agreement_class'):
+                    agreement += f" ({record['agreement_class']})"
+                print(f"  - status      : {record['visibility']}, "
+                      f"{agreement}, owner "
+                      f"{record.get('owner') or 'not set'}")
             layers = record.get('layers', {})
             layer_names = (
                 ', '.join(layers.keys()) if isinstance(layers, dict)
