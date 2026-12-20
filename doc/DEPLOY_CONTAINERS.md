@@ -1483,8 +1483,8 @@ Name every bucket that a collection's `bucket:` or a copy's `source.bucket` name
 needs only a read pair. The host config is not rendered by ant-stack and never enters a container. It names no
 `api_url`: a keyless site has no listener the host could reach the api through (see "The rescan" below). It
 names no library either, which is why the cron job passes `--no-library`; a site that wants the paper library
-synced from the host adds `library` and `library_index` (the host paths of `library.papers` and the index) and
-drops the flag.
+synced from the host adds `library` and `library_index` (the host paths of `data.library` and
+`data.library_index` in site.yaml) and drops the flag.
 
 The rule of one physical bucket per named bucket holds here too, and `ant-stack` cannot check it, because it
 never reads this file. `ant storage check` (below) reports a bucket with a prefix
