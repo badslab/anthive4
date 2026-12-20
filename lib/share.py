@@ -394,9 +394,11 @@ def _group_ids(store: Path) -> Dict[str, str]:
 
 
 def _find_md(store: Path, db_id: str) -> Optional[Path]:
-    import dataset_deposit  # noqa: PLC0415
+    # never through dataset_deposit: its imports reach numpy, which `ant share` (boto3, pyyaml) does not have
+    # on a host (tests/test_script_import_closure.py)
+    import ingest_versions  # noqa: PLC0415
 
-    return dataset_deposit.find_dataset_md(Path(store), db_id)
+    return ingest_versions.find_dataset_md(Path(store), db_id)
 
 
 def _owner_site(client: Any, storage: storage_module.Storage, bucket_name: str, given: str) -> str:

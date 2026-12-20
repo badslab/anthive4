@@ -743,13 +743,10 @@ def dataset_db_id(store_root: Path, data_project: str, basename: str) -> Optiona
 
 
 def find_dataset_md(store_root: Path, db_id: str) -> Optional[Path]:
-    """The ``.md`` of a published dataset by its db id (case-insensitive), or None."""
+    """The ``.md`` of a published dataset by its db id (case-insensitive), or None (``ingest_versions``)."""
     import ingest_versions  # noqa: PLC0415
 
-    for entry in ingest_versions.find_datasets(store_root):
-        if entry['db_id'].upper() == db_id.upper():
-            return Path(entry['dataset_dir']) / f'{entry["basename"]}.md'
-    return None
+    return ingest_versions.find_dataset_md(store_root, db_id)
 
 
 def de_presets_for_vocab() -> Dict[str, Dict[str, Any]]:
