@@ -2419,9 +2419,9 @@ def missing_duckdb_advice(site: dict, mds: list) -> list[str]:
     missing_copies = [p for p in missing if storage_lib.is_copy(p)]
     missing_own = [p for p in missing if p not in missing_copies]
     keyless = not site['s3'].get('enabled')
-    host_pull = ("S3 is off (keyless): the host cron places them (`ant sync pull --include-duckdb "
-                 "--include-copies` with the host config, see \"Keyless containers\" in "
-                 "doc/DEPLOY_CONTAINERS.md); they are unavailable until then")
+    host_pull = ("S3 is off (keyless): the hourly host cron line of \"Keyless containers\" in "
+                 "doc/DEPLOY_CONTAINERS.md places them (`ant sync pull --no-library --include-duckdb "
+                 "--include-copies --placed-marker ...` with the host config); they are unavailable until then")
     if missing_copies and keyless:
         lines.append(f"{len(missing_copies)} copied dataset(s) have no local .duckdb. {host_pull}")
     elif missing_copies and not remote:

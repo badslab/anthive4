@@ -516,10 +516,10 @@ def test_missing_duckdbs_on_a_keyless_site_point_at_the_host_cron(ant_stack, tmp
     mds = [_copy(site) / 'data.md', _own_dataset(site)]
     lines = ant_stack.missing_duckdb_advice(site, mds)
     assert len(lines) == 2
-    assert lines[0].startswith('1 copied dataset(s) have no local .duckdb. S3 is off (keyless): the host cron')
-    assert lines[1].startswith('1 of 2 datasets have no local .duckdb. S3 is off (keyless): the host cron')
+    assert lines[0].startswith('1 copied dataset(s) have no local .duckdb. S3 is off (keyless): the hourly host cron line')
+    assert lines[1].startswith('1 of 2 datasets have no local .duckdb. S3 is off (keyless): the hourly host cron line')
     for line in lines:
-        assert '`ant sync pull --include-duckdb --include-copies` with the host config' in line
+        assert '`ant sync pull --no-library --include-duckdb --include-copies --placed-marker ...` with the host config' in line
         assert 'unavailable until then' in line
         assert 'api_access' not in line and 'ant-stack ingest' not in line
 

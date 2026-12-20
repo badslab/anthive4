@@ -1489,9 +1489,11 @@ rescan" below). Without that line the tools fall back to `http://localhost:8080`
 the site's internal secret there with every rescan, release and restore they ask for, to whatever program
 listens on that port of the host. With `api_url: off` (also `none`, or `ANTHIVE_API_URL=off`) no tool calls
 the api and none sends the secret; each says once `ant-serve: api_url is off, no rescan/release asked`. The
-pull still writes its `--placed-marker` file then, because no rescan was confirmed. It names no library either, which is why the cron job passes `--no-library`; a site that wants the paper library
-synced from the host adds `library` and `library_index` (the host paths of `data.library` and
-`data.library_index` in site.yaml) and drops the flag.
+pull still writes its `--placed-marker` file then, because no rescan was confirmed.
+
+The host config names no library either, which is why the cron job passes `--no-library`. A site that
+wants the paper library synced from the host adds `library` and `library_index` (the host paths of
+`data.library` and `data.library_index` in site.yaml) and drops the flag.
 
 The rule of one physical bucket per named bucket holds here too, and `ant-stack` cannot check it, because it
 never reads this file. `ant storage check` (below) reports a bucket with a prefix
