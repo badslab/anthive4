@@ -468,7 +468,7 @@ def plan_copy(*, db_id: str, owner_store: Path, reader_store: Path, reader_site:
         plan.problems.append(f'not shared: share_with of {rel_md} (or of {group}/index.md) does not name site '
                              f'{reader_site!r}')
     if not bucket_name:
-        plan.problems.append(f'the owner\'s collection {group} names no bucket (run `ant storage stamp` there first)')
+        plan.problems.append(f'the owner\'s collection {group} names no bucket (run `ant storage stamp` there first, or `git pull` the owner checkout if it is stale)')
     elif bucket_name not in storage.buckets:
         plan.problems.append(f'bucket {bucket_name!r} (the owner\'s bucket of {group}) is not in this site\'s config '
                              f'(bucket_not_configured)')
@@ -524,7 +524,9 @@ def plan_copy(*, db_id: str, owner_store: Path, reader_store: Path, reader_site:
     probe = probe_dataset(client, storage, bucket_name, rel_md)
     if not probe.ok:
         plan.problems.append(f'the owner\'s data are not readable in bucket {bucket_name!r} ({probe.status}: '
-                             f'{probe.detail}); the owner pushes them with `ant sync push`')
+                             f'{probe.detail}); either the owner has not pushed them yet (`ant sync push`) or the owner checkout '
+                             f'{owner_store} is stale and names an old bucket (`git pull` it, and if the owner moved '
+                             f'the collection add the new bucket to this site first)')
         return plan
     owner_md_text, owner_mus_text = _read_text(owner_md), _read_text(owner_mus)
     if probe.h5ad is None:

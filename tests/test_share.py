@@ -138,6 +138,7 @@ def test_the_bucket_must_be_configured_and_the_data_present(world, tmp_path):
     del client.objects['b/Study2025/data.duckdb']
     plan = _plan(world)
     assert not plan.ok and 'missing' in plan.problems[0]
+    assert 'stale' in plan.problems[0] and 'git pull' in plan.problems[0]      # not only the owner's fault
 
 
 def test_a_stale_mus_in_the_bucket_refuses_the_copy(world):
