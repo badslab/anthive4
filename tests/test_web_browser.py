@@ -347,7 +347,7 @@ def test_access_pub_icon_internal_published():
     icon = browser._access_pub_icon("internal", "published")
     assert icon["glyph"].startswith("<svg")
     assert icon["color"] == browser._PUB_COLOR_PUBLISHED
-    assert icon["tooltip"] == "private · published"   # stored internal reads private
+    assert icon["tooltip"] == "not public · published"   # stored internal: not public (the tier badge says which tier)
 
 
 def test_access_pub_icon_internal_unpublished():
@@ -7796,7 +7796,7 @@ def test_fx_assets_show_replication_v2_wording():
 
 def test_info_bubble_script_makes_hover_text_reachable():
     text = open(browser.__file__.replace("browser.py", "templates/base.html"), encoding="utf-8").read()
-    assert ".info-pop" in text and "SELECTOR = '.info, .fx-pill'" in text and "'tabindex', '0'" in text
+    assert ".info-pop" in text and "SELECTOR = '.info, .fx-pill, .tier-badge, .pi-chip'" in text and "'tabindex', '0'" in text
 
 
 def test_help_explains_replication_v2(client):

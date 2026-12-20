@@ -781,11 +781,24 @@ def _reanalysis_mark(dataset: dict) -> str:
     return f" (reanalysis of {', '.join(sources)})" if sources else ' (reanalysis)'
 
 
+_TIER_MEANINGS = {
+    'public': 'open to anyone',
+    'internal': "the lab's own or openly licensed data, kept to this site's users",
+    'private': 'third-party data under an agreement or of unknown terms; check the agreement before sharing '
+               'results outside this site',
+}
+
+
 def _status_line(dataset: dict) -> str:
-    """One line on a dataset's status (doc/DESIGN_dataset_status.md): private or public, the agreement the
-    data are held under with its class, and the owning lab."""
+    """One line on a dataset's status (doc/DESIGN_dataset_status.md): the access tier with its meaning and the
+    PI (owning lab) first, then the agreement the data are held under with its class. Without an
+    ``access_tier`` (an older API) a non-public dataset reads private, the careful tier."""
     visibility = dataset.get('visibility') or (
         'public' if str(dataset.get('access') or '').strip().lower() == 'public' else 'private')
+    tier = str(dataset.get('access_tier') or '').strip().lower()
+    if tier not in _TIER_MEANINGS:
+        tier = 'public' if visibility == 'public' else 'private'
+    owner = dataset.get('owner')
     agreement = dataset.get('agreement')
     if agreement:
         detail = [dataset.get('agreement_class') or 'restricted']
@@ -794,8 +807,8 @@ def _status_line(dataset: dict) -> str:
         agreement_text = f"agreement {agreement} ({', '.join(detail)})"
     else:
         agreement_text = 'agreement not stated'
-    owner = dataset.get('owner')
-    return f"{visibility}; {agreement_text}; " + (f"owner {owner}" if owner else 'owner not stated')
+    return (f"{tier} ({_TIER_MEANINGS[tier]}); " + (f"PI {owner}" if owner else 'PI not stated')
+            + f"; {agreement_text}")
 
 
 def _lineage_line(dataset: dict) -> str:
@@ -1400,6 +1413,7 @@ def main() -> None:
         owner: Optional[str] = None,
         agreement: Optional[str] = None,
         visibility: Optional[str] = None,
+        access_tier: Optional[str] = None,
     ) -> str:
         """Search and filter available single-cell datasets.
 
@@ -1432,10 +1446,14 @@ def main() -> None:
             owner:      Only datasets of these owner labs, comma separated, e.g. 'de_strooper'.
             agreement:  Only datasets held under these agreements, comma separated, e.g. 'synapse,vib'.
             visibility: 'private' (sign-in needed) or 'public'.
+            access_tier: 'public' (open to anyone), 'internal' (the lab's own or openly licensed data kept
+                        to this site) or 'private' (third-party data under an agreement such as a Synapse DUA
+                        or an MTA, or unknown terms: check the agreement before sharing results); comma
+                        separated for several. The status line of each dataset starts with its tier and PI.
         """
         try:
             all_databases = (await _get('/databases', owner=owner, agreement=agreement,
-                                        visibility=visibility)).get('databases', [])
+                                        visibility=visibility, access_tier=access_tier)).get('databases', [])
         except httpx.HTTPStatusError as exc:
             return f"Error {exc.response.status_code}: {exc.response.text}"
         n_secondary_left_out = 0

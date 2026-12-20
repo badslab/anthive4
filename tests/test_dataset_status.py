@@ -29,6 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 def _no_env_lists(monkeypatch):
     monkeypatch.delenv('ANTHIVE_DATASET_AGREEMENTS', raising=False)
     monkeypatch.delenv('ANTHIVE_DATASET_OWNERS', raising=False)
+    monkeypatch.delenv('ANTHIVE_DATASET_INTERNAL_AGREEMENTS', raising=False)
 
 
 # ── config ───────────────────────────────────────────────────────────────────
@@ -80,14 +81,70 @@ def test_normalise(raw, expected):
 def test_status_summary():
     status = ds.status_summary({'access': 'internal', 'agreement': 'Synapse', 'agreement_ref': ' syn123 ',
                                 'owner': 'De Strooper'}, cfg={})
-    assert status == {'visibility': 'private', 'agreement': 'synapse', 'agreement_class': 'restricted',
-                      'agreement_ref': 'syn123', 'owner': 'de_strooper'}
+    assert status == {'visibility': 'private', 'access_tier': 'private', 'agreement': 'synapse',
+                      'agreement_class': 'restricted', 'agreement_ref': 'syn123', 'owner': 'de_strooper'}
     assert ds.status_summary({'access': 'public', 'agreement': 'cellxgene'}, cfg={})['agreement_class'] == 'open'
     assert ds.status_summary({'agreement': 'kuleuven'}, cfg={})['agreement_class'] == 'restricted'
     assert ds.status_summary({'agreement': 'something_else'}, cfg={})['agreement_class'] == 'restricted'
     none = ds.status_summary({}, cfg={})
-    assert none == {'visibility': 'private', 'agreement': None, 'agreement_class': None, 'agreement_ref': None,
-                    'owner': None}
+    assert none == {'visibility': 'private', 'access_tier': 'private', 'agreement': None, 'agreement_class': None,
+                    'agreement_ref': None, 'owner': None}
+
+
+# ── access tier ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize('annotation, tier', [
+    # access public is Public whatever the agreement (public_restricted is a finding, not a tier)
+    ({'access': 'public', 'agreement': 'cellxgene'}, 'public'),
+    ({'access': 'public', 'agreement': 'open'}, 'public'),
+    ({'access': 'public', 'agreement': 'synapse'}, 'public'),
+    ({'access': 'public'}, 'public'),
+    # private + in-house agreement: Internal
+    ({'access': 'internal', 'agreement': 'vib'}, 'internal'),
+    ({'access': 'internal', 'agreement': 'KU Leuven'}, 'private'),       # normalises to ku_leuven: not listed
+    ({'access': 'internal', 'agreement': 'kuleuven'}, 'internal'),
+    ({'access': 'internal', 'agreement': 'VIB'}, 'internal'),
+    # private + open class: Internal
+    ({'access': 'internal', 'agreement': 'open'}, 'internal'),
+    ({'access': 'internal', 'agreement': 'cellxgene'}, 'internal'),
+    # private + restricted third-party, unlisted or missing: Private
+    ({'access': 'internal', 'agreement': 'synapse'}, 'private'),
+    ({'access': 'internal', 'agreement': 'mta'}, 'private'),
+    ({'access': 'internal', 'agreement': 'ukdri'}, 'private'),
+    ({'access': 'internal'}, 'private'),
+    ({}, 'private'),
+    ({'agreement': ['vib', 'mta']}, 'private'),                           # several agreements: not in-house
+])
+def test_access_tier_rule(annotation, tier):
+    agreements = ds.known_agreements({})
+    internal = ds.known_internal_agreements({})
+    assert ds.access_tier(annotation, agreements, internal) == tier
+    assert ds.status_summary(annotation, cfg={})['access_tier'] == tier
+
+
+def test_access_tier_follows_the_site_lists(monkeypatch):
+    cfg = {'dataset_agreements': {'ukdri': 'restricted', 'synapse': 'restricted', 'vib': 'restricted'},
+           'dataset_internal_agreements': ['UK-DRI']}
+    assert ds.known_internal_agreements(cfg) == frozenset({'uk_dri'})
+    assert ds.status_summary({'agreement': 'uk dri'}, cfg=cfg)['access_tier'] == 'internal'
+    assert ds.status_summary({'agreement': 'vib'}, cfg=cfg)['access_tier'] == 'private'   # list replaces default
+    assert ds.status_summary({'agreement': 'vib'}, cfg={'dataset_internal_agreements': []})['access_tier'] == 'private'
+    monkeypatch.setenv('ANTHIVE_DATASET_INTERNAL_AGREEMENTS', 'synapse')
+    assert ds.status_summary({'agreement': 'synapse'}, cfg=cfg)['access_tier'] == 'internal'
+    assert ds.ACCESS_TIERS == ('public', 'internal', 'private')
+
+
+def test_internal_agreements_config():
+    defaults = yaml.safe_load((REPO_ROOT / 'anthive.default.yaml').read_text())
+    assert defaults['dataset_internal_agreements'] == list(config.DEFAULT_DATASET_INTERNAL_AGREEMENTS)
+    assert list(config.DEFAULT_DATASET_INTERNAL_AGREEMENTS) == ['vib', 'kuleuven']
+    assert config.get_dataset_internal_agreements({}) == ['vib', 'kuleuven']
+    assert config.get_dataset_internal_agreements({'dataset_internal_agreements': 'a, b'}) == ['a', 'b']
+    with pytest.raises(config.ConfigError):
+        config.get_dataset_internal_agreements({'dataset_internal_agreements': {'vib': True}})
+    assert 'dataset_internal_agreements' in (REPO_ROOT / 'site.example.yaml').read_text()
+    assert 'dataset_internal_agreements' in (REPO_ROOT / 'doc' / 'DEPLOY_CONTAINERS.md').read_text()
+    assert 'dataset_internal_agreements' in (REPO_ROOT / 'doc' / 'DESIGN_dataset_status.md').read_text()
 
 
 def _codes(annotation: Dict[str, Any]) -> List[str]:
@@ -132,8 +189,14 @@ def test_filters_and_counts():
     assert not ds.matches(row, visibility_filter=frozenset({'public'}))
     assert ds.matches({}, owner=frozenset({'none'}))
     assert ds.filter_problem(frozenset({'internal'})) and ds.filter_problem(frozenset({'public'})) is None
-    counts = ds.counts([row, {'visibility': 'public'}])
+    assert ds.tier_filter_problem(frozenset({'internal', 'private', 'public'})) is None
+    assert 'restricted' in ds.tier_filter_problem(frozenset({'restricted', 'public'}))
+    row_with_tier = {**row, 'access_tier': 'internal'}
+    assert ds.matches(row_with_tier, tier=frozenset({'internal', 'public'}))
+    assert not ds.matches(row_with_tier, tier=frozenset({'private'}))
+    counts = ds.counts([row_with_tier, {'visibility': 'public', 'access_tier': 'public'}])
     assert counts['owner'] == {'de_strooper': 1, 'none': 1} and counts['visibility'] == {'private': 1, 'public': 1}
+    assert counts['access_tier'] == {'internal': 1, 'public': 1}
 
 
 def test_deposit_holds_and_mus_forms():
@@ -152,10 +215,12 @@ def test_deposit_holds_and_mus_forms():
 
 STATUS = {
     'G1/pub': {'access': 'public', 'agreement': 'cellxgene', 'agreement_class': 'open', 'owner': 'holstege',
-               'visibility': 'public', 'license': 'CC-BY-4.0'},
+               'visibility': 'public', 'license': 'CC-BY-4.0', 'access_tier': 'public'},
     'G1/int': {'access': 'internal', 'agreement': 'synapse', 'agreement_class': 'restricted',
-               'owner': 'de_strooper', 'visibility': 'private', 'agreement_ref': 'syn3388564'},
-    'G2/none': {'visibility': 'private', 'agreement': None, 'agreement_class': None, 'owner': None},
+               'owner': 'de_strooper', 'visibility': 'private', 'agreement_ref': 'syn3388564',
+               'access_tier': 'private'},
+    'G2/none': {'visibility': 'private', 'agreement': None, 'agreement_class': None, 'owner': None,
+                'access_tier': 'private'},
 }
 
 
@@ -192,6 +257,51 @@ def test_databases_carry_the_fields_and_filter(serve):
     assert (info['visibility'], info['agreement'], info['owner']) == ('private', 'synapse', 'de_strooper')
 
 
+def test_databases_carry_the_access_tier_and_filter_by_it(serve):
+    from tests.test_api_access import USER
+    client = serve()
+    registry = client.namespace['registry']
+    registry.metadata_cache['G2/none'].update(agreement='vib', agreement_class='restricted', owner='switch',
+                                              access_tier='internal')
+    rows = {row['id']: row for row in client.get('/databases', headers=USER).json()['databases']}
+    assert {db_id: row['access_tier'] for db_id, row in rows.items()} == {
+        'G1/pub': 'public', 'G1/int': 'private', 'G2/none': 'internal'}
+
+    def ids(**params):
+        return sorted(row['id'] for row in client.get('/databases', params=params, headers=USER).json()['databases'])
+
+    assert ids(access_tier='internal') == ['G2/none']
+    assert ids(access_tier='Private, public') == ['G1/int', 'G1/pub']
+    assert ids(access_tier='internal,private', owner='de_strooper') == ['G1/int']
+    for bad in ('restricted', 'internal,secret', 'none'):
+        response = client.get('/databases', params={'access_tier': bad}, headers=USER)
+        assert response.status_code == 422 and 'access_tier' in response.text
+    info = client.get('/databases/G2/none/info', headers=USER).json()
+    assert info['access_tier'] == 'internal'
+    groups = client.get('/groups/G1', headers=USER).json()
+    assert groups['access_tiers'] == ['private', 'public']
+    assert client.get('/groups/G1').json()['access_tiers'] == ['public']        # anonymous: only what it sees
+    assert client.get('/databases', params={'access_tier': 'private'}).json()['databases'] == []
+
+
+def test_gene_stats_all_takes_the_access_tier_filter():
+    source = (REPO_ROOT / 'bin' / 'api' / 'ant-serve').read_text()
+    start = source.index('async def get_gene_stats_all(')
+    body = source[start:source.index('\n@app.', start)]
+    assert "access_tier: Optional[str] = Query(None, description=_STATUS_FILTER_DESC['access_tier'])" in body
+    assert '_status_filters(owner, agreement, visibility, access_tier)' in body
+    assert "'access_tier': sorted(tier_f) if tier_f else None" in body
+
+
+def test_status_filters_reject_an_unknown_tier(serve):
+    client = serve()
+    status_filters = client.namespace['_status_filters']
+    assert status_filters(None, None, None, 'Internal') == (None, None, None, frozenset({'internal'}))
+    with pytest.raises(client.namespace['HTTPException']) as raised:
+        status_filters(None, None, None, 'open')
+    assert raised.value.status_code == 422
+
+
 def test_anonymous_filters_never_reveal_hidden_datasets(serve):
     client = serve()
     rows = client.get('/databases', params={'agreement': 'synapse'}).json()['databases']
@@ -214,6 +324,7 @@ def test_stats_show_the_status_counts_to_admins_only(serve):
     assert 'dataset_status' not in client.get('/stats', headers=USER).json()
     counts = client.get('/stats', headers=ADMIN).json()['dataset_status']
     assert counts['agreement_class'] == {'none': 1, 'open': 1, 'restricted': 1}
+    assert counts['access_tier'] == {'private': 2, 'public': 1}
     assert counts['findings']['agreement_missing'] == 1 and counts['public_restricted'] == []
 
 
@@ -228,16 +339,22 @@ def test_scan_logs_restricted_data_visible_without_login(serve, caplog, auth_mod
     with caplog.at_level(logging.WARNING):
         registry._apply_dataset_status(cache)
     assert cache['G1/pub']['agreement_class'] == 'restricted'
+    assert cache['G1/pub']['access_tier'] == 'public'                    # access public: Public, and an error
+    assert cache['G1/int']['access_tier'] == 'private'
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 1 and 'G1/pub' in errors[0]
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert bool(warnings) is warns
+    cache['G1/int'].update(agreement='vib', access_tier='private')       # a stale tier is recomputed too
+    registry._apply_dataset_status(cache)
+    assert cache['G1/int']['access_tier'] == 'internal' and cache['G2/none']['access_tier'] == 'private'
 
 
 def test_cache_version_bumped_and_metadata_keys_present():
     source = (REPO_ROOT / 'bin' / 'api' / 'ant-serve').read_text()
-    assert '_METADATA_CACHE_VERSION = 10' in source
-    assert "**dataset_status_lib.status_summary(ann, agreements=_dataset_status_lists()[0])" in source
+    assert '_METADATA_CACHE_VERSION = 11' in source
+    assert "**dataset_status_lib.status_summary(ann, agreements=_dataset_status_lists()[0]," in source
+    assert "internal_agreements=_dataset_internal_agreements())" in source
 
 
 # ── MCP ──────────────────────────────────────────────────────────────────────
@@ -247,8 +364,10 @@ MCP_PATH = REPO_ROOT / 'bin' / 'api' / 'ant-mcp'
 
 def _mcp_search(calls: List[Dict[str, Any]], databases: List[Dict[str, Any]]):
     tree = ast.parse(MCP_PATH.read_text())
-    helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-               and n.name in ('_count_text', '_reanalysis_mark', '_lineage_line', '_status_line')]
+    helpers = [n for n in tree.body if (isinstance(n, ast.FunctionDef)
+                                        and n.name in ('_count_text', '_reanalysis_mark', '_lineage_line',
+                                                       '_status_line'))
+               or (isinstance(n, ast.Assign) and any(getattr(t, 'id', None) == '_TIER_MEANINGS' for t in n.targets))]
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
     tool = next(n for n in ast.walk(main) if isinstance(n, ast.AsyncFunctionDef) and n.name == 'search_datasets')
     tool.decorator_list = []
@@ -267,11 +386,21 @@ def _mcp_search(calls: List[Dict[str, Any]], databases: List[Dict[str, Any]]):
 def test_mcp_status_line_and_filters_pass_through():
     calls: List[Dict[str, Any]] = []
     namespace = _mcp_search(calls, [{'id': 'G1/int', 'title': 'x', **STATUS['G1/int']}])
-    reply = asyncio.run(namespace['search_datasets'](owner='de_strooper', visibility='private'))
-    assert calls == [{'path': '/databases', 'owner': 'de_strooper', 'agreement': None, 'visibility': 'private'}]
-    assert 'status:     private; agreement synapse (restricted, syn3388564); owner de_strooper' in reply
+    reply = asyncio.run(namespace['search_datasets'](owner='de_strooper', visibility='private',
+                                                     access_tier='private'))
+    assert calls == [{'path': '/databases', 'owner': 'de_strooper', 'agreement': None, 'visibility': 'private',
+                      'access_tier': 'private'}]
+    assert ('status:     private (third-party data under an agreement or of unknown terms; check the agreement '
+            'before sharing results outside this site); PI de_strooper; agreement synapse (restricted, syn3388564)'
+            in reply)
     line = namespace['_status_line']
-    assert line({'access': 'public'}) == 'public; agreement not stated; owner not stated'
+    # tier and PI come first; an API without access_tier falls back to public / private (never internal)
+    assert line({'access': 'public'}) == 'public (open to anyone); PI not stated; agreement not stated'
+    assert line({'visibility': 'private', 'agreement': 'vib'}).startswith('private (')
+    assert line({'access_tier': 'internal', 'owner': 'switch', 'agreement': 'vib',
+                 'agreement_class': 'restricted'}) == (
+        "internal (the lab's own or openly licensed data, kept to this site's users); PI switch; "
+        "agreement vib (restricted)")
     assert 'Status:        {_status_line(data)}' in MCP_PATH.read_text()
 
 

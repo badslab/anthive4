@@ -386,6 +386,9 @@ def dataset_row(db: Mapping[str, Any]) -> Dict[str, Any]:
         'diseases': [disease_label(v) for v in disease_values(db)],
         'n_cells': db.get('n_cells'),
         'designation': db.get('designation'),
+        # dataset status (doc/DESIGN_dataset_status.md): the access tier badge and the PI of a result row
+        'access_tier': db.get('access_tier'),
+        'owner': db.get('owner'),
     }
 
 
@@ -442,12 +445,17 @@ def search_collections(databases: Sequence[Mapping[str, Any]], words: Sequence[s
     for db in databases:
         group_id = str(db.get('group_id') or str(db.get('id', '')).split('/')[0])
         entry = groups.setdefault(group_id, {'group_id': group_id, 'meta': db.get('collection') or {},
-                                             'db_ids': [], 'kind': 'datasets'})
+                                             'db_ids': [], 'kind': 'datasets', 'tiers': set(), 'owners': set()})
         entry['db_ids'].append(str(db.get('id')))
+        if db.get('access_tier'):
+            entry['tiers'].add(str(db['access_tier']))
+        if db.get('owner'):
+            entry['owners'].add(str(db['owner']))
     for collection in analysis_collections or []:
         group_id = str(collection.get('group_id') or '')
         if group_id and group_id not in groups:
-            groups[group_id] = {'group_id': group_id, 'meta': dict(collection), 'db_ids': [], 'kind': 'analysis'}
+            groups[group_id] = {'group_id': group_id, 'meta': dict(collection), 'db_ids': [], 'kind': 'analysis',
+                                'tiers': set(), 'owners': set()}
     hits = []
     for group_id, entry in groups.items():
         meta = entry['meta']
@@ -466,6 +474,7 @@ def search_collections(databases: Sequence[Mapping[str, Any]], words: Sequence[s
             'summary': '' if summary.lower() in ('', 'na') else summary[:300],
             'year': meta.get('year'), 'n_datasets': len(entry['db_ids']), 'n_matching': n_matching,
             'matched_in': ['collection'] if own else ['its datasets'],
+            'access_tiers': sorted(entry['tiers']), 'owners': sorted(entry['owners']),
         }))
     hits.sort(key=lambda item: item[0])
     return [row for _, row in hits[:limit]], len(hits)

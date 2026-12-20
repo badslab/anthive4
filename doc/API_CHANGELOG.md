@@ -29,6 +29,28 @@ the spec drifting away from the running code.
 
 ---
 
+## Unreleased (2.54.0): access tier and PI
+
+Additive (`doc/DESIGN_dataset_status.md`, "Access tier"). Metadata cache version 11. Clients: pyvark and vark
+can add the field and the filter; older clients keep working and ignore them.
+
+* `GET /databases` and `GET /databases/{id}/info` carry `access_tier`: `public` (access public), `internal`
+  (private, and the agreement is one of the site's in-house agreements or of class open) or `private`
+  (private, and a restricted agreement that is not in-house, or no agreement). Derived from `access` and
+  `agreement`; no new sidecar key, and `access` stays the only enforced switch.
+* New list filter `access_tier=` (comma separated, OR within the filter, AND with the others) on
+  `GET /databases` and `GET /gene_stats_all` (echoed under `filters`). A value other than `public`,
+  `internal` or `private` is a 422.
+* `GET /collections` rows and `GET /groups/{id}` add `access_tiers`: the sorted distinct tiers of the
+  collection's datasets the caller sees.
+* `GET /stats` (admins): `dataset_status` adds counts by `access_tier`.
+* `GET /search`: dataset rows add `access_tier` and `owner`; collection hits add `access_tiers` and `owners`
+  (sorted distinct values of the matching collection's datasets).
+* MCP: `search_datasets` takes `access_tier`; the status line of `search_datasets` and `get_dataset_info` now
+  starts with the tier and its meaning, then the PI (the owner lab), then the agreement.
+* Config: `dataset_internal_agreements` (default `[vib, kuleuven]`), env
+  `ANTHIVE_DATASET_INTERNAL_AGREEMENTS`.
+
 ## 2.53.0 (2026-12-20): dataset status (visibility, agreement, owner)
 
 Additive (`doc/DESIGN_dataset_status.md`). Metadata cache version 10. Clients: pyvark and vark add the

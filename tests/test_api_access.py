@@ -74,7 +74,7 @@ _SERVE_WANTED = {
     '_IDENTITY_GUARD', '_identity_guard_settings', '_IdentityVoucherGuard',
     # dataset status (doc/DESIGN_dataset_status.md): list filters, collection mix, admin counts
     '_STATUS_FILTER_DESC', '_status_filters', '_collection_status_mix', '_dataset_status_counts',
-    '_DATASET_STATUS_CONFIG_WARNED', '_dataset_status_lists',
+    '_DATASET_STATUS_CONFIG_WARNED', '_dataset_status_lists', '_dataset_internal_agreements',
 }
 
 

@@ -36,11 +36,10 @@
      title (rather than repeated down a column for every dataset). */
   .coll-meta { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0 8px; }
   /* status mix of the collection: visibility badges, agreements, owners (doc/DESIGN_dataset_status.md) */
-  .coll-status { display:flex; flex-wrap:wrap; gap:3px 14px; align-items:center; font-size:11px; color:var(--text-muted); margin:0 0 8px; }
+  .coll-status { display:flex; flex-wrap:wrap; gap:5px 14px; align-items:center; font-size:11px; color:var(--text-muted); margin:2px 0 10px; }
   .coll-status .pk { color:#94a3b8; }
   .coll-status .pv { color:var(--text); }
-  .coll-status .st-badge + .st-badge { margin-left:-10px; }
-  td .st-badge { font-weight:500; }
+  .coll-status .tier-badge, .coll-status .pi-chip { font-size:13px; }
   /* Acc / Src icons: small, desaturated (B&W), just BEFORE the dataset name
      (they used to be their own columns). External-resource links (.ext-lnk)
      sit AFTER the name, also small + inconspicuous. */
@@ -151,17 +150,20 @@
 </div>
 {% endif %}
 
+{% from "_macros.html" import tier_badge, pi_chip %}
 {% if collection_status %}{% set _cs = collection_status %}
-{# The status mix of the collection: one value reads as on a dataset page, several get their counts (number first). #}
+{# The status mix of the collection (doc/DESIGN_dataset_status.md): every access tier present as a badge and every
+   PI as a chip, first and prominent; with more than one value each carries its count (number first). The
+   agreements follow, smaller. #}
 <div class="coll-status" id="coll-status">
-  {%- set _mixed_vis = _cs.visibility|length > 1 %}
-  {% for item in _cs.visibility %}<span class="st-badge st-{{ item.label }}" title="{{ visibility_tips[item.label] }}{% if _mixed_vis %} {{ item.n }} of {{ _cs.n }} datasets.{% endif %}">{% if _mixed_vis %}{{ item.n }} {{ item.label }}{% else %}{{ item.label|capitalize }}{% endif %}</span>{% endfor %}
-  {% for key, word, tip in [('agreements', 'agreement', 'The terms the data is held under.'), ('owners', 'owner', 'The lab that answers for the data on this site.')] %}
-  {%- set _items = _cs[key] %}
-  <span id="coll-{{ key }}" title="{{ tip }}"><span class="pk">{{ word }}{{ 's' if _items|length > 1 }}</span>
+  {%- set _mixed_tier = _cs.tiers|length > 1 %}
+  {%- set _mixed_pi = _cs.pis|length > 1 %}
+  <span class="tier-row" id="coll-tiers">{% for item in _cs.tiers %}{{ tier_badge(item.tier, n=item.n if _mixed_tier else None) }}{% endfor %}</span>
+  <span class="tier-row" id="coll-pis">{% for item in _cs.pis %}{{ pi_chip(item.label, n=item.n if _mixed_pi else None) }}{% endfor %}</span>
+  {%- set _items = _cs.agreements %}
+  <span id="coll-agreements" title="The terms the data is held under."><span class="pk">agreement{{ 's' if _items|length > 1 }}</span>
     {% for item in _items %}{% if _items|length > 1 %}<span title="{{ item.n }} of {{ _cs.n }} datasets">{{ item.n }}</span> {% endif %}<span class="{{ 'st-unset' if item.label == 'not set' else 'pv' }}">{{ item.label }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</span>
-  {% endfor %}
-  <span class="info" data-glossary="dataset-status" title="Private or public says who may see a dataset on this site; the agreement names the terms it is held under; the owner is the lab that answers for it. Each dataset page shows its own status.">ⓘ</span>
+  <span class="info" data-glossary="access-tier" title="Public is open to anyone. Internal is the lab's own or openly licensed data, kept to this site. Private is third-party data under an agreement, or of unknown terms. The PI is the lab head who owns the data. Each dataset page shows its own status.">ⓘ</span>
 </div>
 {% endif %}
 
@@ -191,9 +193,9 @@
             {% if 'celltype' in var_fields %}<th data-col="celltype" data-help="Cell type represented in the dataset. Hover the pill for the full ontology term." data-filter-field="celltype">Cell <span class="info" title="Click to filter by cell type">ⓘ</span></th>{% endif %}
             {% if 'tissue' in var_fields %}<th data-col="tissue" data-help="Tissue / brain region. Hover the pill for the full term." data-filter-field="tissue">Tissue <span class="info" title="Click to filter by tissue">ⓘ</span></th>{% endif %}
             {% if 'disease' in var_fields %}<th data-col="disease" data-help="Disease / condition state. Hover the pill for the full term." data-filter-field="disease">Disease <span class="info" title="Click to filter by disease">ⓘ</span></th>{% endif %}
-            {% if 'visibility' in var_fields %}<th data-col="visibility" data-help="Private datasets are for the people who sign in to this site; public ones may be shared." data-filter-field="visibility">Status <span class="info" title="Click to filter by private or public">ⓘ</span></th>{% endif %}
+            {% if 'tier' in var_fields %}<th data-col="tier" data-help="Public is open to anyone. Internal is the lab's own or openly licensed data, kept to this site. Private is third-party data under an agreement, or of unknown terms." data-filter-field="tier">Access <span class="info" title="Click to filter by Public, Internal or Private">ⓘ</span></th>{% endif %}
             {% if 'agreement' in var_fields %}<th data-col="agreement" data-help="The terms the data is held under: open licence, CellxGene, Synapse DUA, VIB owned, KU Leuven, MTA, or not set." data-filter-field="agreement">Agreement <span class="info" title="Click to filter by agreement">ⓘ</span></th>{% endif %}
-            {% if 'owner' in var_fields %}<th data-col="owner" data-help="The lab that answers for the data on this site." data-filter-field="owner">Owner <span class="info" title="Click to filter by owner">ⓘ</span></th>{% endif %}
+            {% if 'owner' in var_fields %}<th data-col="owner" data-help="The PI whose lab owns the data and answers for it on this site." data-filter-field="owner">PI <span class="info" title="Click to filter by PI">ⓘ</span></th>{% endif %}
             <th data-col="layers" data-help="Number of expression layers stored in the .h5ad (raw / lognorm / …). Hover to list them.">Layers <span class="info" title="Layer count, hover to list">ⓘ</span></th>
             <th data-col="embed" data-help="Number of dimensionality-reduction embeddings (X_umap / X_pca / …). Hover to list them.">Embed <span class="info" title="Embedding count, hover to list">ⓘ</span></th>
         </tr>
@@ -219,7 +221,7 @@
             data-celltype="{{ _cell.full or '' }}"
             data-tissue="{{ _tis.full or '' }}"
             data-disease="{{ _dis.full or '' }}"
-            data-visibility="{{ _st.visibility or '' }}"
+            data-tier="{{ _st.tier_label or '' }}"
             data-agreement="{{ _st.agreement_label or 'not set' }}"
             data-owner="{{ _st.owner_label or 'not set' }}"
             {% if dataset.is_secondary %}class="secondary-dataset"{% endif %}>
@@ -239,9 +241,9 @@
             {% if 'celltype' in var_fields %}<td data-label="Cell">{% if _cell.abbrev %}<span class="grp-pill cell"     title="cell type: {{ _cell.full }}">{{ _cell.abbrev }}</span>{% endif %}</td>{% endif %}
             {% if 'tissue' in var_fields %}<td data-label="Tissue">{% if _tis.abbrev  %}<span class="grp-pill tissue"   title="tissue: {{ _tis.full }}">{{ _tis.abbrev }}</span>{% endif %}</td>{% endif %}
             {% if 'disease' in var_fields %}<td data-label="Disease">{% if _dis.abbrev  %}<span class="grp-pill disease"  title="disease: {{ _dis.full }}">{{ _dis.abbrev }}</span>{% endif %}</td>{% endif %}
-            {% if 'visibility' in var_fields %}<td data-label="Status"><span class="st-badge st-{{ _st.visibility }}" title="{{ _st.visibility_tip }}">{{ _st.visibility_label }}</span></td>{% endif %}
+            {% if 'tier' in var_fields %}<td data-label="Access">{{ tier_badge(_st.tier, small=True) }}</td>{% endif %}
             {% if 'agreement' in var_fields %}<td data-label="Agreement" style="font-size:11px" title="{{ _st.agreement_tip }}">{% if _st.agreement %}{{ _st.agreement_label }}{% else %}<span class="st-unset">not set</span>{% endif %}</td>{% endif %}
-            {% if 'owner' in var_fields %}<td data-label="Owner" style="font-size:11px" title="{{ _st.owner_tip }}">{% if _st.owner %}{{ _st.owner_label }}{% else %}<span class="st-unset">not set</span>{% endif %}</td>{% endif %}
+            {% if 'owner' in var_fields %}<td data-label="PI">{{ pi_chip(_st.owner_label, small=True) }}</td>{% endif %}
             <td data-label="Layers" style="color:#555;font-size:11px" title="{{ dataset.layers|join(', ') if dataset.layers else 'none' }}">
                 {{ dataset.layers|length if dataset.layers else 0 }}
             </td>

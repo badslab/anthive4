@@ -142,7 +142,7 @@ def test_filters_none_and_visibility_values():
     assert not ds.matches(None, agreement=frozenset({'vib'}))
     assert ds.matches({'agreement': 'Synapse'}, agreement=frozenset({'synapse'}))    # stored values normalised too
     assert ds.matches({'owner': 'x'}, owner=frozenset())                             # an empty filter is no filter
-    assert ds.counts([None, {}]) == {'visibility': {'none': 2}, 'agreement': {'none': 2},
+    assert ds.counts([None, {}]) == {'visibility': {'none': 2}, 'access_tier': {'none': 2}, 'agreement': {'none': 2},
                                      'agreement_class': {'none': 2}, 'owner': {'none': 2}}
     assert ds.deposit_holds({'agreement': ' ', 'owner': ['']}) == [
         ('agreement_unknown', 'no agreement= in the sidecar'), ('owner_unknown', 'no owner= in the sidecar')]
@@ -229,6 +229,22 @@ def test_a_bad_status_config_never_empties_the_catalogue(serve, caplog):  # noqa
     assert status['findings']['agreement_not_listed'] == 2 and status['findings']['owner_not_listed'] == 2
 
 
+def test_a_bad_internal_agreements_config_reads_private(serve, caplog):  # noqa: F811
+    """2.54.0 merge: a malformed dataset_internal_agreements is logged once and read as empty, so private datasets
+    read private (the careful tier) and the scan still applies the status."""
+    client = serve()
+    namespace = client.namespace
+    namespace['get_config']().update(dataset_internal_agreements={'vib': 1})
+    with caplog.at_level(logging.ERROR):
+        assert namespace['_dataset_internal_agreements']() == frozenset()
+        assert namespace['_dataset_internal_agreements']() == frozenset()
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and 'in-house agreements as empty' in errors[0]
+    cache = {db_id: dict(meta) for db_id, meta in STATUS.items()}
+    namespace['registry']._apply_dataset_status(cache)
+    assert all(meta['access_tier'] in ('public', 'private') for meta in cache.values())
+
+
 def test_metadata_load_uses_the_safe_lists():
     source = (REPO_ROOT / 'bin' / 'api' / 'ant-serve').read_text()
     start = source.index('    def _load_database_metadata(')
@@ -237,6 +253,7 @@ def test_metadata_load_uses_the_safe_lists():
     # the lists are read only inside _dataset_status_lists, never straight from get_config()
     assert source.count('dataset_status_lib.known_agreements') == 1
     assert source.count('dataset_status_lib.known_owners') == 1
+    assert source.count('dataset_status_lib.known_internal_agreements') == 1
 
 
 def test_status_apply_never_fails_a_scan(serve, caplog, monkeypatch):  # noqa: F811
@@ -274,8 +291,9 @@ def test_collection_mix_skips_missing_values():
                       {'Dict': Dict, 'List': List, 'Any': Any})
     mix = namespace['_collection_status_mix']([{'owner': 'b', 'agreement': None, 'visibility': 'private'}, None, {},
                                                {'owner': 'a', 'agreement': 'vib', 'visibility': 'private'}])
-    assert mix == {'owners': ['a', 'b'], 'agreements': ['vib'], 'visibilities': ['private']}
-    assert namespace['_collection_status_mix']([]) == {'owners': [], 'agreements': [], 'visibilities': []}
+    assert mix == {'owners': ['a', 'b'], 'agreements': ['vib'], 'visibilities': ['private'], 'access_tiers': []}
+    assert namespace['_collection_status_mix']([]) == {'owners': [], 'agreements': [], 'visibilities': [],
+                                                       'access_tiers': []}
 
 
 # ── /collections (the artefact harness has the route) ────────────────────────
@@ -405,8 +423,9 @@ MCP_PATH = REPO_ROOT / 'bin' / 'api' / 'ant-mcp'
 def _mcp_tool(name: str, fake_get) -> Dict[str, Any]:
     import httpx
     tree = ast.parse(MCP_PATH.read_text())
-    helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-               and n.name in ('_count_text', '_reanalysis_mark', '_lineage_line', '_status_line', '_dataset_path')]
+    helpers = [n for n in tree.body if (isinstance(n, ast.FunctionDef)
+               and n.name in ('_count_text', '_reanalysis_mark', '_lineage_line', '_status_line', '_dataset_path'))
+               or (isinstance(n, ast.Assign) and any(getattr(t, 'id', None) == '_TIER_MEANINGS' for t in n.targets))]
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
     tool = next(n for n in ast.walk(main) if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
     tool.decorator_list = []
@@ -437,15 +456,17 @@ def test_mcp_dataset_info_prints_the_status_line():
     if '_dataset_path' not in namespace:
         namespace['_dataset_path'] = lambda db_id: f'/databases/{db_id}'
     reply = asyncio.run(namespace['get_dataset_info']('V25/abc'))
-    assert 'Status:        private; agreement mta (restricted, MTA-17); owner voet' in reply
+    assert ('private (third-party data under an agreement or of unknown terms; check the agreement before sharing '
+            'results outside this site); PI voet; agreement mta (restricted, MTA-17)') in reply
 
 
 def test_mcp_status_line_prefers_the_served_fields():
     namespace = _mcp_tool('search_datasets', None)
     line = namespace['_status_line']
     assert line({'visibility': 'public', 'access': 'internal', 'agreement': 'open', 'agreement_class': 'open',
-                 'owner': 'holstege'}) == 'public; agreement open (open); owner holstege'
-    assert line({'access': ' PUBLIC ', 'agreement': 'x'}) == 'public; agreement x (restricted); owner not stated'
+                 'owner': 'holstege'}) == 'public (open to anyone); PI holstege; agreement open (open)'
+    assert line({'access': ' PUBLIC ', 'agreement': 'x'}) == ('public (open to anyone); PI not stated; '
+                                                              'agreement x (restricted)')
 
 
 def test_mcp_list_collections_shows_the_status_mix():

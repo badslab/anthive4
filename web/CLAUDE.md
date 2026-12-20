@@ -639,19 +639,30 @@ user can claim any identity, which is only acceptable on a single-user host.
   second hamburger.
 - **No in-app assistant, by design.** AI goes through MCP (`/account/mcp`); do not add a chat
   widget or `/api/chat*` calls (the old widget, `/admin/feedback` and `chat_logo.png` went 2026-12-10).
-- **Dataset status (doc/DESIGN_dataset_status.md).** Visibility, agreement and owner come from the API fields
-  `visibility`, `agreement`, `agreement_class`, `agreement_ref`, `owner`; `dataset_status(db)` in browser.py is the
-  one place that reads them (visibility falls back to `access`: anything but public is private; agreement class
-  falls back to open for open/cellxgene, restricted otherwise). Visible text says **private**, never the stored
-  `internal` (`visibility_word`, also the access icon tooltips, the collection-list mark and the artefact tag);
-  source `internal` reads "lab-generated" (`_SOURCE_WORDS`). Labels: `agreement_label` (`_AGREEMENT_LABELS`,
-  unknown values as they are), `owner_label` (underscores to spaces, each word capitalised). Dataset page:
-  `#ds-status` above `.ds-prov` (badge `.st-badge.st-private|st-public`, agreement with `agreement_ref` as small
-  text, owner, "not set" as `.st-unset`, never hidden). Collection page: `#coll-status` (`collection_status`
-  counts, number first, "not set" last) replaces the access pill; Status / Agreement / Owner columns with row
-  filters only when the value varies. Collection list: `STATUS_FACETS` are filter chips (URL `vis=`,
-  `agreement=`, `owner=`), never tags; owner and agreement in the meta line. Help: topic `dataset-status`,
-  glossary `dataset-status`. Tests: `tests/test_web_dataset_status.py`.
+- **Dataset status (doc/DESIGN_dataset_status.md).** Access tier, visibility, agreement and owner come from the API
+  fields `access_tier`, `visibility`, `agreement`, `agreement_class`, `agreement_ref`, `owner`; `dataset_status(db)` in
+  browser.py is the one place that reads them. **Three badges (2.54.0):** Public (green), Internal (amber), Private (red),
+  always with the text label; `dataset_tier(db)` takes `access_tier` and, for an older API without it, falls back to
+  public or private from `visibility` (never guesses Internal). Next to it the **PI chip** ("PI: De Strooper"; no owner =
+  "PI: unknown" in the dashed warning style). One component: the Jinja macros `tier_badge(tier, n, small, id)` and
+  `pi_chip(label, n, small, id)` in `_macros.html` and their JS twin `window.antTier` (`badge`, `pi`, `labels`, `tips`,
+  `tierOf`; `<script id="ant-tier">` in base.html, escapes through `antEsc`). Colours are the `--tier-*` tokens on
+  `:root` (dark values only under `data-theme="dark"`). Badges are click/Enter bubbles (`SELECTOR` in base.html) with
+  the meaning (`TIER_TIPS`, `PI_TIP`, `PI_UNKNOWN_TIP`) and a link to `/help#dataset-status` (`data-help-topic`); keep
+  them outside `<a>` (the bubble handler calls preventDefault). Places: dataset `#ds-status` (`#ds-tier`, `#ds-pi`,
+  then the agreement with `agreement_ref`, secondary), collection `#coll-status` (`#coll-tiers`, `#coll-pis` with
+  counts when mixed, `#coll-agreements`; Access / Agreement / PI columns with row filters only when the value varies),
+  collection list rows (`.cat-status`, up to 3 PI chips then "+N PIs"), search rows (`.fd-status`, from the
+  `/search` fields `access_tier`/`owner` and `access_tiers`/`owners`), browse rows (`fd_dataset_row`), and the
+  per-dataset rows of the gene and gene set views (`dsName` / `cardHtml` in `_views.html` from `_view_db_map`
+  `tier`/`pi`; the "Older views" pages have none). Collection list chips: `STATUS_FACETS` = tier, agreement, owner
+  (URL `tier=`, `agreement=`, `owner=`); the tier group renders only when more than one tier is visible
+  (`show_tier_filter`: an anonymous visitor sees public data only); old `vis=` links map through `OLD_VIS` (public to
+  public, private to internal and private). Visible text never says the stored `internal` for access; the access
+  icon tooltip reads "public" or "not public" so it never contradicts an Internal badge; source `internal` reads
+  "lab-generated" (`_SOURCE_WORDS`). Labels: `agreement_label` (`_AGREEMENT_LABELS`), `owner_label`. Help: topic
+  `dataset-status` with child `dataset-status-agreement`, glossary `access-tier`, `tier-public`, `tier-internal`,
+  `tier-private`, `pi`, `dataset-status`. Tests: `tests/test_web_dataset_status.py`.
 - **dataset.html top layout (2026-06):** breadcrumb → **`.id-strip`** (copy-paste
   ids: data_project · group_id · dataset_id · db_id, each `user-select:all`, hover
   explains; admin **`.id-edit`** ✎ at the right) → **`.ds-prov`** provenance row

@@ -114,7 +114,8 @@ def test_view_db_map_groups_scope_and_flags(monkeypatch):
     result = browser._view_db_map("http://x")
     assert result["A/n1"] == {"title": "Nuclei microglia", "celltype_col": "ant_cell_type", "scope": "human_postmortem", "group": "microglia",
                               "human": True, "secondary": False, "modality": "nuclei", "category": "post_mortem", "facet_exclude_reason": "", "default_embedding": "", "n_cells": None,
-                              "card": {"basename": "", "collection": "", "authors": "", "year": "", "organism": "human", "tissue": "", "region": "", "disease": "", "technology": "", "access": ""}}
+                              "card": {"basename": "", "collection": "", "authors": "", "year": "", "organism": "human", "tissue": "", "region": "", "disease": "", "technology": "", "access": ""},
+                              "tier": "private", "pi": ""}
     assert result["A/c1"]["modality"] == "cells"
     assert result["B/x1"]["secondary"] is True and result["B/x1"]["modality"] == "sorted live cells"
     assert result["B/mix"]["group"] == ""          # several cell types: not summarised

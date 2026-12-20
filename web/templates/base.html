@@ -46,12 +46,27 @@
             --accent-red-dark: #540B0E;     /* high-severity accent */
             --font: "Roboto", -apple-system, system-ui, "Helvetica Neue", Helvetica, Arial, sans-serif;
             --font-mono: "Roboto Mono", 'SF Mono', 'Fira Code', Consolas, monospace;
+            /* access tier badges + PI chip (2.54.0): green Public, amber Internal, red Private; ink on bg >= 6:1 */
+            --tier-public-ink: #1b6532;   --tier-public-bg: #e7f4eb;   --tier-public-line: #9fd0ad;
+            --tier-internal-ink: #7a4300; --tier-internal-bg: #fdf1d8; --tier-internal-line: #e9bd6a;
+            --tier-private-ink: #9e2a2b;  --tier-private-bg: #fbe9e9;  --tier-private-line: #e3aaaa;
+            --tier-pi-ink: #1a1a1a;       --tier-pi-bg: #f4f6f8;       --tier-pi-line: #c9d0d7;
+            --tier-pi-unknown-ink: #6b4700; --tier-pi-unknown-bg: #fff8d6; --tier-pi-unknown-line: #d9a640;
         }
         /* Dark-mode values of the tokens that have one (the site has no dark theme yet; this keeps new tokens ready). */
         @media (prefers-color-scheme: dark) {
             :root:not([data-theme="light"]) { --tab-group-tint: #1d2a2e; }
         }
         :root[data-theme="dark"] { --tab-group-tint: #1d2a2e; }
+        /* The tier tokens switch only with an explicit dark theme: the page itself stays light under an OS dark
+           preference, so dark badges there would sit on a white page. Ink on bg >= 7:1 in this set too. */
+        :root[data-theme="dark"] {
+            --tier-public-ink: #9be0ae;   --tier-public-bg: #12301c;   --tier-public-line: #2f6b42;
+            --tier-internal-ink: #f6c86e; --tier-internal-bg: #332508; --tier-internal-line: #7a5a17;
+            --tier-private-ink: #f4a5a5;  --tier-private-bg: #3a1515;  --tier-private-line: #7d3535;
+            --tier-pi-ink: #eef1f4;       --tier-pi-bg: #1f262d;       --tier-pi-line: #46525e;
+            --tier-pi-unknown-ink: #f6d77a; --tier-pi-unknown-bg: #2e2608; --tier-pi-unknown-line: #8a6d1c;
+        }
         * { box-sizing: border-box; margin: 0; padding: 0; }
         html { font-size: 15px; }
         body { font-family: var(--font); font-size: 1rem; color: var(--text); background: var(--bg); line-height: 1.5; font-weight: 400; }
@@ -489,6 +504,29 @@
         .st-badge.st-private { color: #8a3a3b; border-color: #e3c7c7; background: #fbf4f4; }
         .st-badge.st-public  { color: #335C67; border-color: #c4d6da; background: #f1f6f7; }
         .st-unset { color: #94a3b8; font-style: italic; }
+        /* Access tier badge + PI chip (2.54.0, macros tier_badge / pi_chip, JS window.antTier). Text always shown;
+           colours from the --tier-* tokens on :root (light; dark values ready). Contrast of text on fill >= 6:1. Inline blocks, not flex:
+           the spaces in the markup stay real, so copied text and screen readers read "PI: De Strooper". */
+        .tier-badge { display: inline-block; padding: 1px 8px; font-size: 12px; line-height: 1.5;
+                      font-weight: 600; border-radius: 999px; border: 1px solid; white-space: nowrap; font-family: var(--font);
+                      letter-spacing: .2px; cursor: help; vertical-align: middle; }
+        .tier-badge::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 4px 0 0; border-radius: 50%;
+                              background: currentColor; vertical-align: 1px; }
+        .tier-badge.tier-public   { color: var(--tier-public-ink);   background: var(--tier-public-bg);   border-color: var(--tier-public-line); }
+        .tier-badge.tier-internal { color: var(--tier-internal-ink); background: var(--tier-internal-bg); border-color: var(--tier-internal-line); }
+        .tier-badge.tier-private  { color: var(--tier-private-ink);  background: var(--tier-private-bg);  border-color: var(--tier-private-line); }
+        .tier-badge .tier-n { font-weight: 700; }
+        .tier-badge.tier-sm { font-size: 10.5px; padding: 0 6px; }
+        .tier-badge.tier-sm::before { width: 5px; height: 5px; margin-right: 3px; }
+        .pi-chip { display: inline-block; padding: 1px 8px; font-size: 12px; line-height: 1.5;
+                   font-weight: 600; border-radius: 4px; border: 1px solid var(--tier-pi-line); background: var(--tier-pi-bg);
+                   color: var(--tier-pi-ink); white-space: nowrap; cursor: help; vertical-align: middle; }
+        .pi-chip .pi-k { font-weight: 500; opacity: .75; }   /* the ink at 75%: still >= 7:1 on the chip fill */
+        .pi-chip .pi-n { font-weight: 400; opacity: .75; }
+        .pi-chip.pi-unknown { border-style: dashed; border-color: var(--tier-pi-unknown-line); background: var(--tier-pi-unknown-bg);
+                              color: var(--tier-pi-unknown-ink); font-style: italic; }
+        .pi-chip.pi-sm { font-size: 10.5px; padding: 0 5px; }
+        .tier-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; }
         .st-ref { color: var(--text-muted); font-size: .95em; }
         /* facet scope label (human post-mortem / xenograft): shown on every facet result block */
         .fx-scope { display: inline-block; padding: 0 8px; margin: 1px 4px 1px 0; font-size: 11px; line-height: 1.6; border-radius: 9px;
@@ -570,7 +608,7 @@
             margin-left: 3px; user-select: none; vertical-align: baseline;
         }
         .info:hover { color: var(--link); }
-        .info:focus-visible, .fx-pill:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; border-radius: 3px; }
+        .info:focus-visible, .fx-pill:focus-visible, .tier-badge:focus-visible, .pi-chip:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; border-radius: 3px; }
         /* Tap/keyboard version of a hover title: opened by click or Enter on an
            .info or .fx-pill (see the last script of the page). */
         .info-pop { position: absolute; z-index: 80; max-width: min(340px, calc(100vw - 16px)); background: #1e293b; color: #f8fafc;
@@ -672,6 +710,26 @@
     {{ effect_bar_assets() }}
     {{ plot_icons_js() }}
     {# parts of the UI this site shows (site.yaml ui:); page scripts read window.antUi #}
+    {# access tier badge + PI chip for script-built rows: the JS twin of the tier_badge / pi_chip macros (_macros.html) #}
+    <script id="ant-tier">window.antTier = (function () {
+      var LABELS = {{ tier_labels|tojson }}, TIPS = {{ tier_tips|tojson }};
+      var PI_TIP = {{ pi_tip|tojson }}, PI_UNKNOWN_TIP = {{ pi_unknown_tip|tojson }};
+      function tierOf(value) { value = String(value || '').toLowerCase(); return LABELS[value] ? value : 'private'; }
+      function badge(tier, opts) {
+        opts = opts || {};
+        var t = tierOf(tier);
+        return '<span class="tier-badge tier-' + t + (opts.small ? ' tier-sm' : '') + '" data-tier="' + t + '" tabindex="0" role="button"'
+          + ' title="' + window.antEsc(TIPS[t]) + '" data-help-topic="dataset-status">' + window.antEsc(LABELS[t]) + '</span>';
+      }
+      function pi(label, opts) {
+        opts = opts || {};
+        var known = String(label || '').trim();
+        return '<span class="pi-chip' + (known ? '' : ' pi-unknown') + (opts.small ? ' pi-sm' : '') + '" tabindex="0" role="button"'
+          + ' title="' + window.antEsc(known ? PI_TIP : PI_UNKNOWN_TIP) + '" data-glossary="pi"><span class="pi-k">PI:</span> '
+          + window.antEsc(known || 'unknown') + '</span>';
+      }
+      return { badge: badge, pi: pi, labels: LABELS, tips: TIPS, tierOf: tierOf };
+    })();</script>
     <script>window.antUi = {facets: {{ 'true' if ui.facets else 'false' }}, caveats: {{ 'true' if ui.caveats else 'false' }}, api: {{ 'true' if ui.api else 'false' }}, mcp: {{ 'true' if ui.mcp else 'false' }}};</script>
 </head>
 <body>
@@ -1219,7 +1277,7 @@
     // click closes it); static ones become keyboard focusable.
     (function () {
       var bubble = null;
-      var SELECTOR = '.info, .fx-pill';
+      var SELECTOR = '.info, .fx-pill, .tier-badge, .pi-chip';
       function textOf(el) { return el.getAttribute('title') || el.getAttribute('data-info-text') || ''; }
       function close() { if (bubble) { bubble.remove(); bubble = null; } }
       function open(el) {
@@ -1232,7 +1290,16 @@
         bubble.setAttribute('role', 'tooltip');
         bubble.textContent = text;
         var term = el.getAttribute('data-glossary');
-        if (term) {
+        var topic = el.getAttribute('data-help-topic');
+        if (topic) {
+          // a help topic (the tier badges): link to its section of the help page
+          var about = document.createElement('a');
+          about.href = '/help#' + topic;
+          about.className = 'info-pop-link';
+          about.textContent = 'What Public, Internal and Private mean';
+          bubble.appendChild(document.createElement('br'));
+          bubble.appendChild(about);
+        } else if (term) {
           var more = document.createElement('a');
           more.href = '/help#glossary-' + term;
           more.className = 'info-pop-link';

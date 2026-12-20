@@ -1,0 +1,14 @@
+id: dataset-status-agreement
+title: The agreement and how the badge is chosen
+summary: The agreement names the terms the data is held under; together with who may see a dataset it decides its badge, Public, Internal or Private.
+related:
+- dataset-status
+aliases:
+- agreement
+- data use agreement
+- DUA
+- MTA
+body_html: |
+  <p>Under the badge, in smaller text, each dataset names the <strong>agreement</strong>, the terms the data is held under: <em>open licence</em> (published under an open licence; the dataset page names it), <em>CellxGene</em> (downloaded from CellxGene Discover), <em>Synapse DUA</em> (the data use agreement of Synapse and the AD Knowledge Portal), <em>VIB owned</em> and <em>KU Leuven</em> (data owned by VIB or by KU Leuven), and <em>MTA</em> (another material transfer or data sharing agreement, named in small text after it). "not set" means the curators have not recorded it yet.</p>
+  <p>The badge follows from two recorded facts, so it is never set by hand. A dataset that anyone may see is Public, whatever its agreement. A dataset for signed-in people only is Internal when its agreement is the lab's own (VIB owned or KU Leuven on this site) or an open one (open licence, CellxGene), and Private for every other agreement and when no agreement is recorded. Unknown terms get the careful badge on purpose.</p>
+  <p>The badge describes the terms; it does not decide who sees what. On this site everyone who signs in sees Internal and Private datasets alike, so the care is yours. Older pages, files and the API call a dataset that is not public "internal" or "private" in the sense of "sign-in only"; the badge is the reading to follow.</p>

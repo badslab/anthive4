@@ -1530,6 +1530,30 @@ def get_dataset_owners(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
     return [str(item).strip() for item in value if str(item).strip()]
 
 
+# The lab's own in-house agreements: private datasets under one of them are access tier `internal`, not
+# `private` (doc/DESIGN_dataset_status.md, "Access tier"). Kept equal to anthive.default.yaml (tested).
+DEFAULT_DATASET_INTERNAL_AGREEMENTS: Tuple[str, ...] = ('vib', 'kuleuven')
+
+
+def get_dataset_internal_agreements(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The agreements that mark the lab's own in-house data. env ANTHIVE_DATASET_INTERNAL_AGREEMENTS (comma
+    separated) > ``dataset_internal_agreements`` (a list, replaces the default; ``[]`` = none) > the default.
+    Values are as written; ``lib/dataset_status.py`` normalises them."""
+    env_value = os.environ.get('ANTHIVE_DATASET_INTERNAL_AGREEMENTS', '').strip()
+    if env_value:
+        return [item.strip() for item in env_value.split(',') if item.strip()]
+    cfg = cfg if cfg is not None else load_config()
+    value = cfg.get('dataset_internal_agreements')
+    if value is None:
+        return list(DEFAULT_DATASET_INTERNAL_AGREEMENTS)
+    if isinstance(value, str):
+        value = value.split(',')
+    if not isinstance(value, (list, tuple)):
+        raise ConfigError(f"ERROR: [Config] dataset_internal_agreements must be a list of agreements, "
+                          f"not {type(value).__name__}")
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
 _WARMUP_MODULE_RANK_MODES = ('all', 'priority', 'off')
 
 
