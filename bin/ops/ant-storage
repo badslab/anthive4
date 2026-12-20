@@ -55,9 +55,11 @@ def _storage(args: argparse.Namespace) -> storage.Storage:
     return storage.from_config(cfg, store)
 
 
-def _client(site_storage: storage.Storage):
-    """The router over every named bucket (one key pair per bucket); a seam for tests."""
-    return storage.router(site_storage)
+def _client(site_storage: storage.Storage, probing: bool = False):
+    """The router over every named bucket (one key pair per bucket); a seam for tests. ``probing`` uses the short
+    timeout clients (``storage.probe_client``: 5 s connect, 20 s read, one attempt) so that a command that only
+    reads or writes a marker reports an unreachable endpoint in seconds instead of hanging."""
+    return storage.router(site_storage, client_factory=storage.probe_client if probing else None)
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -72,7 +74,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     if not args.no_markers:
         try:
             verdicts = {name: verdict for _level, name, verdict
-                        in storage.marker_report(site_storage, _client(site_storage))}
+                        in storage.marker_report(site_storage, _client(site_storage, probing=True))}
         except Exception as exc:  # noqa: BLE001 - offline: the table still helps
             print(f'markers not read: {exc}')
     for row in storage.bucket_rows(site_storage):
@@ -95,7 +97,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         print('This site has no bucket.')
         return 0
     failed = 0
-    for level, name, verdict in storage.marker_report(site_storage, _client(site_storage)):
+    for level, name, verdict in storage.marker_report(site_storage, _client(site_storage, probing=True)):
         print(f'{level.upper():<8} {name}: {verdict.message} [{verdict.code}]')
         failed += level == 'error'
     collections = site_storage.collections_by_bucket() if site_storage.store and site_storage.store.is_dir() else {}
@@ -113,7 +115,10 @@ def cmd_init_bucket(args: argparse.Namespace) -> int:
     site_storage = _storage(args)
     try:
         bucket = site_storage.bucket(args.name)
-        gate = s3_gate.S3Gate.for_config(_client(site_storage), bucket.bucket, config.get_config(),
+        print(f"reading the marker of {args.name!r} at s3://{bucket.bucket}/{bucket.marker_key} "
+              f"(endpoint {bucket.endpoint or 'default'}; gives up after {storage.PROBE_CONNECT_TIMEOUT} s to "
+              f"connect or {storage.PROBE_READ_TIMEOUT} s without an answer)", flush=True)
+        gate = s3_gate.S3Gate.for_config(_client(site_storage, probing=True), bucket.bucket, config.get_config(),
                                          store=site_storage.store)
         result = gate.write_marker(args.name, dry_run=args.dry_run)
     except (storage.StorageError, s3_gate.GateRefused) as exc:

@@ -500,7 +500,7 @@ def tool(world, monkeypatch):
     path = world.tmp / 'anthive.yaml'
     path.write_text(yaml.safe_dump(world.cfg))
     monkeypatch.setenv('ANTHIVE_CONFIG', str(path))
-    monkeypatch.setattr(module, '_client', lambda site_storage: world.client)
+    monkeypatch.setattr(module, '_client', lambda site_storage, probing=False: world.client)
     return module
 
 

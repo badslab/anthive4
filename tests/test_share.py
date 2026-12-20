@@ -276,7 +276,7 @@ def test_cli_copy_dry_run_copy_and_status(tool, world, tmp_path, monkeypatch, ca
     subprocess.run(['git', '-C', str(reader), 'config', 'user.email', 'a@b.c'], check=True)
     subprocess.run(['git', '-C', str(reader), 'config', 'user.name', 'T'], check=True)
     monkeypatch.setattr(tool, '_site', lambda args: site_storage)
-    monkeypatch.setattr(tool, '_client', lambda s: client)
+    monkeypatch.setattr(tool, '_client', lambda s, probing=False: client)
     assert tool.main(['copy', 'S25/D1', '--from', str(owner), '--dry-run']) == 0
     assert not (reader / 'Study2025').exists() and 'Dry run' in capsys.readouterr().out
     assert tool.main(['copy', 'S25/D1', '--from', str(owner)]) == 0

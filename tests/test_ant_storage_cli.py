@@ -44,7 +44,7 @@ def _site(tmp_path, monkeypatch, tool, storage_block=True, s3_client=None):
     monkeypatch.setenv('ANTHIVE_CONFIG', str(path))
     assert config.get_data_folder(config.load_config()) == store
     client = s3_client or FakeS3()
-    monkeypatch.setattr(tool, '_client', lambda site_storage: client)
+    monkeypatch.setattr(tool, '_client', lambda site_storage, probing=False: client)
     storage.forget_cached_markers()
     return store, client
 
@@ -127,3 +127,32 @@ def test_stamp_on_a_legacy_site_needs_a_bucket_name(tool, tmp_path, monkeypatch,
     assert tool.main(['stamp', '--bucket', 'Bad Name', '--no-commit']) == 2
     assert tool.main(['stamp', '--bucket', 'lab', '--no-commit']) == 0
     assert 'bucket: lab' in index.read_text()
+
+
+def test_init_bucket_says_what_it_does_and_uses_the_short_timeout_client(tool, tmp_path, monkeypatch, capsys):
+    _site(tmp_path, monkeypatch, tool)
+    seen = []
+    monkeypatch.setattr(tool, '_client', lambda site_storage, probing=False: seen.append(probing) or FakeS3())
+    assert tool.main(['init-bucket', 'lab', '--dry-run']) == 0
+    assert seen == [True]
+    out = capsys.readouterr().out
+    assert 'reading the marker of' in out and 'gives up after 5 s to connect or 20 s' in out
+
+
+def test_check_and_status_use_the_short_timeout_client(tool, tmp_path, monkeypatch, capsys):
+    _site(tmp_path, monkeypatch, tool)
+    seen = []
+    monkeypatch.setattr(tool, '_client', lambda site_storage, probing=False: seen.append(probing) or FakeS3())
+    tool.main(['check'])
+    tool.main(['status'])
+    assert seen == [True, True]
+
+
+def test_probing_client_is_built_by_storage_probe_client(tool, tmp_path, monkeypatch):
+    real_client = tool._client
+    _site(tmp_path, monkeypatch, tool)
+    made = []
+    monkeypatch.setattr(storage, 'probe_client', lambda bucket: made.append(bucket.name) or FakeS3())
+    site_storage = tool._storage(type('Args', (), {'data_folder': None})())
+    real_client(site_storage, probing=True)
+    assert sorted(made) == ['lab', 'part']
