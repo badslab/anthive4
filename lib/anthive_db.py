@@ -110,6 +110,25 @@ class ObsViewClashError(ValueError):
     """Two columns of an obs view would get the same public name."""
 
 
+class LayerUnavailableError(Exception):
+    """An expression query asked for a layer the dataset does not have.
+
+    Not a ValueError on purpose: several callers turn ValueError into their own
+    message or swallow it. ant-serve finds this exception behind any
+    HTTPException it caused and answers with ``status_code`` and ``error``.
+    """
+
+    status_code = 400
+    error = 'unknown_layer'
+
+
+class NoExpressionLayersError(LayerUnavailableError):
+    """The dataset was converted without any expression layer (empty ``layers_include``)."""
+
+    status_code = 409
+    error = 'no_expression_layers'
+
+
 def public_name_clashes(names: Sequence[str]) -> List[str]:
     """Public names that occur more than once, compared case-insensitively."""
     seen: Dict[str, int] = {}
@@ -754,6 +773,7 @@ class AnthiveDB:
         # (layer, order) -> sidecar location or None; per-instance, and pooled
         # AnthiveDB objects live for one request, so this never goes stale.
         self._layer_parquet_cache: Dict[Tuple[str, str], Optional[str]] = {}
+        self._known_layers: Optional[List[str]] = None
         self.conn: Optional[duckdb.DuckDBPyConnection] = conn
         self._owns_conn = owns_conn
         # Loaded lazily on demand — currently only used when _refresh_view is
@@ -2201,6 +2221,7 @@ class AnthiveDB:
             escaped = sidecar.replace("'", "''")
             return f"read_parquet('{escaped}')"
         # Fallback: legacy in-DuckDB table
+        self._require_layer(layer)
         return f'"__layer__{safe}"'
 
     def _layer_source_with_names(self, layer: str, order: str = 'by_gene') -> str:
@@ -2228,7 +2249,51 @@ class AnthiveDB:
                 f"JOIN __cells c ON l.cell_id = c.cell_id "
                 f"JOIN __genes g ON l.gene_id = g.gene_id)"
             )
+        self._require_layer(layer)
         return f'"layer__{safe}"'
+
+    def require_expression(self) -> List[str]:
+        """The dataset's layers (``layer__<name>`` views and legacy ``__layer__<name>`` tables without a
+        view); raises ``NoExpressionLayersError`` when there are none."""
+        known = getattr(self, '_known_layers', None)
+        if known is None:
+            names = [row[0] for row in self._conn.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_name LIKE 'layer%' OR table_name LIKE '\\_\\_layer%' ESCAPE '\\'").fetchall()]
+            found = set()
+            for name in names:
+                if name.startswith('__layer__'):
+                    found.add(name[len('__layer__'):])
+                elif name.startswith('layer__'):
+                    found.add(name[len('layer__'):])
+            known = sorted(item for item in found if item)
+            self._known_layers = known
+        if not known:
+            raise NoExpressionLayersError(
+                'dataset has no expression layers: it was converted without any '
+                '(layers_include is empty in its .md), so it has no gene expression to query')
+        return known
+
+    def _require_layer(self, layer: str) -> None:
+        """Refuse a layer the dataset lacks before a query names its missing table.
+
+        Called only where no parquet sidecar was found, so served queries on
+        current datasets never pay for it. Without this a dataset converted
+        with an empty ``layers_include`` answered every expression query with a
+        DuckDB catalog error (a 500 in ant-serve).
+
+        Raises:
+            NoExpressionLayersError: the dataset has no expression layer at all.
+            LayerUnavailableError: other layers exist, but not this one.
+        """
+        known = self.require_expression()
+        safe =''.join(character if character.isalnum() else '_' for character in layer)
+        if safe not in known and layer not in known:
+            # layer__X_by_gene / _by_cell are views of layer X, not layers of their own
+            names = [name for name in known
+                     if not any(name == base + suffix for base in known for suffix in ('_by_gene', '_by_cell'))]
+            raise LayerUnavailableError(
+                f"layer '{layer}' is not in this dataset (available: {', '.join(names)})")
 
     # Ordered candidates for a "human-readable symbol" column in __varcat,
     # searched when __genes.gene_name looks like Ensembl. Mirrors the

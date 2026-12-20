@@ -91,7 +91,7 @@ import config as _anthive_config_module  # noqa: E402
 # release never crash-loops on a config rendered for a newer one (lib/config.py).
 _anthive_config_module.set_unknown_keys_lenient()
 
-from anthive_db import AnthiveDB, install_portable_layer_views, safe_ident
+from anthive_db import AnthiveDB, LayerUnavailableError, install_portable_layer_views, safe_ident
 from sql_quote import sql_str
 from canonical_columns import BACKCOMPAT_LEGACY_NAMES  # type: ignore
 from config import get_config, get_docs_base_url, get_ui_settings
@@ -2204,11 +2204,42 @@ def _scrubbed_500(request: Request, detail: Any) -> JSONResponse:
     )
 
 
+def _layer_unavailable_cause(exc: BaseException) -> Optional[LayerUnavailableError]:
+    """The ``LayerUnavailableError`` behind an exception, following ``__cause__`` / ``__context__``.
+
+    Handlers wrap whatever they catch into ``HTTPException(500 or 400, str(e))``;
+    the original stays on the chain, so one place can answer it properly.
+    """
+    current: Optional[BaseException] = exc
+    for _ in range(10):
+        if current is None:
+            return None
+        if isinstance(current, LayerUnavailableError):
+            return current
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _layer_unavailable_response(error: LayerUnavailableError) -> JSONResponse:
+    """409 ``no_expression_layers`` (dataset converted without layers) or 400 ``unknown_layer``."""
+    return JSONResponse(status_code=error.status_code,
+                        content={"detail": str(error), "error": error.error})
+
+
 @app.exception_handler(_StarletteHTTPException)
 async def _http_exception_scrubber(request: Request, exc: _StarletteHTTPException):
+    if exc.status_code == 400 or exc.status_code >= 500:
+        layer_error = _layer_unavailable_cause(exc)
+        if layer_error is not None:
+            return _layer_unavailable_response(layer_error)
     if exc.status_code == 500:
         return _scrubbed_500(request, exc.detail)
     return await _default_http_exception_handler(request, exc)
+
+
+@app.exception_handler(LayerUnavailableError)
+async def _layer_unavailable_handler(request: Request, exc: LayerUnavailableError):
+    return _layer_unavailable_response(exc)
 
 
 class FacetCachesWarmingUp(Exception):
@@ -2235,6 +2266,9 @@ async def _unknown_database_handler(request: Request, exc: UnknownDatabaseError)
 
 @app.exception_handler(Exception)
 async def _unhandled_exception_scrubber(request: Request, exc: Exception):
+    layer_error = _layer_unavailable_cause(exc)
+    if layer_error is not None:
+        return _layer_unavailable_response(layer_error)
     log.exception("unhandled exception on %s %s", request.method, request.url.path)
     return _scrubbed_500(request, repr(exc))
 
@@ -6625,6 +6659,7 @@ def _get_top_genes_by_mean(db, n_genes: int, layer: str) -> List[str]:
         # Validate the layer exists, then route through safe_ident so the
         # identifier is properly quoted (closes a SQL-injection vector that
         # surfaced in the v0 implementation).
+        db.require_expression()
         available = db._get_layers()
         if layer not in available:
             raise HTTPException(
@@ -12890,6 +12925,7 @@ def _pseudobulk_compute(
         conn = db._conn
         cat_fields = db._get_categorical_fields()
         num_fields = db._get_numerical_fields()
+        db.require_expression()
         layers = db._get_layers()
 
         if layer not in layers:
@@ -16766,6 +16802,7 @@ async def gene_variance_by_facet(
 
         with _pooled_db(db_id) as db:
             conn = db._conn
+            db.require_expression()
             available_layers = db._get_layers()
             if layer not in available_layers:
                 raise HTTPException(

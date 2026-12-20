@@ -84,6 +84,15 @@ class LayerReader:
             return anndata.io.sparse_dataset(element)
         return anndata.io.read_elem(element)
 
+    def matrix_keys(self) -> List[str]:
+        """Names of the expression matrices present ('X' first, then the layers), without reading any."""
+        if self.h5_file is None:
+            keys = ['X'] if self.adata.X is not None else []
+            return keys + list(self.adata.layers.keys())
+        keys = ['X'] if 'X' in self.h5_file else []
+        layers_group = self.h5_file.get('layers')
+        return keys + (list(layers_group.keys()) if layers_group is not None else [])
+
     def close(self) -> None:
         if self.h5_file is not None:
             self.h5_file.close()
@@ -167,6 +176,42 @@ def validate_layer_lists(metadata: Dict) -> None:
             f"Action: Edit the .md file to remove conflicting layer(s) from one list, "
             f"or use --exclude-layer / --include-layer to override for this run."
         )
+
+
+def check_layers_to_convert(metadata: Dict, matrix_keys: List[str], md_path: Path,
+                            allow_no_layers: bool) -> None:
+    """Refuse to build a database without expression from an h5ad that has some.
+
+    An empty ``layers_include`` used to print "(no layers to convert)" and exit
+    0; ant-serve then served the dataset and every expression query failed
+    with a DuckDB catalog error. Now that is an error unless ``allow_no_layers``
+    (``--allow-no-layers``) says an obs-only database is wanted. An h5ad
+    without any matrix converts with a warning: there is nothing to include.
+
+    Raises:
+        ConversionError: the h5ad has matrices, none is included and
+            ``allow_no_layers`` is false.
+    """
+    if metadata.get('layers_include'):
+        return
+    if not matrix_keys:
+        print("  WARNING: the h5ad has no X and no layers; the dataset will have no gene expression")
+        return
+    if allow_no_layers:
+        print("  " + "!" * 66)
+        print(f"  WARNING: layers_include is empty although the h5ad has {', '.join(matrix_keys)}.")
+        print("  --allow-no-layers: building a database WITHOUT gene expression;")
+        print("  the api answers every expression query on it with 409 no_expression_layers.")
+        print("  " + "!" * 66)
+        return
+    raise ConversionError(
+        f"ERROR: [ant-convert] No expression layers to convert\n"
+        f"Details: the h5ad has {', '.join(matrix_keys)}, but layers_include in the .md is empty or "
+        f"missing, so the dataset would be served without gene expression\n"
+        f"Location: {md_path}\n"
+        f"Action: add 'layers_include: [X]' (plus 'counts' when the h5ad has raw counts) to the .md, "
+        f"or pass --include-layer X for this run; pass --allow-no-layers only for an obs-only database on purpose"
+    )
 
 
 def sanitize_identifier(key: str) -> str:
@@ -289,7 +334,8 @@ def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
                            cli_include: List[str] = None,
                            cli_exclude: List[str] = None,
                            force_discard_pending: bool = False,
-                           group_id: Optional[str] = None) -> None:
+                           group_id: Optional[str] = None,
+                           allow_no_layers: bool = False) -> None:
     """
     Main conversion function
 
@@ -299,6 +345,9 @@ def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
         force_discard_pending: Override pending-column guard
         group_id: The dataset's group id for ``{group_id}`` templates (default:
             the ``.md``'s own, else the nearest ``index.md``)
+        allow_no_layers: Build the database even when the h5ad has an
+            expression matrix but ``layers_include`` is empty (see
+            ``check_layers_to_convert``)
 
     Raises:
         ConversionError: If conversion fails
@@ -372,6 +421,14 @@ def convert_h5ad_to_duckdb(h5ad_path: Path, config: Dict[str, Any],
         raise ConversionError(str(error))
     load_time = time.time() - load_start
     print(f"  ✓ Loaded in {load_time:.1f}s ({adata.n_obs:,} cells × {adata.n_vars:,} genes)")
+
+    # Before any destructive step: an h5ad with expression but nothing to
+    # convert would become a served dataset whose expression queries all fail.
+    try:
+        check_layers_to_convert(metadata, layer_reader.matrix_keys(), md_path, allow_no_layers)
+    except ConversionError:
+        layer_reader.close()
+        raise
 
     # Dual-check pending-state guard BEFORE any destructive operation
     h5ad_obs_keys = set(adata.obs.columns)
@@ -1347,6 +1404,12 @@ def main():
              'inspection of the warning output.'
     )
 
+    parser.add_argument(
+        '--allow-no-layers', action='store_true',
+        help='Build the database even though layers_include is empty while the h5ad has X or layers. '
+             'The dataset then has no gene expression; without this flag that is an error.'
+    )
+
     args = parser.parse_args()
 
     # Convert to Path
@@ -1377,6 +1440,7 @@ def main():
             cli_exclude=args.exclude_layer,
             force_discard_pending=args.force_discard_pending,
             group_id=args.group_id,
+            allow_no_layers=args.allow_no_layers,
         )
 
         total_time = time.time() - start_time

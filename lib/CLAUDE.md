@@ -97,7 +97,9 @@ After the 2026-06 reorgs, the consumers live under:
 - `layer__<name>` views over `__layer__<name>(cell_id, gene_id, value)` (sparse,
   zeros omitted). Current datasets keep layers in
   `<stem>.layer.<name>.{by_gene,by_cell}.parquet` sidecars and the views bake
-  the converting host's absolute path. Never query `layer__*` in served code;
+  the converting host's absolute path. Where no sidecar exists the two helpers call `_require_layer`, which raises
+  `NoExpressionLayersError` (no layer at all, ant-serve 409) or `LayerUnavailableError` (ant-serve 400)
+  instead of letting DuckDB fail on a missing table. Never query `layer__*` in served code;
   use `_layer_source_for_gene_filter` / `_layer_source_with_names` (resolved
   from the duckdb's own location). See `doc/DATABASE_SCHEMA.md`.
 

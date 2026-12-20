@@ -322,6 +322,12 @@ and `lib/config.py` (anthive.yaml loader).
   `ant-stack check` counts with: store-root documents, `static/` documents, `index.md`/`README.md`,
   `_` folders and inactive datasets are never datasets.
 
+- **Missing layers are a 4xx** (2.54): `AnthiveDB` raises `LayerUnavailableError` / `NoExpressionLayersError`
+  (`lib/anthive_db.py`); `_http_exception_scrubber` and the catch-all handler find it on the exception chain
+  (`_layer_unavailable_cause`) behind whatever `HTTPException(500 or 400)` a handler wrapped it in and answer
+  its status (409 `no_expression_layers`, 400 `unknown_layer`). A route that lists layers itself calls
+  `db.require_expression()` first. Tests: `tests/test_no_expression_layers.py`.
+
 - **Dataset status** (2.53, `doc/DESIGN_dataset_status.md`, `lib/dataset_status.py`): read `dataset_agreements` and
   `dataset_owners` only through `_dataset_status_lists()`. A malformed value is logged once and read as empty lists
   (every agreement restricted), so a bad config never drops datasets from a metadata load or fails `/stats`.
