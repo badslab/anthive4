@@ -1375,8 +1375,10 @@ The old copy stays where it is, so every site that still reads it keeps working.
 in `share_with`, `move` warns that those sites read the data from the bucket it is in now and needs `--force`.
 Those sites follow in this order: add the new bucket to their `storage:` block (`mode: ro`, its read pair in
 `secrets/`, then `ant-stack check` and `up`), `git pull` the owner's checkout, then run `ant share copy --update`,
-which takes the new `bucket:` from that checkout. With a stale checkout the copy is refused, and the refusal
-names a stale checkout as one possible cause. Until the readers have followed they keep reading the old copy.
+which takes the new `bucket:` from that checkout. Always `git pull` first: a stale checkout still names the old
+bucket, `copy --update` then keeps it without complaint (the old objects are still there), and the copy turns
+unavailable (`missing`) once the owner runs `drop-old`. Check the plan of `--dry-run`, which names the bucket.
+Until the readers have followed they keep reading the old copy.
 Once nobody reads the old copy any more, remove it:
 
 ```bash

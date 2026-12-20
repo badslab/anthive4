@@ -1030,9 +1030,12 @@ def _copied_stems(data_folder: Path) -> Set[str]:
             if storage_lib.is_copy(resolved)}
 
 
-def _print_skipped_copies(copied: Set[str]) -> None:
-    """One line per copied dataset a pull left alone."""
+def _print_skipped_copies(copied: Set[str], filter_pattern: Optional[str] = None) -> None:
+    """One line per copied dataset a pull left alone; with a filter, only the copies the filter names."""
     for stem in sorted(copied):
+        if filter_pattern and not any(fnmatch.fnmatch(name, filter_pattern)
+                                      for name in (stem, f'{stem}.h5ad', f'{stem}.duckdb', f'{stem}.md')):
+            continue
         print(f"  SKIP {stem}: copied from another site; read from the owner's bucket, not pulled")
 
 
@@ -1555,7 +1558,7 @@ def _run_priority(args, policy: dict, s3_cfg: dict, data_folder: Path, *,
     catalogued, inactive = _catalogue(data_folder)
     copied = _copied_stems(data_folder)
     s3_all_duckdbs = {rel: meta for rel, meta in s3_all_duckdbs.items() if _dataset_stem(rel) not in copied}
-    _print_skipped_copies({stem for stem in copied if stem in catalogued})
+    _print_skipped_copies({stem for stem in copied if stem in catalogued}, filter_pattern)
     s3_meta = {rel: meta for rel, meta in s3_all_duckdbs.items() if _dataset_stem(rel) in catalogued}
     bundles = {rel: all_bundles.get(rel, {}) for rel in s3_meta}
     uncatalogued = {
@@ -1832,7 +1835,7 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> None:
     # files (root indexes, caches, facet results, static/) always.
     catalogued, inactive = _catalogue(data_folder)
     copied = _copied_stems(data_folder)
-    _print_skipped_copies({stem for stem in copied if stem in catalogued})
+    _print_skipped_copies({stem for stem in copied if stem in catalogued}, args.filter)
     uncatalogued: Dict[str, list] = {}
     for rel in sorted(s3_index):
         if _is_shared_file(rel):

@@ -338,3 +338,15 @@ def test_a_legacy_site_still_checks_the_access_rule(ant_stack, tmp_path):
     ant_stack.ensure_secrets(site)
     _copy(site, access='public', source_access='internal')
     assert [item.id for item in ant_stack.copied_dataset_check(site)] == ['copy_access_more_open']
+
+
+def test_probe_client_has_short_timeouts_and_one_attempt(ant_stack, monkeypatch):
+    """An unreachable endpoint must not stall `check` or `up` for minutes (scratch check 2026-12-20)."""
+    monkeypatch.setattr(ant_stack, 'MARKER_PROBE_CLIENT', None)
+    client = ant_stack._probe_client({}, {'endpoint': 'http://127.0.0.1:9', 'access_key_id': 'k',
+                                          'secret_access_key': 's', 'use_path_style': True})
+    config = client.meta.config
+    assert config.connect_timeout == ant_stack.PROBE_CONNECT_SECONDS <= 10
+    assert config.read_timeout == ant_stack.PROBE_READ_SECONDS <= 30
+    assert config.retries.get('total_max_attempts', config.retries.get('max_attempts', 0) + 1) <= 2
+    assert config.s3['addressing_style'] == 'path'

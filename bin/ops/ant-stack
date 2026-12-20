@@ -2257,13 +2257,22 @@ def bucket_layout_advice(site: dict) -> list[str]:
 MARKER_PROBE_CLIENT = None
 
 
+PROBE_CONNECT_SECONDS = 5
+PROBE_READ_SECONDS = 20
+
+
 def _probe_client(site: dict, entry: dict):
     if MARKER_PROBE_CLIENT is not None:
         return MARKER_PROBE_CLIENT(site, entry)
     import boto3  # noqa: PLC0415
     from botocore.config import Config as BotoConfig  # noqa: PLC0415
     endpoint = entry.get('endpoint')
-    options = {'config': BotoConfig(s3={'addressing_style': 'path'})} if entry.get('use_path_style') else {}
+    # Short timeouts and one attempt, as storage.probe_client: an unreachable endpoint must not stall check or up.
+    config_options: dict = {'connect_timeout': PROBE_CONNECT_SECONDS, 'read_timeout': PROBE_READ_SECONDS,
+                            'retries': {'max_attempts': 1}}
+    if entry.get('use_path_style'):
+        config_options['s3'] = {'addressing_style': 'path'}
+    options = {'config': BotoConfig(**config_options)}
     return boto3.client(
         's3', endpoint_url=(f'https://{endpoint}' if endpoint and '://' not in str(endpoint) else endpoint) or None,
         region_name=entry.get('region') or 'us-east-1', aws_access_key_id=entry.get('access_key_id'),

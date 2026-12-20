@@ -302,3 +302,12 @@ def test_pull_skips_a_copied_dataset_and_says_so(ant_sync, monkeypatch, tmp_path
     out = capsys.readouterr().out
     assert "SKIP G2/c: copied from another site; read from the owner's bucket, not pulled" in out
     assert 'not catalogued' not in out.split('SKIP G2/c')[1].split('\n')[0]
+
+
+def test_skipped_copies_follow_the_pull_filter(ant_sync, capsys):
+    ant_sync._print_skipped_copies({'MyStudy2026/a', 'SecondStudy2026/b'}, 'SecondStudy2026/*')
+    output = capsys.readouterr().out
+    assert 'SecondStudy2026/b' in output and 'MyStudy2026/a' not in output
+    ant_sync._print_skipped_copies({'MyStudy2026/a', 'SecondStudy2026/b'})
+    output = capsys.readouterr().out
+    assert 'SecondStudy2026/b' in output and 'MyStudy2026/a' in output
