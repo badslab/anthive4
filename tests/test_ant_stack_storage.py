@@ -517,11 +517,22 @@ def test_missing_duckdbs_on_a_keyless_site_point_at_the_host_cron(ant_stack, tmp
     lines = ant_stack.missing_duckdb_advice(site, mds)
     assert len(lines) == 2
     assert lines[0].startswith('1 copied dataset(s) have no local .duckdb. S3 is off (keyless): the hourly host cron line')
-    assert lines[1].startswith('1 of 2 datasets have no local .duckdb. S3 is off (keyless): the hourly host cron line')
+    assert lines[1].startswith('1 of 2 datasets have no local .duckdb and S3 is off: they are not served')
     for line in lines:
         assert '`ant sync pull --no-library --include-duckdb --include-copies --placed-marker ...` with the host config' in line
-        assert 'unavailable until then' in line
-        assert 'api_access' not in line and 'ant-stack ingest' not in line
+        assert 'api_access' not in line and 'ant-stack ingest -- ant sync pull' not in line
+    assert 'unavailable until then' in lines[0]
+
+
+def test_missing_own_duckdbs_with_s3_off_also_name_ant_convert(ant_stack, tmp_path):
+    """Post-tag scratch check 2.54.1: the guide's "Without access" site (S3 off, no bucket, no host cron) was
+    sent only to the keyless host cron; its datasets are built with `ant convert`."""
+    site = _keyless_site(ant_stack, tmp_path)
+    lines = ant_stack.missing_duckdb_advice(site, [_own_dataset(site)])
+    assert len(lines) == 1
+    assert '`ant-stack ingest -- ant convert ...`' in lines[0]
+    assert '"Convert your own .h5ad"' in lines[0]
+    assert 'on a keyless site, placed by the hourly host cron' in lines[0]
 
 
 def test_missing_duckdbs_on_a_site_with_s3_keep_their_advice(ant_stack, tmp_path):

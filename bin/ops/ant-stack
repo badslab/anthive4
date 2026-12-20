@@ -2410,7 +2410,10 @@ def bucket_holds_advice(site: dict) -> list[str]:
 
 def missing_duckdb_advice(site: dict, mds: list) -> list[str]:
     """``check``'s lines about datasets without a local .duckdb, split into copies and own datasets. With S3
-    off (keyless) the host cron places both, so the advice names that job, never `ant-stack ingest`."""
+    off a copy can only come from the keyless host cron, so its advice names that job. An own dataset on such a
+    site is either built here with `ant convert` (a site without any bucket, the guide's "Without access") or
+    placed by the host cron (a keyless site), and ``check`` cannot tell the two apart, so the advice names both;
+    never `ant sync pull`, which needs S3."""
     lines: list[str] = []
     missing = [p for p in mds if not p.with_suffix('.duckdb').exists()]
     remote = bool(site['s3'].get('enabled') and site['s3']['api_access'] != 'none')
@@ -2429,7 +2432,11 @@ def missing_duckdb_advice(site: dict, mds: list) -> list[str]:
                      f"api cannot reach (s3.api_access: none): they are listed as unavailable. A site with "
                      f"copies needs s3.api_access: read and a read key pair for every bucket of the site")
     if missing_own and keyless:
-        lines.append(f"{len(missing_own)} of {len(mds)} datasets have no local .duckdb. {host_pull}")
+        lines.append(f"{len(missing_own)} of {len(mds)} datasets have no local .duckdb and S3 is off: they are not "
+                     f"served until one is built with `ant-stack ingest -- ant convert ...` (\"Convert your own "
+                     f".h5ad\" in doc/DEPLOY_CONTAINERS.md) or, on a keyless site, placed by the hourly host cron "
+                     f"line of \"Keyless containers\" (`ant sync pull --no-library --include-duckdb "
+                     f"--include-copies --placed-marker ...` with the host config)")
     elif missing_own:
         lines.append(f"{len(missing_own)} of {len(mds)} datasets have no local .duckdb: they are "
                      + ("served from S3 (slow)" if remote else
