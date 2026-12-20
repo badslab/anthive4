@@ -256,6 +256,9 @@ def observe(db: StateDB, items: Sequence[Item], now: float, settle_seconds: floa
 def _os_user() -> str:
     import getpass  # noqa: PLC0415
 
+    host_user = os.environ.get('ANTHIVE_HOST_USER', '').strip()      # set by `ant-stack ingest` (container uid has no name)
+    if host_user:
+        return host_user
     try:
         return getpass.getuser()
     except Exception:  # noqa: BLE001

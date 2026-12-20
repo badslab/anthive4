@@ -26,6 +26,7 @@ import difflib
 import getpass
 import hashlib
 import json
+import os
 import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -81,11 +82,19 @@ def audit(state_dir: Path, action: str, **fields: Any) -> Dict[str, Any]:
     return record
 
 
+HOST_USER_ENV = 'ANTHIVE_HOST_USER'
+
+
 def _os_user() -> str:
+    """Who ran the tool: the host user ``ant-stack ingest`` passes in ``ANTHIVE_HOST_USER`` (a container's uid has
+    no passwd entry), else the login name, else ``uid <n>``. A name only, never a secret."""
+    host_user = os.environ.get(HOST_USER_ENV, '').strip()
+    if host_user:
+        return host_user
     try:
         return getpass.getuser()
     except Exception:  # noqa: BLE001 - no passwd entry in a container
-        return 'unknown'
+        return f'uid {os.getuid()}'
 
 
 def git_commit(store: Path, paths: List[Path], message: str) -> Optional[str]:

@@ -4014,7 +4014,12 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         command = command[1:]
     if not command:
         raise SiteError("usage: ant-stack ingest -- <command...>")
-    return run_compose(site, '--profile', 'ingest', 'run', '--rm', '--no-deps', 'ingest',
+    try:
+        host_user = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:  # no passwd entry: the tool falls back to the uid
+        host_user = ''
+    user_env = ['-e', f'ANTHIVE_HOST_USER={host_user}'] if host_user else []   # for audit lines; the container uid has no name
+    return run_compose(site, '--profile', 'ingest', 'run', '--rm', '--no-deps', *user_env, 'ingest',
                        *command, check=False)
 
 

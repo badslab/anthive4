@@ -47,3 +47,30 @@ def test_check_says_a_site_with_copies_needs_api_read_access(tmp_path, ant_stack
     assert ('copied dataset(s) are read from the owning site' in out) is advised
     assert 'needs s3.api_access: read' in out if advised else True
     assert 'sync pull --include-duckdb' not in out
+
+
+# ── E. the audit line names a user ───────────────────────────────────────────
+
+def test_audit_user_prefers_the_host_user_then_the_login_then_the_uid(monkeypatch):
+    import getpass
+    import os
+    import storage_ops
+    monkeypatch.setenv('ANTHIVE_HOST_USER', 'mark')
+    assert storage_ops._os_user() == 'mark'
+    monkeypatch.delenv('ANTHIVE_HOST_USER')
+    monkeypatch.setattr(getpass, 'getuser', lambda: 'login')
+    assert storage_ops._os_user() == 'login'
+    monkeypatch.setattr(getpass, 'getuser', lambda: (_ for _ in ()).throw(KeyError('no passwd entry')))
+    assert storage_ops._os_user() == f'uid {os.getuid()}'
+
+
+def test_ant_stack_ingest_passes_the_host_user_to_the_container(tmp_path, ant_stack, monkeypatch):
+    path = _site_with_copy(tmp_path, 'read')
+    site = ant_stack.load_site(path)
+    ant_stack.ensure_secrets(site)
+    calls = []
+    monkeypatch.setattr(ant_stack, 'run_compose', lambda site, *cmd, check=True: calls.append(cmd) or 0)
+    ant_stack.cmd_ingest(argparse.Namespace(site=str(path), cmd=['--', 'ant', 'storage', 'check']))
+    command = calls[0]
+    assert '-e' in command and command[command.index('-e') + 1].startswith('ANTHIVE_HOST_USER=')
+    assert command.index('-e') < command.index('ingest', 3)        # an option of `run`, before the service name
