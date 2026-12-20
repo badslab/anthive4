@@ -208,7 +208,9 @@ def test_deposit_holds_and_mus_forms():
     assert {HELD_AGREEMENT, HELD_OWNER} <= set(HELD_REASONS)
     for key in ds.STATUS_KEYS:
         assert mus.FIELD_FORMS[key]['form']
-    assert 'agreement' not in (REPO_ROOT / 'lib' / '_mus_vocab.yaml').read_text()
+    snapshot = yaml.safe_load((REPO_ROOT / 'lib' / '_mus_vocab.yaml').read_text())
+    for key in ds.STATUS_KEYS:      # anthive checks these itself (deposit holds); never a mus soft warning
+        assert key not in snapshot['soft'] and key not in snapshot['vocabulary']
 
 
 # ── ant-serve ────────────────────────────────────────────────────────────────

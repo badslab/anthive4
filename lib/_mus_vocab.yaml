@@ -1,3 +1,9 @@
+# Anthive snapshot of mus vocabulary/main.yaml at 89aa0ce (mus 0.2.67), plus anthive-only terms marked
+# "anthive-only" (is_primary, experimental_system values, some tissues and diseases) until mus adopts them.
+# One deliberate difference: mus 0.2.67 lists agreement, agreement_ref, owner and experimental_system under
+# soft (warn when missing). Anthive leaves them out of soft: its own dataset status holds a deposit
+# without agreement or owner (lib/dataset_status.py), and agreement_ref is optional.
+#
 # mus controlled vocabulary — canonical copy.
 #
 # This is the single source of truth for every annotation `mus`
@@ -80,27 +86,6 @@ soft:
 # license, source_description, condition).
 vocabulary:
 
-  organism:
-    - human          # NCBITaxon:9606  — Homo sapiens
-    - mouse          # NCBITaxon:10090 — Mus musculus
-    - rat            # NCBITaxon:10116 — Rattus norvegicus
-    - macaque        # NCBITaxon:9544  — Macaca mulatta
-    - zebrafish      # NCBITaxon:7955  — Danio rerio
-    - drosophila     # NCBITaxon:7227  — Drosophila melanogaster
-
-  access:
-    - internal
-    - public
-
-  source:
-    - internal
-    - external
-
-  suspension_type:
-    - cell
-    - nucleus
-    - na              # bulk, spatial, non-cellular
-
   # Primary vs derived-working-copy flag. UNSET is treated as 'yes'
   # (assume primary by default). Set to 'no' when this file is a
   # secondary representation of another dataset (e.g. a .sct-normalised
@@ -126,6 +111,27 @@ vocabulary:
     - in_vitro_2d           # dish/plate culture, no host
     - organoid              # 3D culture
     - bulk_tissue           # bulk RNA-seq, no single-cell resolution
+
+  organism:
+    - human          # NCBITaxon:9606  — Homo sapiens
+    - mouse          # NCBITaxon:10090 — Mus musculus
+    - rat            # NCBITaxon:10116 — Rattus norvegicus
+    - macaque        # NCBITaxon:9544  — Macaca mulatta
+    - zebrafish      # NCBITaxon:7955  — Danio rerio
+    - drosophila     # NCBITaxon:7227  — Drosophila melanogaster
+
+  access:
+    - internal
+    - public
+
+  source:
+    - internal
+    - external
+
+  suspension_type:
+    - cell
+    - nucleus
+    - na              # bulk, spatial, non-cellular
 
   sex:
     - female
@@ -157,15 +163,25 @@ vocabulary:
     - mixed             # truly heterogeneous; not a substitute for honest enumeration
 
   technology:
-    # 10x Genomics — main protocols + chemistries.
+    # 10x Genomics — Chromium single-cell chemistries.
     - 10x_chromium_3p_v2
     - 10x_chromium_3p_v3
-    - 10x_chromium_5p
+    - 10x_chromium_3p_v3.1     # dual-index update of v3
+    - 10x_chromium_3p_v4       # GEM-X 3' chemistry (Chromium X / Xo, 2024)
+    - 10x_chromium_3p_HT       # High Throughput 3' (Chip M)
+    - 10x_chromium_5p          # 5' v1 (legacy; use when version not recorded)
+    - 10x_chromium_5p_v2       # 5' v2 (dual-index, current)
+    - 10x_chromium_5p_HT       # High Throughput 5'
+    - 10x_chromium_flex        # probe-based, fixed-cell (FFPE / fresh-fixed)
     - 10x_chromium             # use only when chemistry/version unknown
-    - 10x_flex                 # Fixed RNA Profiling (Flex): probe-based, fixed cells or nuclei
+    - 10x_chromium_ATAC        # single-cell ATAC-seq (standalone, not multiome)
     - 10x_multiome             # joint RNA + ATAC
-    - 10x_visium               # spatial — gene expression
-    - 10x_xenium               # spatial — imaging
+    - 10x_flex                 # Fixed RNA Profiling (Flex): probe-based, fixed cells or nuclei
+    # 10x Genomics — spatial.
+    - 10x_visium               # original spatial gene expression
+    - 10x_visium_HD            # high-density spatial (2024)
+    - 10x_xenium               # in situ imaging — base panel
+    - 10x_xenium_prime         # 5K-plex panel (Xenium Prime)
     # Other single-cell protocols.
     - Smart-seq2
     - Smart-seq3
@@ -186,6 +202,11 @@ vocabulary:
     # Non-single-cell.
     - bulk_RNA-seq
     - mass-spectrometry
+    # Assay-type labels (chemistry-unspecified). Use only when the
+    # exact protocol / chemistry is unknown or wasn't recorded —
+    # prefer the specific chemistry above.
+    - snRNA-seq
+    - scRNA-seq
 
   tissue:
     # UBERON-style labels. Mostly brain-focused for now (lab scope).
@@ -193,32 +214,32 @@ vocabulary:
     - brain
     - brainstem
     - cortex
-    - frontal cortex
     - prefrontal cortex
     - dorsolateral prefrontal cortex
     - motor cortex
     - occipital cortex
     - temporal cortex
     - parietal cortex
-    - middle temporal gyrus
-    - inferior temporal gyrus
     - entorhinal cortex
+    - middle temporal gyrus
+    - superior frontal gyrus
     - angular gyrus
+    # NON-CANONICAL legacy — UBERON has no exact match for this term
+    # (Gerrits2021 etc.). Keep until a canonical mapping is agreed.
     - occipitotemporal cortex
-    - cortical layer 2/3
+    - gray matter
+    - basal ganglion
+    - caudate nucleus
+    - corpus callosum
+    - facial nucleus
+    - olfactory bulb
     - hippocampus
     - striatum
-    - caudate nucleus
-    - basal ganglia
     - thalamus
     - hypothalamus
     - cerebellum
     - midbrain
     - substantia nigra
-    - facial nucleus
-    - olfactory bulb
-    - corpus callosum
-    - gray matter
     - white matter
     - white matter of frontal lobe
     - white matter of occipital lobe
@@ -232,10 +253,7 @@ vocabulary:
     - Brodmann (1909) area 4
     - Brodmann (1909) area 7
     - Brodmann (1909) area 9
-    - Brodmann (1909) area 10
     - Brodmann (1909) area 17
-    - Brodmann (1909) area 18
-    - Brodmann (1909) area 46
     # Non-brain organs.
     - blood
     - bone marrow
@@ -246,6 +264,14 @@ vocabulary:
     - retina
     - skin
     - csf                      # cerebrospinal fluid
+    # anthive-only (in use in the anthive h5adstore; asked upstream 2026-12-20)
+    - frontal cortex
+    - inferior temporal gyrus
+    - cortical layer 2/3
+    - basal ganglia
+    - Brodmann (1909) area 10
+    - Brodmann (1909) area 18
+    - Brodmann (1909) area 46
 
   disease:
     # MONDO-style labels — human-readable, with spaces.
@@ -273,6 +299,7 @@ vocabulary:
     - experimental autoimmune encephalomyelitis
     - epilepsy
     - temporal lobe epilepsy
+    # anthive-only (in use in the anthive h5adstore; asked upstream 2026-12-20)
     - dementia with Lewy bodies
     - vascular dementia
     - bipolar disorder
