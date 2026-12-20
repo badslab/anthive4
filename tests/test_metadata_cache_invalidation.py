@@ -89,7 +89,7 @@ def test_env_in_data_folder_root_invalidates(store):
     store._cache_all_metadata()
     (store.data_folder / '.env').write_text('x: y\n')
     store._load_database_metadata = lambda *a: {'reloaded': True}
-    assert _restart(store) == {'reloaded': True}
+    assert _restart(store) == {'reloaded': True, 'available': True}
 
 
 def test_entry_from_older_cache_without_signature_is_invalid(store):

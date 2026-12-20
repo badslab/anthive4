@@ -165,10 +165,11 @@ def _refresh_views(tmp_path: Path, md_text: str):
     registry = types.SimpleNamespace(
         get_database_path=lambda db_id: f'file://{path}', _db_md_bases={'G/ds': md}, data_folder=tmp_path,
         _db_extra={}, metadata_cache={}, _load_database_metadata=lambda db_id, extra: {},
-        _databases_list_cache=None)
+        _databases_list_cache=None, _source_info={})
     tree = ast.parse((REPO_ROOT / 'bin' / 'api' / 'ant-serve').read_text())
-    body = [node for node in tree.body if getattr(node, 'name', None) == 'refresh_views']
-    body[0].decorator_list = []
+    body = [node for node in tree.body if getattr(node, 'name', None) in ('refresh_views', '_refuse_copied_dataset')]
+    for node in body:
+        node.decorator_list = []
     pool = _Pool()
     namespace: Dict[str, Any] = {
         'registry': registry, 'connection_pool': pool, 'HTTPException': HTTPException, 'Path': Path,
