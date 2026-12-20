@@ -209,13 +209,18 @@ def failing_for_check(problems: list[str]) -> list[str]:
     return [problem for problem in problems if problem_scope(problem) != ADVICE_SCOPE]
 
 
+def problem_line(problem: str) -> str:
+    """One output line: `PROBLEM  [id] text`, advice as `WARNING  [id] text`. A plain str (no id, e.g. a
+    render error) prints without the brackets. The id is what the guide and a script match, never the text."""
+    label = 'WARNING' if problem_scope(problem) == ADVICE_SCOPE else 'PROBLEM'
+    problem_id = getattr(problem, 'id', None)
+    return f"  {label}  [{problem_id}] {problem}" if problem_id else f"  {label}  {problem}"
+
+
 def print_problems(problems: list[str]) -> None:
-    """PROBLEM lines, and advice as WARNING lines with the advice's id (stdout, like the problems)."""
+    """PROBLEM and WARNING (advice) lines with their ids, on stdout."""
     for problem in problems:
-        if problem_scope(problem) == ADVICE_SCOPE:
-            print(f"  WARNING  [{problem.id}] {problem}")
-        else:
-            print(f"  PROBLEM  {problem}")
+        print(problem_line(problem))
 
 
 def blocking_for_up(problems: list[str]) -> list[str]:
@@ -3253,7 +3258,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             blocking = blocking_for_up(check(site, running=False))
             if blocking:
                 for problem in blocking:
-                    print(f"  PROBLEM  {problem}")
+                    print(problem_line(problem))
                 _say("init: secrets and users are in place, but the new config was not applied: it is staged in "
                      "stack/staging/; fix the problems above, then `ant-stack check` and `ant-stack up`")
                 return 1
@@ -3298,7 +3303,7 @@ def cmd_up(args: argparse.Namespace) -> int:
         blocking = blocking_for_up(problems)
         if blocking:
             for problem in blocking:
-                print(f"  PROBLEM  {problem}")
+                print(problem_line(problem))
             _say("nothing applied: the running stack keeps its config (the new one is staged in stack/staging/)")
             return 1
         promote(site)
@@ -3483,21 +3488,30 @@ def image_space_warning(site: dict, include_ingest: bool = True, only_missing: b
 
 
 def old_image_tags(site: dict, include_ingest: bool = True) -> list[tuple[str, str]]:
-    """(ref, size) of local anthive-app and anthive-ingest tags that site.yaml does not name now."""
+    """(ref, size) of local anthive-app and anthive-ingest tags that site.yaml does not name now.
+
+    Left out: the current tags, every tag of the same image as a current tag
+    (`docker rmi` of such a tag frees nothing), `<none>` and every `:latest`
+    tag, which is never suggested for removal (the 2.53.0 scratch-site check
+    listed `anthive-app:latest`, the very image the site ran, as old)."""
     current = {image_ref(site, role) for role in ('app', 'ingest')}
     repositories = {image_ref(site, role).rsplit(':', 1)[0] for role in ('app', 'ingest')
                     if role == 'app' or include_ingest}
-    found: list[tuple[str, str]] = []
+    rows: list[tuple[str, str, str]] = []
     for repository in sorted(repositories):
-        result = subprocess.run(['docker', 'image', 'ls', repository, '--format', '{{.Repository}}:{{.Tag}}\t{{.Size}}'],
+        result = subprocess.run(['docker', 'image', 'ls', repository, '--no-trunc',
+                                 '--format', '{{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.ID}}'],
                                 capture_output=True, text=True)
         if result.returncode != 0:
             continue
         for line in result.stdout.splitlines():
-            ref, _, size = line.partition('\t')
-            if ref and ref not in current and not ref.endswith(':<none>'):
-                found.append((ref, size))
-    return found
+            ref, size, image_id = (line.split('\t') + ['', ''])[:3]
+            if ref:
+                rows.append((ref, size, image_id.strip().removeprefix('sha256:')))
+    current_ids = {image_id for ref, _size, image_id in rows if ref in current and image_id}
+    return [(ref, size) for ref, size, image_id in rows
+            if ref not in current and not ref.endswith((':<none>', ':latest'))
+            and not (image_id and image_id in current_ids)]
 
 
 def cmd_pull(args: argparse.Namespace) -> int:

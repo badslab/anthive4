@@ -238,6 +238,31 @@ def test_old_image_tags_lists_only_tags_the_site_does_not_name(tmp_path, ant_sta
     assert [ref.rsplit(':', 1)[1] for ref, _size in ant_stack.old_image_tags(site, include_ingest=False)] == ['2.47.1']
 
 
+def test_old_image_tags_skips_latest_and_tags_of_the_current_image(tmp_path, ant_stack, monkeypatch):
+    """2.53.0 scratch-site check: `:latest` with the current tag's image id was listed as old and in `docker rmi`."""
+    site = ant_stack.load_site(_write_site(tmp_path, s3=S3_ON, images={'tag': '2.53.0'}))
+    app, ingest = ant_stack.image_ref(site, 'app'), ant_stack.image_ref(site, 'ingest')
+    current_app, current_ingest, old_app = 'sha256:' + 'a' * 64, 'sha256:' + 'c' * 64, 'sha256:' + 'b' * 64
+    listing = {
+        app.rsplit(':', 1)[0]: [(app, current_app), (app.replace(':2.53.0', ':latest'), current_app),
+                                (app.replace(':2.53.0', ':stable'), current_app),
+                                (app.replace(':2.53.0', ':2.52.0'), old_app)],
+        ingest.rsplit(':', 1)[0]: [(ingest, current_ingest),
+                                   (ingest.replace(':2.53.0', ':latest'), 'sha256:' + 'd' * 64)],
+    }
+    commands: list = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        lines = [f'{ref}\t3.1GB\t{image_id}' for ref, image_id in listing[command[3]]]
+        return subprocess.CompletedProcess(command, 0, stdout='\n'.join(lines) + '\n', stderr='')
+
+    monkeypatch.setattr(ant_stack.subprocess, 'run', fake_run)
+    found = [ref for ref, _size in ant_stack.old_image_tags(site)]
+    assert found == [app.replace(':2.53.0', ':2.52.0')]            # never :latest, never an alias of the current image
+    assert all('--no-trunc' in command for command in commands)
+
+
 def test_pull_warns_lists_old_tags_and_removes_nothing(tmp_path, ant_stack, monkeypatch, capsys):
     site_path = _write_site(tmp_path, s3=S3_ON)
     _fake_docker(monkeypatch, ant_stack, free=5 * 10 ** 9)

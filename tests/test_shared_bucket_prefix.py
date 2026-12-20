@@ -359,6 +359,17 @@ def test_check_exits_zero_with_only_advice(ant_stack, capsys):
     assert ant_stack.failing_for_check([advice]) == []
 
 
+def test_problem_lines_carry_their_id_like_warnings(ant_stack, capsys):
+    """2.53.0 scratch-site check: the guide names problem ids (restricted_data_public, ...) that only WARNING
+    lines printed; PROBLEM lines now print `[id]` the same way (a plain str still has none)."""
+    problem = ant_stack.Problem('3 datasets under a restricted agreement are access: public',
+                                id='restricted_data_public')
+    ant_stack.print_problems([problem])
+    assert capsys.readouterr().out == ('  PROBLEM  [restricted_data_public] 3 datasets under a restricted '
+                                       'agreement are access: public\n')
+    assert ant_stack.problem_line('plain') == '  PROBLEM  plain'
+
+
 # ── s3.shared (doc/DESIGN_shared_bucket.md) ─────────────────────────────────────────────────────────
 
 def test_s3_shared_renders_into_every_config(ant_stack, tmp_path):
