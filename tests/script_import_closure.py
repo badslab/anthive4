@@ -197,6 +197,18 @@ class DiskS3:
         return {'Body': _Body(entry['body']), 'ETag': f'"{entry["etag"]}"', 'ContentLength': len(entry['body']),
                 'Metadata': entry['metadata']}
 
+    def download_file(self, Bucket: str, Key: str, Filename: str, Config: Any = None,  # noqa: N803
+                      Callback: Any = None) -> None:
+        """As boto3: a temporary file next to the target, renamed over it."""
+        body = self._entry(Bucket, Key)['body']
+        target = Path(Filename)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(target.name + '.partial-download')
+        partial.write_bytes(body)
+        os.replace(partial, target)
+        if Callback is not None:
+            Callback(len(body))
+
     def __getattr__(self, name: str):
         raise AssertionError(f'DiskS3 is read only: {name} called')
 

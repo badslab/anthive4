@@ -130,3 +130,171 @@ def test_include_copies_is_opt_in(ant_sync, monkeypatch, capsys):
     monkeypatch.setattr(ant_sync, '_STORAGE', None)
     assert ant_sync._maybe_pull_copies(args, None, Path('.'), False, {}, {'min_free_bytes': None}) == 1
     assert 'needs a storage: block' in capsys.readouterr().err and called == []
+
+
+# ── 2.54.1 release check: an owner change of a held file, unreadable buckets, the placed-marker ──────────────
+
+
+class _Refusing:
+    """A DiskS3 whose reads of one physical bucket are refused, as with a revoked or wrong read key."""
+
+    def __init__(self, inner, bucket: str, code: str = 'SignatureDoesNotMatch', calls=('list', 'head', 'get')):
+        self.inner, self.bucket, self.code, self.calls = inner, bucket, code, calls
+
+    def _refuse(self, bucket: str, call: str) -> None:
+        if bucket == self.bucket and call in self.calls:
+            from botocore.exceptions import ClientError
+            raise ClientError({'Error': {'Code': self.code, 'Message': 'refused'}}, call)
+
+    def get_paginator(self, name):
+        pages = self.inner.get_paginator(name)
+        outer = self
+
+        class Paginator:
+            def paginate(self, Bucket, Prefix=''):  # noqa: N803
+                outer._refuse(Bucket, 'list')
+                return pages.paginate(Bucket=Bucket, Prefix=Prefix)
+        return Paginator()
+
+    def head_object(self, Bucket, Key, **kwargs):  # noqa: N803
+        self._refuse(Bucket, 'head')
+        return self.inner.head_object(Bucket=Bucket, Key=Key)
+
+    def get_object(self, Bucket, Key, **kwargs):  # noqa: N803
+        self._refuse(Bucket, 'get')
+        return self.inner.get_object(Bucket=Bucket, Key=Key, **kwargs)
+
+    def download_file(self, Bucket, Key, Filename, **kwargs):  # noqa: N803
+        self._refuse(Bucket, 'get')
+        return self.inner.download_file(Bucket, Key, Filename, **kwargs)
+
+
+def _run_pull(ant_sync, monkeypatch, config_path, client, *flags):
+    """``ant sync pull --include-duckdb --no-library --no-artefacts FLAGS`` in this process with ``client``."""
+    import sys
+    monkeypatch.setenv('ANTHIVE_CONFIG', str(config_path))
+    for name in ('ANTHIVE_H5ADSTORE', 'ANTHIVE_STATE_DIR', 'ANTHIVE_API_URL', 'ANTHIVE_SHARE_STATUS_FILE'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(ant_sync, '_s3_client', lambda s3_cfg: client)
+    monkeypatch.setattr(sys, 'argv', ['ant-sync', 'pull', '--include-duckdb', '--no-library', '--no-artefacts',
+                                      *flags])
+    ant_sync._LISTING['failed'] = {}
+    ant_sync._RESCAN['unconfirmed'] = False
+    try:
+        ant_sync.main()
+    except SystemExit as stop:
+        return stop.code or 0
+    return 0
+
+
+@pytest.fixture
+def keyless(tmp_path):
+    """The closure test's world (owner bucket part, the reader's own bucket mine, a copy of PartG/ds) plus an own
+    collection Mine whose h5ad is in bucket mine."""
+    from script_import_closure import DiskS3
+    from test_script_import_closure import _copy, _world
+    world, config_path = _world(tmp_path)
+    _copy(world)
+    mine = world / 'reader' / 'Mine'
+    mine.mkdir()
+    (mine / 'index.md').write_text('---\ngroup: Mine\ngroup_id: MI\nbucket: mine\n---\n')
+    (mine / 'own.md').write_text('---\nid: OWN\ntitle: Own\nversion: 1.0.0\n---\n')
+    s3 = DiskS3(world / 's3')
+    s3.put('mine-phys', 'Mine/own.h5ad', b'own h5ad bytes')
+    return world, config_path, s3
+
+
+def test_an_owner_change_of_a_held_file_is_advice_and_keeps_the_file(ant_sync, keyless, monkeypatch, capsys):
+    world, config_path, s3 = keyless
+    assert _run_pull(ant_sync, monkeypatch, config_path, s3, '--include-copies') == 0
+    held = (world / 'reader' / 'PartG' / 'ds.duckdb').read_bytes()
+    capsys.readouterr()
+    s3.put('part-phys', 'PartG/ds.duckdb', b'duckdb v2 at the owner', {'sha256': 'f' * 64})
+    assert _run_pull(ant_sync, monkeypatch, config_path, s3, '--include-copies') == 0
+    out = capsys.readouterr().out
+    assert '[CHANGED] PartG/ds.duckdb: the owner changed it since the copy' in out
+    assert 'the copy keeps its file; run `ant share copy --update PG/DS --from <owner checkout>`' in out
+    assert 'changed at the owner=1' in out and 'failed=0' in out and 'DOWNLOAD' not in out
+    assert (world / 'reader' / 'PartG' / 'ds.duckdb').read_bytes() == held
+
+
+def test_a_head_error_on_a_held_file_is_an_error_and_keeps_the_file(ant_sync, keyless, monkeypatch, capsys):
+    world, config_path, s3 = keyless
+    assert _run_pull(ant_sync, monkeypatch, config_path, s3, '--include-copies') == 0
+    held = {name: (world / 'reader' / 'PartG' / name).read_bytes() for name in ('ds.duckdb', 'ds.h5ad')}
+    capsys.readouterr()
+    refusing = _Refusing(s3, 'part-phys', code='AccessDenied', calls=('head',))
+    assert _run_pull(ant_sync, monkeypatch, config_path, refusing, '--include-copies') == 1
+    out = capsys.readouterr().out
+    assert ("[ERROR] PartG/ds.duckdb (from site part-site, bucket part): cannot check the owner's object "
+            "(forbidden, ClientError); the local file is kept") in out
+    assert held == {name: (world / 'reader' / 'PartG' / name).read_bytes() for name in held}
+
+
+@pytest.mark.parametrize('code', ['SignatureDoesNotMatch', 'AccessDenied', 'InvalidAccessKeyId'])
+def test_an_unreadable_bucket_is_skipped_and_the_own_data_still_pulled(ant_sync, keyless, monkeypatch, capsys,
+                                                                       code):
+    world, config_path, s3 = keyless
+    refusing = _Refusing(s3, 'part-phys', code=code)
+    assert _run_pull(ant_sync, monkeypatch, config_path, refusing, '--include-copies') == 1
+    captured = capsys.readouterr()
+    assert f'[ERROR] bucket part: cannot list it, forbidden ({code}); skipped' in captured.err
+    assert 'Traceback' not in captured.err
+    assert (world / 'reader' / 'Mine' / 'own.h5ad').read_bytes() == b'own h5ad bytes'
+    assert '1 bucket(s) could not be listed and were skipped: part (forbidden' in captured.err
+
+
+def test_an_endpoint_that_does_not_answer_is_skipped_too(ant_sync, keyless, monkeypatch, capsys):
+    from botocore.exceptions import EndpointConnectionError
+    world, config_path, s3 = keyless
+
+    class Down(_Refusing):
+        def _refuse(self, bucket, call):
+            if bucket == self.bucket:
+                raise EndpointConnectionError(endpoint_url='http://127.0.0.1:9')
+    assert _run_pull(ant_sync, monkeypatch, config_path, Down(s3, 'part-phys')) == 1
+    captured = capsys.readouterr()
+    assert '[ERROR] bucket part: cannot list it, unreachable (EndpointConnectionError); skipped' in captured.err
+    assert (world / 'reader' / 'Mine' / 'own.h5ad').exists()
+
+
+def test_a_read_only_bucket_no_collection_names_is_not_listed(ant_sync, keyless, monkeypatch, capsys):
+    import shutil
+    world, config_path, s3 = keyless
+    shutil.rmtree(world / 'reader' / 'PartG')            # no collection names bucket part any more
+    assert _run_pull(ant_sync, monkeypatch, config_path, _Refusing(s3, 'part-phys')) == 0
+    assert 'bucket part' not in capsys.readouterr().err
+    assert (world / 'reader' / 'Mine' / 'own.h5ad').exists()
+
+
+def test_other_commands_still_stop_on_an_unreadable_bucket(ant_sync, keyless, monkeypatch):
+    from botocore.exceptions import ClientError
+
+    import storage
+    world, config_path, s3 = keyless
+    monkeypatch.setenv('ANTHIVE_CONFIG', str(config_path))
+    import config
+    monkeypatch.setattr(ant_sync, '_STORAGE', storage.from_config(config.load_config(), world / 'reader'))
+    assert ant_sync._LISTING['skip_unreadable'] is False
+    with pytest.raises(ClientError):
+        list(ant_sync._listed(_Refusing(s3, 'part-phys'), 'x', ''))
+
+
+def test_the_placed_marker_is_written_only_when_the_rescan_was_not_confirmed(ant_sync, keyless, monkeypatch,
+                                                                              capsys):
+    world, config_path, s3 = keyless
+    marker = world / 'restart-api'
+    flags = ('--include-copies', '--placed-marker', str(marker))
+    assert _run_pull(ant_sync, monkeypatch, config_path, s3, *flags, '--dry-run') == 0
+    assert not marker.exists()
+    assert _run_pull(ant_sync, monkeypatch, config_path, s3, *flags) == 0
+    assert 'ant-serve catalog refresh: skipped' in capsys.readouterr().out
+    assert marker.is_file() and 'did not rescan' in marker.read_text()
+    marker.unlink()
+    assert _run_pull(ant_sync, monkeypatch, config_path, s3, *flags) == 0
+    assert not marker.exists()                                       # nothing placed: no restart needed
+    (world / 'reader' / 'PartG' / 'ds.duckdb').unlink()
+    monkeypatch.setattr(ant_sync, '_admin_post', lambda url, path, timeout=120.0: 200)
+    assert _run_pull(ant_sync, monkeypatch, config_path, s3, *flags) == 0
+    assert 'placed=1' in capsys.readouterr().out
+    assert not marker.exists()                                       # the api rescanned: no restart needed

@@ -133,9 +133,12 @@ def test_an_owner_change_is_refused_until_the_copy_is_updated(buckets):
     part.push()
     before = _owner_objects(world, part)
 
-    # the local files are still the ones the source block records: nothing to do (ant share status warns)
+    # the local files are still the ones the source block records: kept, and the pull says the owner changed
+    # the duckdb (advice, exit 0; ant share status warns too)
     kept = _pull(reader, '--include-copies')
     assert 'up to date=2' in kept.stdout and 'DOWNLOAD' not in kept.stdout and 'UPDATE' not in kept.stdout
+    assert '[CHANGED] PartG/ds.duckdb: the owner changed it since the copy' in kept.stdout
+    assert '[CHANGED] PartG/ds.h5ad' not in kept.stdout and 'changed at the owner=1' in kept.stdout
     assert (reader.store / 'PartG' / 'ds.duckdb').read_bytes() == old_duckdb
 
     # the reader takes the owner's new metadata; the pull then replaces the file by rename

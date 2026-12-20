@@ -229,9 +229,21 @@ def _listed(client, bucket: str, prefix: str, foreign: Optional[Dict[str, int]] 
             for obj in page.get('Contents', []):
                 yield _rel_from_s3_key(obj['Key'], prefix), obj
         return
+    named_by_collections = _named_by_collections()
     for name in sorted(_STORAGE.buckets):
         named = _STORAGE.buckets[name]
-        for page in paginator.paginate(Bucket=named.bucket, Prefix=named.prefix):
+        if not named.writable and name != _STORAGE.default_name and name not in named_by_collections:
+            continue            # a read-only bucket no collection here names: none of its keys would be kept
+        try:
+            pages = list(paginator.paginate(Bucket=named.bucket, Prefix=named.prefix))
+        except Exception as exc:  # noqa: BLE001 - classified below; anything else is raised again
+            if not _LISTING['skip_unreadable'] or not _is_bucket_read_error(exc):
+                raise
+            reason = f'{share_lib.classify_error(exc)} ({_error_text(exc)})'
+            print(f'[ERROR] bucket {name}: cannot list it, {reason}; skipped', file=sys.stderr)
+            _LISTING['failed'][name] = reason
+            continue
+        for page in pages:
             for obj in page.get('Contents', []):
                 owner = _STORAGE.resolve_key(named.bucket, obj['Key'])
                 if owner is None or owner.name != name:
@@ -246,6 +258,34 @@ def _listed(client, bucket: str, prefix: str, foreign: Optional[Dict[str, int]] 
                     _note_foreign(foreign, rel)
                     continue
                 yield rel, obj
+
+
+#: ``pull`` sets ``skip_unreadable``: a named bucket whose listing fails with a read error (a revoked or wrong
+#: key, a refused signature, an endpoint that does not answer) is reported and skipped, so one bad read key of
+#: another site's bucket does not stop the pull of this site's own data; ``failed`` holds {bucket: reason} and
+#: makes the run exit 1. Other commands still stop on such an error.
+_LISTING: Dict[str, object] = {'skip_unreadable': False, 'failed': {}}
+
+
+def _is_bucket_read_error(exc: BaseException) -> bool:
+    """An S3 answer refusing the read (botocore ClientError) or a failure to reach or sign for the endpoint
+    (BotoCoreError: endpoint, connection, timeout, credentials). Programming errors are not."""
+    from botocore.exceptions import BotoCoreError, ClientError  # noqa: PLC0415
+    return isinstance(exc, (ClientError, BotoCoreError)) or hasattr(exc, 'response')
+
+
+def _error_text(exc: BaseException) -> str:
+    """One short line for an S3 error: the error code when the answer has one, else the exception type."""
+    code = ((getattr(exc, 'response', None) or {}).get('Error') or {}).get('Code')
+    return str(code) if code else type(exc).__name__
+
+
+def _named_by_collections() -> Set[str]:
+    """The bucket names the collections of the local store name (``bucket:``, else the default bucket)."""
+    try:
+        return set(_STORAGE.collections_by_bucket())
+    except storage_lib.StorageError:
+        return set(_STORAGE.buckets)
 
 
 def _in_store_namespace(rel: str, local_root: Path) -> bool:
@@ -1181,12 +1221,35 @@ def _copy_files(client, named, stem: str) -> Dict[str, Tuple[str, dict]]:
 COPY_FILE_ORDER = ('duckdb', 'h5ad', 'sidecar')
 
 
+def _owner_changed(client, named, rel: str, expected: Dict[str, str], label: str, source: dict, stem: str,
+                   counts: Dict[str, int]) -> int:
+    """One HEAD of the owner's object behind a local file that matches the copy's ``source:`` block. Returns 1 and
+    prints ``[CHANGED]`` (advice: the copy keeps its file, the exit status is not affected) when the owner's object
+    is no longer the one the copy recorded. A HEAD that fails is an ``[ERROR]`` counted in ``counts['failures']``;
+    the local file is never touched here."""
+    try:
+        info = share_lib.head_info(client, named.bucket, named.key(rel))
+    except Exception as exc:  # noqa: BLE001 - reported like the other per-copy read errors
+        print(f"  [ERROR] {label}: cannot check the owner's object ({share_lib.classify_error(exc)}, "
+              f"{type(exc).__name__}); the local file is kept")
+        counts['failures'] += 1
+        return 0
+    matches, why = _object_matches(expected, info)
+    if matches:
+        return 0
+    print(f"  [CHANGED] {rel}: the owner changed it since the copy ({why}); the copy keeps its file; run "
+          f"`ant share copy --update {source.get('db_id') or stem} --from <owner checkout>`")
+    return 1
+
+
 def _pull_one_copy(client, data_folder: Path, stem: str, source: dict, named, files: Dict[str, Tuple[str, dict]],
                    records_path: Path, records: dict, dry_run: bool, api_url: str,
                    min_free_bytes: Optional[int], overwritten: list) -> Dict[str, int]:
-    """The files of one copied dataset, duckdb first (see :func:`_pull_copies`). Returns counts
-    ``{placed, current, failures, duckdb_placed}``."""
-    counts = {'placed': 0, 'current': 0, 'failures': 0, 'duckdb_placed': 0}
+    """The files of one copied dataset, duckdb first (see :func:`_pull_copies`). A local file that matches the
+    source block is kept, and one HEAD of the owner's object says whether the owner changed it since the copy
+    (``[CHANGED]``, advice only, :func:`_owner_changed`). Returns counts
+    ``{placed, current, changed, failures, duckdb_placed}``."""
+    counts = {'placed': 0, 'current': 0, 'changed': 0, 'failures': 0, 'duckdb_placed': 0}
     owner, bucket_name = source.get('site') or '?', named.name
     dataset_records = dict(records.get(stem) or {})
     duckdb_ok = False
@@ -1207,16 +1270,14 @@ def _pull_one_copy(client, data_folder: Path, stem: str, source: dict, named, fi
                 if local.exists() and (not counts['duckdb_placed']
                                        or _same_content(local, obj.get('ETag')) is not False):
                     continue
-            elif _local_record_current(local, dataset_records.get(kind), expected):
-                counts['current'] += 1
-                duckdb_ok = duckdb_ok or kind == 'duckdb'
-                continue
-            elif local.exists() and _file_matches(local, expected)[0]:
-                if not dry_run:
+            elif (_local_record_current(local, dataset_records.get(kind), expected)
+                  or (local.exists() and _file_matches(local, expected)[0])):
+                if not dry_run and not _local_record_current(local, dataset_records.get(kind), expected):
                     dataset_records[kind] = _record_for(local, expected)
                     records[stem] = dataset_records
                 counts['current'] += 1
                 duckdb_ok = duckdb_ok or kind == 'duckdb'
+                counts['changed'] += _owner_changed(client, named, rel, expected, label, source, stem, counts)
                 continue
             info = share_lib.head_info(client, named.bucket, named.key(rel))
             matches, why = _object_matches(expected, info)
@@ -1272,12 +1333,13 @@ def _pull_copies(client, data_folder: Path, copied: Set[str], filter_pattern: Op
     placed: it is reported with the advice ``ant share copy --update`` and counts as a failure. The other files
     of a dataset wait for its duckdb; sidecars (layer, DE and score parquets) have no record in the source block
     and come only with a duckdb that matched it, checked against their own ETag. A local file that differs from
-    the source block (the copy was updated) is pulled again. Read calls only: nothing is written to any bucket.
-    Returns the number of failures (the caller exits 1)."""
+    the source block (the copy was updated) is pulled again. A local file that matches it is kept, and when the
+    owner's object has changed since the copy the pull prints ``[CHANGED]`` as advice (not a failure). Read calls
+    only: nothing is written to any bucket. Returns the number of failures (the caller exits 1)."""
     import urllib.parse  # noqa: PLC0415
     records_path = _copy_records_path()
     records = _load_copy_records(records_path)
-    totals = {'placed': 0, 'current': 0, 'failures': 0, 'duckdb_placed': 0}
+    totals = {'placed': 0, 'current': 0, 'changed': 0, 'failures': 0, 'duckdb_placed': 0}
     overwritten: list = []
     print("\nCopied datasets (--include-copies): data from the owner's bucket, checked against the source block")
     try:
@@ -1314,11 +1376,10 @@ def _pull_copies(client, data_folder: Path, copied: Set[str], filter_pattern: Op
             for db_id in overwritten:
                 _admin_post(api_url, f"/admin/restore/{urllib.parse.quote(db_id, safe='/')}")
             if totals['duckdb_placed']:
-                status = _admin_post(api_url, "/admin/rescan", timeout=600)
-                print("ant-serve catalog refresh: "
-                      + ("ok" if status == 200 else f"skipped (ant-serve not reachable / status={status})"))
+                _rescan(api_url)
     print(f"Copies: {'would place' if dry_run else 'placed'}={totals['placed']} file(s)  "
-          f"up to date={totals['current']}  failed={totals['failures']}")
+          f"up to date={totals['current']}  changed at the owner={totals['changed']}  "
+          f"failed={totals['failures']}")
     return totals['failures']
 
 
@@ -1774,6 +1835,35 @@ def _admin_post(base_url: str, path: str, timeout: float = 120.0):
         return None                # server down / unreachable — fine
 
 
+#: Whether this run placed or removed a served file and ant-serve did not confirm the rescan (a keyless host has
+#: no route to the api, an api that is down): ``--placed-marker`` then writes its file.
+_RESCAN = {'unconfirmed': False}
+
+
+def _rescan(api_url: str) -> None:
+    """Ask ant-serve to rescan the catalogue after this run placed, replaced or evicted a served file; remember
+    when it did not answer 200 (for ``--placed-marker``)."""
+    status = _admin_post(api_url, "/admin/rescan", timeout=600)
+    if status != 200:
+        _RESCAN['unconfirmed'] = True
+    print("ant-serve catalog refresh: "
+          + ("ok" if status == 200 else f"skipped (ant-serve not reachable / status={status})"))
+
+
+def _write_placed_marker(args) -> None:
+    """``pull --placed-marker FILE``: write FILE when the pull changed a served file and the rescan was skipped or
+    failed, so a cron job can restart the api only then (doc/DEPLOY_CONTAINERS.md, "Keyless containers"). The file
+    is never removed here: whoever restarts the api removes it. Not in a dry run."""
+    target = getattr(args, 'placed_marker', None)
+    if not target or getattr(args, 'dry_run', False) or not _RESCAN['unconfirmed']:
+        return
+    import datetime  # noqa: PLC0415
+    from durable_io import durable_write_text  # noqa: PLC0415
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    durable_write_text(Path(target), f'{stamp} ant-sync pull placed files; ant-serve did not rescan\n')
+    print(f'Placed-marker written: {target} (restart the api, then remove it)')
+
+
 def _db_id_from_rel(rel: str) -> str:
     return rel[:-len('.duckdb')] if rel.endswith('.duckdb') else rel
 
@@ -1984,10 +2074,7 @@ def _run_priority(args, policy: dict, s3_cfg: dict, data_folder: Path, *,
             import urllib.parse
             for db_id in overwritten_ids:
                 _admin_post(api_url, f"/admin/restore/{urllib.parse.quote(db_id, safe='/')}")
-            status = _admin_post(api_url, "/admin/rescan", timeout=600)
-            print("ant-serve catalog refresh: "
-                  + ("ok" if status == 200
-                     else f"skipped (ant-serve not reachable / status={status})"))
+            _rescan(api_url)
 
     print(f"\nDone.  pulled={pulled} file(s)  realigned={touched}  "
           f"evicted={evicted} dataset(s) ({_fmt_size(freed)})")
@@ -2263,9 +2350,7 @@ def cmd_pull(args, s3_cfg: dict, data_folder: Path) -> int:
             import urllib.parse
             for db_id in overwritten_ids:
                 _admin_post(api_url, f"/admin/restore/{urllib.parse.quote(db_id, safe='/')}")
-            status = _admin_post(api_url, "/admin/rescan", timeout=600)
-            print("ant-serve catalog refresh: "
-                  + ("ok" if status == 200 else f"skipped (ant-serve not reachable / status={status})"))
+            _rescan(api_url)
 
     _print_uncatalogued(uncatalogued, inactive, data_folder)
     print()
@@ -2616,9 +2701,18 @@ def main() -> None:
               ".duckdb, the .h5ad and their sidecars, from the OWNER's bucket named in source.bucket (this "
               "config's storage: block must name it, a read key is enough). Each duckdb and h5ad is checked "
               "against the source block; one the owner changed since the copy is not placed, is reported "
-              "(run `ant share copy --update`) and makes the pull exit 1. For a site whose containers read no "
+              "(run `ant share copy --update`) and makes the pull exit 1. A file this site already holds and "
+              "that still matches the source block is kept; when the owner changed it since, the pull says "
+              "[CHANGED] (advice, exit status unaffected). For a site whose containers read no "
               "bucket (doc/DEPLOY_CONTAINERS.md, \"Keyless containers\"). Copies are pulled whole, outside the "
               "sync_policy budget."),
+    )
+    pull_sub.add_argument(
+        '--placed-marker', default=None, metavar='FILE',
+        help=("Write FILE when this pull placed, replaced or evicted a served file (a .duckdb) and ant-serve did "
+              "not confirm the catalogue rescan (no route to the api, as on a keyless host, or the api is down). "
+              "A cron job then restarts the api only when FILE exists and removes it; ant-sync never removes it. "
+              "Not written in a dry run."),
     )
     pull_sub.add_argument(
         '--artefacts', default=None, metavar='PATTERN',
@@ -2705,12 +2799,22 @@ def main() -> None:
             if args.command == 'push':
                 cmd_push(args, s3_cfg, data_folder)
             else:
-                copy_failures = cmd_pull(args, s3_cfg, data_folder) or 0
+                _LISTING['skip_unreadable'] = True
+                try:
+                    copy_failures = cmd_pull(args, s3_cfg, data_folder) or 0
+                finally:
+                    _write_placed_marker(args)      # also after a pull that failed half-way
         if not args.no_library:
             _sync_library(args, s3_cfg, push=(args.command == 'push'))
+        unreadable = _LISTING['failed']
+        if unreadable:
+            print(f"Error: {len(unreadable)} bucket(s) could not be listed and were skipped: "
+                  f"{', '.join(f'{name} ({reason})' for name, reason in sorted(unreadable.items()))}",
+                  file=sys.stderr)
         if copy_failures:
             print(f'Error: {copy_failures} file(s) of copied datasets were not placed (see REFUSED and ERROR '
                   f'above)', file=sys.stderr)
+        if unreadable or copy_failures:
             sys.exit(1)
     elif args.command == 'library':
         sys.exit(1 if _sync_library(args, s3_cfg) else 0)
