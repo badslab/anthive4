@@ -48,7 +48,7 @@ def _world(tmp_path: Path) -> tuple[Path, Path]:
     endpoint = 'http://127.0.0.1:9'          # never contacted: every client is the DiskS3
     bucket = {'endpoint': endpoint, 'region': 'us-east-1', 'access_key_id': 'K', 'secret_access_key': 'S'}
     cfg = {'h5adstore': str(tmp_path / 'reader'), 'state_dir': str(tmp_path / 'state'),
-           'tmp_dir': str(tmp_path / 'tmp'), 'datasets_deposit_site_id': 'read-site', 'api_url': endpoint,
+           'tmp_dir': str(tmp_path / 'tmp'), 'datasets_deposit_site_id': 'read-site', 'api_url': 'off',
            'storage': {'default_bucket': 'mine', 'buckets': {
                'mine': {**bucket, 'bucket': 'mine-phys'}, 'part': {**bucket, 'bucket': 'part-phys', 'mode': 'ro'}}}}
     config_path = tmp_path / 'host-anthive.yaml'
@@ -113,6 +113,9 @@ def test_ant_sync_pull_include_copies_stays_in_its_header(tmp_path):
     assert result['results'] == {'pull': 0, 'pull_again': 0}, result['stderr']
     assert (world / 'reader' / 'PartG' / 'ds.duckdb').read_bytes() == DUCKDB
     assert (world / 'reader' / 'PartG' / 'ds.h5ad').read_bytes() == H5AD
+    # the guide's host config (api_url: off): no call, no secret, one line per run
+    assert 'ant-serve catalog refresh: skipped (api_url is off)' in result['stderr']
+    assert 'ant-serve: api_url is off, no rescan/release asked' in result['stderr']
 
 
 def test_ant_storage_status_and_check_stay_in_their_header(tmp_path):

@@ -241,7 +241,16 @@ def test_an_unreadable_bucket_is_skipped_and_the_own_data_still_pulled(ant_sync,
     assert f'[ERROR] bucket part: cannot list it, forbidden ({code}); skipped' in captured.err
     assert 'Traceback' not in captured.err
     assert (world / 'reader' / 'Mine' / 'own.h5ad').read_bytes() == b'own h5ad bytes'
-    assert '1 bucket(s) could not be listed and were skipped: part (forbidden' in captured.err
+    assert 'Error: 1 bucket(s) could not be listed (part: forbidden' in captured.err
+
+
+def test_the_failure_line_counts_buckets_and_files_apart(ant_sync):
+    assert ant_sync._failure_line({}, 0) == ''
+    assert ant_sync._failure_line({}, 2) == ('Error: 2 file(s) of copied datasets not placed (see REFUSED and '
+                                             'ERROR above)')
+    assert ant_sync._failure_line({'part': 'forbidden (AccessDenied)', 'ext': 'unreachable'}, 3) == (
+        'Error: 2 bucket(s) could not be listed (ext: unreachable, part: forbidden (AccessDenied)), '
+        '3 file(s) of copied datasets not placed (see REFUSED and ERROR above)')
 
 
 def test_an_endpoint_that_does_not_answer_is_skipped_too(ant_sync, keyless, monkeypatch, capsys):

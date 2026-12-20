@@ -752,6 +752,8 @@ def _resolve_ant_serve_url(args: argparse.Namespace) -> Optional[str]:
 
 def _run_rescan(api_url: str) -> int:
     import urllib.request
+    if not __import__('config').api_call_allowed(api_url, 'rescan'):
+        return 0
     request = urllib.request.Request(
         f"{api_url.rstrip('/')}/admin/rescan", method='POST',
         headers=__import__('config').internal_auth_headers(),

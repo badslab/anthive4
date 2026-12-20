@@ -90,6 +90,8 @@ def post_ant_serve(base_url: str, path: str, timeout: float = 45.0) -> Dict[str,
     """POST to ant-serve. Raises AntServeUnreachable only when nothing is listening;
     an HTTP error response (the server IS running) raises DropIndexError."""
     url = base_url.rstrip('/') + '/' + path.lstrip('/')
+    if not __import__('config').api_call_allowed(base_url, 'release/restore'):
+        raise AntServeUnreachable(url)      # api_url: off, this host has no api (one line said so)
     request = urllib.request.Request(url, method='POST', headers={'Content-Length': '0', **__import__('config').internal_auth_headers()})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -189,16 +191,13 @@ def db_id_for(duckdb_path: Path) -> Optional[str]:
 
 
 def resolve_ant_serve_url(args: argparse.Namespace) -> Optional[str]:
-    """Same convention as ant-score: CLI override, else anthive.yaml host/port."""
+    """Same convention as ant-score: CLI override, else config.get_api_url."""
     if args.no_coordinate:
         return None
     if args.api_url:
         return args.api_url.rstrip('/')
-    from config import get_config  # noqa: PLC0415
-    config = get_config()
-    host = config.get('rest_api_host', 'localhost')
-    port = config.get('rest_api_port', 8080)
-    return f'http://{host}:{port}/api/'
+    from config import get_api_url, get_config  # noqa: PLC0415
+    return f'{get_api_url(get_config())}/api/'
 
 
 def _pid_alive(pid: int) -> bool:

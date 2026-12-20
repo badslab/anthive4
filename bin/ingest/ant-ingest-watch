@@ -293,6 +293,9 @@ def build(args: argparse.Namespace):
     if not s3_cfg.get('bucket'):
         sys.exit('ERROR: no s3.bucket in anthive.yaml')
     api_url = args.api_url or settings.get('api_url') or config.get_api_url(cfg)
+    if config.is_api_off_url(api_url) or str(api_url).strip().lower() in config.API_URL_OFF_WORDS:
+        sys.exit('ERROR: api_url is off: the watcher publishes to a running ant-serve and needs its api '
+                 '(release, rescan, served check). Run it where the api is reachable.')
     client, list_client, incoming_bucket = s3_clients(cfg, settings, s3_cfg, store_root)
     import storage as storage_lib  # noqa: PLC0415
     site_storage = storage_lib.from_config(cfg, store_root)

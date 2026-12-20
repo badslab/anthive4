@@ -709,6 +709,8 @@ def _rebuild_module_variability_if_stale(
     status = _admin_post(api_url, '/module-variability/rescan', timeout=30)
     if status in (200, 204):
         print('ant-serve module_variability rescan: ok')
+    elif status == API_OFF:
+        print('ant-serve module_variability rescan: skipped (api_url is off; file will still upload)')
     elif status is None:
         print('ant-serve module_variability rescan: skipped '
               '(server unreachable — file will still upload)')
@@ -1816,23 +1818,50 @@ def _ant_serve_url(cfg: dict) -> str:
     return url
 
 
+#: What ``_admin_post`` returns when ``api_url`` is off: no request was made (``config.api_call_allowed``).
+API_OFF = 'off'
+_REFUSED_WARNED = {'done': False}
+
+
 def _admin_post(base_url: str, path: str, timeout: float = 120.0):
     """Best-effort POST to an ant-serve /admin endpoint.
 
-    Returns the HTTP status (int) or None if ant-serve is unreachable. Never
-    raises — the sync must proceed even when the server is down (in which case
-    no handles are held, so there is nothing to coordinate anyway).
+    Returns the HTTP status (int), None if ant-serve is unreachable, or ``API_OFF`` when ``api_url`` is off (no
+    request, no secret sent). Never raises: the sync must proceed even when the server is down (in which case
+    no handles are held, so there is nothing to coordinate anyway). A 401 or 403 means the api was reached and
+    refused the internal secret: warned about once, because then nothing ant-sync asks will happen.
     """
     import urllib.request
     import urllib.error
+    import config as config_module  # noqa: PLC0415
+    if not config_module.api_call_allowed(base_url, 'rescan/release'):
+        return API_OFF
     try:
-        req = urllib.request.Request(base_url + path, method='POST', headers=__import__('config').internal_auth_headers())
+        req = urllib.request.Request(base_url + path, method='POST', headers=config_module.internal_auth_headers())
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status
     except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403) and not _REFUSED_WARNED['done']:
+            _REFUSED_WARNED['done'] = True
+            print(f"WARNING: the api at {base_url} refused the internal secret (HTTP {exc.code}): no release, "
+                  f"restore or rescan happens. Check the internal secret, or set api_url: off on a host "
+                  f"with no api", file=sys.stderr)
         return exc.code            # e.g. 404 (db not in the catalog) — fine
     except Exception:
         return None                # server down / unreachable — fine
+
+
+def _rescan_outcome(api_url: str, status) -> str:
+    """One phrase for the summary: ok, api off, not reachable, refused the secret, or another HTTP status."""
+    if status == 200:
+        return 'ok'
+    if status == API_OFF:
+        return 'skipped (api_url is off)'
+    if status is None:
+        return f'skipped (ant-serve not reachable at {api_url})'
+    if status in (401, 403):
+        return f'WARNING: the api at {api_url} refused the internal secret (HTTP {status}); not refreshed'
+    return f'failed (HTTP {status})'
 
 
 #: Whether this run placed or removed a served file and ant-serve did not confirm the rescan (a keyless host has
@@ -1846,8 +1875,20 @@ def _rescan(api_url: str) -> None:
     status = _admin_post(api_url, "/admin/rescan", timeout=600)
     if status != 200:
         _RESCAN['unconfirmed'] = True
-    print("ant-serve catalog refresh: "
-          + ("ok" if status == 200 else f"skipped (ant-serve not reachable / status={status})"))
+    print("ant-serve catalog refresh: " + _rescan_outcome(api_url, status))
+
+
+def _failure_line(unreadable: dict, copy_failures: int) -> str:
+    """The one ``Error:`` line of a pull that exits 1: buckets that could not be listed and files of copied
+    datasets not placed, counted apart (``1 bucket(s) could not be listed (b: reason), 2 file(s) ...``); '' when
+    neither happened."""
+    parts = []
+    if unreadable:
+        names = ', '.join(f'{name}: {reason}' for name, reason in sorted(unreadable.items()))
+        parts.append(f'{len(unreadable)} bucket(s) could not be listed ({names})')
+    if copy_failures:
+        parts.append(f'{copy_failures} file(s) of copied datasets not placed (see REFUSED and ERROR above)')
+    return f"Error: {', '.join(parts)}" if parts else ''
 
 
 def _write_placed_marker(args) -> None:
@@ -2806,15 +2847,10 @@ def main() -> None:
                     _write_placed_marker(args)      # also after a pull that failed half-way
         if not args.no_library:
             _sync_library(args, s3_cfg, push=(args.command == 'push'))
-        unreadable = _LISTING['failed']
-        if unreadable:
-            print(f"Error: {len(unreadable)} bucket(s) could not be listed and were skipped: "
-                  f"{', '.join(f'{name} ({reason})' for name, reason in sorted(unreadable.items()))}",
-                  file=sys.stderr)
-        if copy_failures:
-            print(f'Error: {copy_failures} file(s) of copied datasets were not placed (see REFUSED and ERROR '
-                  f'above)', file=sys.stderr)
-        if unreadable or copy_failures:
+        line = _failure_line(_LISTING['failed'], copy_failures)
+        if line:
+            sys.stdout.flush()      # the summary above first, then the error, also when both go to one log
+            print(line, file=sys.stderr)
             sys.exit(1)
     elif args.command == 'library':
         sys.exit(1 if _sync_library(args, s3_cfg) else 0)

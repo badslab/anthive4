@@ -992,6 +992,10 @@ def _de_study_id_from_basename(basename: str) -> str:
 
 
 def cmd_run(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
+    if anthive_config.api_url_off():
+        _err('api_url is off: ant-ingest publishes to a running ant-serve and needs its api '
+             '(release, rescan, served check). Run it where the api is reachable.')
+        return 2
     client = _s3_client(s3_cfg)
     bucket = s3_cfg['bucket']
 

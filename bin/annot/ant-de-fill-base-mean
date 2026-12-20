@@ -68,6 +68,8 @@ def _post_ant_serve(url: str, db_id: str, action: str) -> None:
     """release / restore the duckdb against ant-serve, swallowing failures
     when --no-coordinate or the server isn't reachable."""
     full = url.rstrip('/') + f'/admin/{action}/{db_id}'
+    if not __import__('config').api_call_allowed(url, 'release/restore'):
+        return
     try:
         r = requests.post(full, timeout=5, auth=_auth_for_url(url),
                           headers=__import__('config').internal_auth_headers())

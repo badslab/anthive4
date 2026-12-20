@@ -445,9 +445,12 @@ duckdb_temp_directory: null
 # Env: ANTHIVE_CONVERT_STAGING_DIR.
 convert_staging_dir: null
 
-# Base URL tools (ant-score, ant-convert, fleet scorers) use to reach
-# ant-serve for the release/restore handshake. null =
-# http://localhost:<rest_api_port>. Env: ANTHIVE_API_URL.
+# Base URL tools (ant-score, ant-convert, fleet scorers, ant-sync) use to
+# reach ant-serve for the release/restore handshake and rescans, sending the
+# internal secret. null = http://localhost:<rest_api_port> (a tool warns once
+# when it sends the secret to that default). off (or none) = this host has no
+# api: no tool calls it or sends the secret (a keyless site's host config, a
+# batch node). Env: ANTHIVE_API_URL (also takes off).
 api_url: null
 
 # Do duckdb writers coordinate with a running ant-serve?

@@ -80,7 +80,9 @@ def _ant_serve_url(cfg: dict) -> str:
 
 
 def _admin_post(base_url: str, path: str, timeout: float = 120.0) -> Optional[int]:
-    """POST to an ant-serve /admin endpoint. Returns HTTP status or None on error."""
+    """POST to an ant-serve /admin endpoint. Returns HTTP status or None on error (and with api_url off)."""
+    if not __import__('config').api_call_allowed(base_url, 'release/restore'):
+        return None
     try:
         req = urllib.request.Request(base_url + path, method='POST', headers=__import__('config').internal_auth_headers())
         with urllib.request.urlopen(req, timeout=timeout) as resp:

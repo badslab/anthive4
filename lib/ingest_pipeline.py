@@ -633,8 +633,15 @@ def transient_exit(code: int) -> bool:
     return code < 0 or code in TRANSIENT_EXIT_CODES
 
 
+class ApiOff(RuntimeError):
+    """``api_url: off``: this host has no api, and publishing a dataset needs one (release,
+    rescan, the served check). Not transient: retrying changes nothing."""
+
+
 class ApiClient:
-    """Local ant-serve calls (loopback local tool, or the internal secret header)."""
+    """Local ant-serve calls (loopback local tool, or the internal secret header).
+
+    With ``api_url: off`` (``config.api_call_allowed``) every call raises ``ApiOff`` before any request."""
 
     def __init__(self, base_url: str, headers: Optional[Dict[str, str]] = None,
                  retry_delays: Sequence[float] = (5, 10, 20, 40, 60, 60, 60)):
@@ -643,6 +650,9 @@ class ApiClient:
         self.retry_delays = list(retry_delays)
 
     def _request(self, path: str, method: str = 'POST', timeout: float = 600) -> Dict[str, Any]:
+        import config  # noqa: PLC0415
+        if not config.api_call_allowed(self.base_url, 'rescan, release or served check'):
+            raise ApiOff('api_url is off: publishing a dataset needs the api (release, rescan, served check)')
         request = urllib.request.Request(self.base_url + path, data=b'{}' if method == 'POST' else None,
                                          method=method, headers={'Content-Type': 'application/json', **self.headers})
         with urllib.request.urlopen(request, timeout=timeout) as response:

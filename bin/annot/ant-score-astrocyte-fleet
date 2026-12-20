@@ -105,6 +105,16 @@ def has_gene_bins(duckdb_path: Path) -> bool:
         conn.close()
 
 
+def _admin_post(path: str) -> None:
+    """Best-effort POST to ant-serve; skipped (one line) with api_url off."""
+    if not __import__('config').api_call_allowed(ANT_SERVE_URL, 'release/restore'):
+        return
+    try:
+        requests.post(f"{ANT_SERVE_URL}{path}", timeout=10, headers=__import__('config').internal_auth_headers())
+    except Exception:
+        pass
+
+
 def ensure_gene_bins(db_id: str, h5ad_path: Path, duckdb_path: Path) -> bool:
     """Build __gene_bins if missing. Coordinates with ant-serve."""
     try:
@@ -114,10 +124,7 @@ def ensure_gene_bins(db_id: str, h5ad_path: Path, duckdb_path: Path) -> bool:
         pass
 
     _log(f"  · __gene_bins missing — building via ant duckdb-check")
-    try:
-        requests.post(f"{ANT_SERVE_URL}/admin/release/{db_id}", timeout=10, headers=__import__('config').internal_auth_headers())
-    except Exception:
-        pass
+    _admin_post(f"/admin/release/{db_id}")
 
     result = subprocess.run(
         [str(ANT), 'duckdb-check', str(h5ad_path)],
@@ -125,10 +132,7 @@ def ensure_gene_bins(db_id: str, h5ad_path: Path, duckdb_path: Path) -> bool:
     )
     ok = 'CHECK COMPLETED SUCCESSFULLY' in result.stdout
 
-    try:
-        requests.post(f"{ANT_SERVE_URL}/admin/restore/{db_id}", timeout=10, headers=__import__('config').internal_auth_headers())
-    except Exception:
-        pass
+    _admin_post(f"/admin/restore/{db_id}")
 
     if not ok:
         _log(f"  x duckdb-check failed:")

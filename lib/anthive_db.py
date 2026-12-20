@@ -2648,6 +2648,9 @@ def _post_ant_serve(
         return None
     if mode == 'always':
         on_failure = 'raise'
+    from config import api_call_allowed  # noqa: PLC0415
+    if base_url and not api_call_allowed(base_url):
+        return None     # api_url: off, this host has no api (one line said so)
     if not base_url:
         if on_failure == 'raise':
             raise AnnotationWriterError(f"no ant_serve_url given")

@@ -1226,11 +1226,86 @@ def get_convert_staging_dir(cfg: Optional[Dict[str, Any]] = None) -> Optional[Pa
     return resolve_path(configured)
 
 
-def get_api_url(cfg: Optional[Dict[str, Any]] = None) -> str:
-    """Base URL tools use to reach ant-serve (release/restore, rescans)."""
+# api_url values that mean "this host has no api": a keyless site's host config, a batch node.
+# YAML 1.1 reads a bare off / no / false as boolean False, which counts as off too.
+API_URL_OFF_WORDS = ('off', 'none', 'no', 'false')
+# What get_api_url returns when the api is off. The .invalid top-level domain never resolves
+# (RFC 6761), so a caller that forgets api_call_allowed still reaches nothing, and
+# internal_auth_headers gives it no secret.
+API_OFF_URL = 'http://api-url-off.invalid'
+
+
+def _api_url_value(cfg: Optional[Dict[str, Any]]) -> Any:
+    """The configured api_url: ANTHIVE_API_URL, else the config's ``api_url`` (None when unset)."""
+    env_value = os.environ.get('ANTHIVE_API_URL', '').strip()
+    if env_value:
+        return env_value
     cfg = cfg if cfg is not None else load_config()
-    default = f"http://localhost:{cfg.get('rest_api_port') or 8080}"
-    return str(_setting(cfg, 'api_url', 'ANTHIVE_API_URL', default)).rstrip('/')
+    return cfg.get('api_url')
+
+
+def _is_off_value(value: Any) -> bool:
+    if value is False:
+        return True
+    return isinstance(value, str) and value.strip().lower() in API_URL_OFF_WORDS
+
+
+def api_url_off(cfg: Optional[Dict[str, Any]] = None) -> bool:
+    """True when ``api_url`` (or ANTHIVE_API_URL) is off / none: this host has no api to call.
+
+    Tools then make no call to ant-serve at all (rescan, release, restore) and never send the
+    internal secret. A keyless site's host config sets it (doc/DEPLOY_CONTAINERS.md).
+    """
+    return _is_off_value(_api_url_value(cfg))
+
+
+def api_url_is_default(cfg: Optional[Dict[str, Any]] = None) -> bool:
+    """True when neither ANTHIVE_API_URL nor ``api_url`` names the api: get_api_url falls back
+    to http://localhost:<rest_api_port>."""
+    return _api_url_value(cfg) in (None, '')
+
+
+def get_api_url(cfg: Optional[Dict[str, Any]] = None) -> str:
+    """Base URL tools use to reach ant-serve (release/restore, rescans).
+
+    ANTHIVE_API_URL, else ``api_url``, else http://localhost:<rest_api_port>. With ``api_url: off``
+    it returns ``API_OFF_URL``, which ``api_call_allowed`` refuses and which never resolves.
+    """
+    cfg = cfg if cfg is not None else load_config()
+    value = _api_url_value(cfg)
+    if _is_off_value(value):
+        return API_OFF_URL
+    if value in (None, ''):
+        value = f"http://localhost:{cfg.get('rest_api_port') or 8080}"
+    return str(value).rstrip('/')
+
+
+def is_api_off_url(url: Optional[str]) -> bool:
+    """True for a URL built from ``API_OFF_URL`` (``get_api_url`` with the api off)."""
+    return bool(url) and str(url).startswith(API_OFF_URL)
+
+
+def api_call_allowed(url: Optional[str], what: str = 'rescan/release') -> bool:
+    """The one check before a tool POSTs to ant-serve with the internal secret.
+
+    False, with one line on stderr per process, when the api is off (``url`` built from
+    ``get_api_url`` with ``api_url: off``, or the config says off and ``url`` is empty).
+    True otherwise; when ``url`` is the implicit localhost default and a secret will be sent,
+    it warns once that the default was used, because a host without an api may have
+    something else listening there (doc/DEPLOY_CONTAINERS.md, "Keyless containers").
+    """
+    try:
+        cfg = load_config()
+    except ConfigError:
+        cfg = {}
+    if is_api_off_url(url) or (not url and _is_off_value(_api_url_value(cfg))):
+        _warn_once('api-off', f"ant-serve: api_url is off, no {what} asked")
+        return False
+    if url and api_url_is_default(cfg) and str(url).startswith(get_api_url(cfg)) and internal_auth_headers():
+        _warn_once('api-url-default',
+                   f"WARNING: api_url is not set; calling the default {get_api_url(cfg)} with the internal "
+                   f"secret. Set api_url (or api_url: off on a host with no api)")
+    return True
 
 
 DEFAULT_ISSUE_TRACKER_URL = 'https://gitlab.kuleuven.be/bdslab/anthive/anthive4/-/issues'
@@ -1908,8 +1983,13 @@ def internal_auth_headers() -> Dict[str, str]:
 
     For tools that call ant-serve's admin endpoints from another host or
     container, where the loopback exemption does not apply. Never creates
-    the secret.
+    the secret. Empty when ``api_url`` is off (``api_url_off``): such a host calls no api.
     """
+    try:
+        if api_url_off():
+            return {}
+    except ConfigError:
+        pass
     value = os.environ.get('ANTHIVE_INTERNAL_SECRET')
     if not value:
         try:

@@ -207,7 +207,7 @@ def run(args: argparse.Namespace) -> int:
             return 1
         run_id = f'restore-obs-{secrets.token_hex(3)}'
         db_id = args.db_id or resolve_db_id(md_path)
-        api_url = None if args.no_coordinate else (args.api_url or 'http://localhost:8080/api')
+        api_url = None if args.no_coordinate else (args.api_url or f"{__import__('config').get_api_url()}/api")
         if api_url and not db_id:
             print('  could not resolve db_id; ant-serve coordination disabled', file=sys.stderr)
             api_url = None

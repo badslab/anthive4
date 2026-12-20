@@ -61,6 +61,8 @@ def main() -> int:
     args = parser.parse_args()
 
     base = (args.api_url or _api_url_from_config()).rstrip('/')
+    if not __import__('config').api_call_allowed(base, 'view refresh or rescan'):
+        return 2        # api_url: off, this host has no api to refresh
 
     try:
         resp = requests.get(f'{base}/databases', timeout=30)
