@@ -401,6 +401,16 @@ def _abs(value: Any, field: str, required: bool = True) -> Path | None:
     return path
 
 
+def _ca_bundle_path(value: Any, field: str) -> str | None:
+    """A ``ca_bundle`` of site.yaml (the CA certificate of an S3 server with its own CA) as an absolute host path,
+    or None when unset. There is no setting that turns verification off."""
+    if value is None or value == '':
+        return None
+    if not isinstance(value, str):
+        raise SiteError(f"{field} must be the absolute host path of a CA certificate (PEM), not {value!r}")
+    return str(_abs(value, field))
+
+
 def _extra_mounts(value: Any) -> list[Path]:
     """data.extra_mounts as absolute host paths (deduplicated, order kept)."""
     if value in (None, ''):
@@ -517,6 +527,7 @@ def validate_site(site: dict, path: Path) -> dict:
     if api_access not in S3_API_ACCESS:
         raise SiteError(f"s3.api_access must be one of {', '.join(S3_API_ACCESS)}")
     s3['api_access'] = api_access
+    s3['ca_bundle'] = _ca_bundle_path(s3.get('ca_bundle'), 's3.ca_bundle')
     site['_storage'] = storage_settings(site)
     datasets = site.get('datasets')
     if datasets is not None and not isinstance(datasets, dict):
@@ -535,6 +546,8 @@ def validate_site(site: dict, path: Path) -> dict:
     key_id = (central or {}).get('key_id')
     if key_id is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,32}', str(key_id)):
         raise SiteError("datasets.central_watcher.key_id must be a short id such as k1")
+    if central is not None:
+        central['ca_bundle'] = _ca_bundle_path(central.get('ca_bundle'), 'datasets.central_watcher.ca_bundle')
     decision_days = (datasets or {}).get('decision_days')
     if decision_days is not None and (isinstance(decision_days, bool) or not isinstance(decision_days, (int, float))
                                       or decision_days < 0):
@@ -866,6 +879,11 @@ def storage_settings(site: dict) -> dict | None:
                 raise SiteError(f"storage.buckets.{name}: keys never go into site.yaml; put them in "
                                 f"<state_dir>/secrets/s3_{name}_access_key_id and s3_{name}_secret_access_key")
         _one_physical_bucket_each(block['buckets'])
+        # ca_bundle is a host path like every path of site.yaml (~ and $VARS expanded, absolute)
+        block = {**block, 'buckets': {
+            name: ({**entry, 'ca_bundle': _ca_bundle_path(entry.get('ca_bundle'), f'storage.buckets.{name}.ca_bundle')}
+                   if isinstance(entry, dict) and 'ca_bundle' in entry else entry)
+            for name, entry in block['buckets'].items()}}
     try:
         parsed = config_module.parse_storage_block(block)
     except config_module.ConfigError as exc:
@@ -883,12 +901,16 @@ def storage_settings(site: dict) -> dict | None:
                                != config_module.endpoint_host(default['endpoint'])):
         raise SiteError("s3.endpoint differs from the default bucket's endpoint: with storage: set, leave the "
                         "location out of s3 (storage_conflicts_s3)")
+    if s3.get('ca_bundle') and s3['ca_bundle'] != default['ca_bundle']:
+        raise SiteError(f"s3.ca_bundle differs from the default bucket's ca_bundle: with storage: set, name the CA "
+                        f"on the bucket (storage.buckets.{parsed['default_bucket']}.ca_bundle) and leave it out of s3 "
+                        f"(storage_conflicts_s3)")
     if site.get('_s3_disabled_by_user'):
         raise SiteError("storage: is set but s3.enabled is false: leave s3.enabled out or set it true "
                         "(storage_conflicts_s3)")
     s3.update({'enabled': True, 'bucket': default['bucket'], 'prefix': default['prefix'].rstrip('/'),
                'endpoint': default['endpoint'], 'region': default['region'],
-               'use_path_style': default['use_path_style']})
+               'use_path_style': default['use_path_style'], 'ca_bundle': default['ca_bundle']})
     return parsed
 
 
@@ -944,6 +966,80 @@ def _bucket_access(site: dict, role: str, name: str) -> str:
     return access
 
 
+#: Where the containers find the CA certificates site.yaml names (``s3.ca_bundle``, ``storage.buckets.<name>.ca_bundle``,
+#: ``datasets.central_watcher.ca_bundle``): one read-only bind per distinct host file, named after the first block
+#: that uses it (``s3.crt``, ``bucket-<name>.crt``, ``central.crt``).
+C_CA_DIR = '/run/anthive/ca'
+
+
+def ca_bundle_sources(site: dict) -> list[tuple[str, str, str]]:
+    """(block, label, host path) of every ca_bundle in site.yaml, in a fixed order: s3 (only without
+    storage:, where it is the default bucket's), every named bucket by name, the central watcher block."""
+    sources: list[tuple[str, str, str]] = []
+    s3 = site.get('s3') or {}
+    storage = site.get('_storage')
+    if storage is None and s3.get('ca_bundle'):
+        sources.append(('s3', 's3', s3['ca_bundle']))
+    for name in sorted((storage or {}).get('buckets') or {}):
+        path = storage['buckets'][name].get('ca_bundle')
+        if path:
+            sources.append((f'storage.buckets.{name}', f'bucket-{name}', path))
+    central = ((site.get('datasets') or {}).get('central_watcher') or {})
+    if isinstance(central, dict) and central.get('ca_bundle'):
+        sources.append(('datasets.central_watcher', 'central', central['ca_bundle']))
+    return sources
+
+
+def ca_bundle_container_paths(site: dict) -> dict[str, str]:
+    """host path -> its path in the containers, one per distinct file."""
+    paths: dict[str, str] = {}
+    for _block, label, host in ca_bundle_sources(site):
+        paths.setdefault(host, f"{C_CA_DIR}/{label}.crt")
+    return paths
+
+
+def _ca_for(site: dict, role: str, host_path: str | None) -> str | None:
+    """The ca_bundle a role's config names for a host file: the host path for the watcher (it runs on the
+    host), else the bind target in the containers. None when no CA is named."""
+    if not host_path:
+        return None
+    if role == 'watcher':
+        return str(host_path)
+    return ca_bundle_container_paths(site)[str(host_path)]
+
+
+def _with_ca(block: dict, site: dict, role: str, host_path: str | None) -> dict:
+    """``block`` with ``ca_bundle`` when a CA is named (nothing is added otherwise)."""
+    path = _ca_for(site, role, host_path)
+    if path:
+        block['ca_bundle'] = path
+    return block
+
+
+#: the blocks of a rendered config that carry a ca_bundle (lib/config.CA_BUNDLE_FIELD)
+_CA_BLOCK_KEYS = ('s3', 'datasets_deposit_s3', 'artefacts_s3')
+
+
+def ca_paths_in_config(cfg: dict) -> set[str]:
+    """The ca_bundle paths a rendered config names (s3, datasets_deposit_s3, artefacts_s3,
+    ingest_watch.incoming_s3, storage.buckets.*)."""
+    blocks = [cfg.get(key) for key in _CA_BLOCK_KEYS]
+    blocks.append((cfg.get('ingest_watch') or {}).get('incoming_s3'))
+    blocks += list(((cfg.get('storage') or {}).get('buckets') or {}).values())
+    return {str(block['ca_bundle']) for block in blocks if isinstance(block, dict) and block.get('ca_bundle')}
+
+
+def ca_mounts(site: dict, role: str) -> list[dict]:
+    """Read-only binds of the CA certificates the config of ``role`` names, at their fixed container path; a
+    service whose config names none gets none (the same rule as the key files, ``secret_files``)."""
+    paths = ca_bundle_container_paths(site)
+    if not paths:
+        return []
+    wanted = ca_paths_in_config(render_anthive_yaml(site, role))
+    return [_bind(host, target, read_only=True) for host, target in sorted(paths.items(), key=lambda item: item[1])
+            if target in wanted]
+
+
 def _s3_block(site: dict, role: str) -> dict | None:
     """The s3 block for one role, or None when that role gets no S3 access."""
     s3 = site.get('s3') or {}
@@ -958,13 +1054,13 @@ def _s3_block(site: dict, role: str) -> dict | None:
         key_file, secret_file = S3_KEY_FILES[access]
         secrets_dir = site['_state'] / 'secrets'
         key_id, secret = _read_secret(secrets_dir / key_file), _read_secret(secrets_dir / secret_file)
-    return {
+    return _with_ca({
         'endpoint': s3.get('endpoint'), 'region': s3.get('region') or 'us-east-1',
         'bucket': s3.get('bucket'), 'prefix': s3.get('prefix') or '',
         'use_path_style': bool(s3.get('use_path_style')),
         'access_key_id': key_id,
         'secret_access_key': secret,
-    }
+    }, site, role, s3.get('ca_bundle'))
 
 
 def _storage_block(site: dict, role: str) -> dict | None:
@@ -976,10 +1072,10 @@ def _storage_block(site: dict, role: str) -> dict | None:
     buckets = {}
     for name, entry in storage['buckets'].items():
         key_id, secret = bucket_keys(site, name, _bucket_access(site, role, name))
-        buckets[name] = {'endpoint': entry['endpoint'], 'region': entry['region'], 'bucket': entry['bucket'],
-                         'prefix': entry['prefix'], 'mode': entry['mode'], 'holds': entry['holds'],
-                         'use_path_style': entry['use_path_style'], 'access_key_id': key_id,
-                         'secret_access_key': secret}
+        buckets[name] = _with_ca({'endpoint': entry['endpoint'], 'region': entry['region'], 'bucket': entry['bucket'],
+                                  'prefix': entry['prefix'], 'mode': entry['mode'], 'holds': entry['holds'],
+                                  'use_path_style': entry['use_path_style'], 'access_key_id': key_id,
+                                  'secret_access_key': secret}, site, role, entry.get('ca_bundle'))
     return {'default_bucket': storage['default_bucket'], 'buckets': buckets}
 
 
@@ -1045,13 +1141,16 @@ def _central_s3_block(site: dict) -> dict | None:
         return None
     s3 = site.get('s3') or {}
     secrets_dir = site['_state'] / 'secrets'
-    return {'endpoint': block.get('endpoint') or s3.get('endpoint'),
-            'region': block.get('region') or s3.get('region') or 'us-east-1',
-            'bucket': block['ingestion_bucket'],
-            'use_path_style': bool(block.get('use_path_style') if block.get('use_path_style') is not None
-                                   else s3.get('use_path_style')),
-            'access_key_id': _read_secret(secrets_dir / S3_INGEST_KEY_FILES[0]),
-            'secret_access_key': _read_secret(secrets_dir / S3_INGEST_KEY_FILES[1])}
+    # the CA follows the endpoint: the block's own, none for its own endpoint without one, else s3's
+    ca_bundle = block.get('ca_bundle') or (None if block.get('endpoint') else s3.get('ca_bundle'))
+    return _with_ca({'endpoint': block.get('endpoint') or s3.get('endpoint'),
+                     'region': block.get('region') or s3.get('region') or 'us-east-1',
+                     'bucket': block['ingestion_bucket'],
+                     'use_path_style': bool(block.get('use_path_style') if block.get('use_path_style') is not None
+                                            else s3.get('use_path_style')),
+                     'access_key_id': _read_secret(secrets_dir / S3_INGEST_KEY_FILES[0]),
+                     'secret_access_key': _read_secret(secrets_dir / S3_INGEST_KEY_FILES[1])},
+                    site, 'api', ca_bundle)
 
 
 def _watcher_enabled(site: dict) -> bool:
@@ -1069,8 +1168,9 @@ def _artefacts_read_block(site: dict) -> dict | None:
     key_id, secret = (_read_secret(secrets_dir / name) for name in S3_ARTEFACTS_READ_KEY_FILES)
     if not (key_id and secret):
         return None
-    return {'endpoint': s3.get('endpoint'), 'region': s3.get('region') or 'us-east-1', 'bucket': s3.get('bucket'),
-            'use_path_style': bool(s3.get('use_path_style')), 'access_key_id': key_id, 'secret_access_key': secret}
+    return _with_ca({'endpoint': s3.get('endpoint'), 'region': s3.get('region') or 'us-east-1',
+                     'bucket': s3.get('bucket'), 'use_path_style': bool(s3.get('use_path_style')),
+                     'access_key_id': key_id, 'secret_access_key': secret}, site, 'api', s3.get('ca_bundle'))
 
 
 def _deposit_key_source(site: dict) -> str | None:
@@ -1135,10 +1235,10 @@ def _deposit_s3_block(site: dict) -> dict | None:
     s3 = site.get('s3') or {}
     names = S3_INCOMING_KEY_FILES if source == 'incoming' else S3_KEY_FILES['write']
     secrets_dir = site['_state'] / 'secrets'
-    return {'endpoint': s3.get('endpoint'), 'region': s3.get('region') or 'us-east-1', 'bucket': s3.get('bucket'),
-            'use_path_style': bool(s3.get('use_path_style')),
-            'access_key_id': _read_secret(secrets_dir / names[0]),
-            'secret_access_key': _read_secret(secrets_dir / names[1])}
+    return _with_ca({'endpoint': s3.get('endpoint'), 'region': s3.get('region') or 'us-east-1',
+                     'bucket': s3.get('bucket'), 'use_path_style': bool(s3.get('use_path_style')),
+                     'access_key_id': _read_secret(secrets_dir / names[0]),
+                     'secret_access_key': _read_secret(secrets_dir / names[1])}, site, 'api', s3.get('ca_bundle'))
 
 
 def render_anthive_yaml(site: dict, role: str = 'api') -> dict:
@@ -1826,6 +1926,12 @@ def render_compose_site(site: dict, read_from=None) -> dict:
         # (0600 on these sites): Caddy runs with every capability dropped, so it could not read a 0600 file
         # of the site uid.
         services['caddy']['environment']['ANTHIVE_PROXY_SECRET'] = '${ANTHIVE_PROXY_SECRET}'
+    # CA certificates of S3 servers with their own CA: read-only, only into the services whose config names them
+    # (their content enters the config digest below, so a new certificate recreates exactly those services)
+    for service, role in (('api', 'api'), ('web', 'serve'), ('mcp', 'serve'), ('ingest', 'ingest'),
+                          ('accounts', 'serve')):
+        if service in services:
+            services[service]['volumes'] = services[service]['volumes'] + ca_mounts(site, role)
     for name in CONFIG_HASHED_SERVICES + (('accounts',) if 'accounts' in services else ()):
         services[name]['environment'] = {'ANTHIVE_CONFIG_SHA': config_digest(services[name]['volumes'], read_from)}
     doc: dict[str, Any] = {'services': services}
@@ -2285,18 +2391,26 @@ PROBE_CONNECT_SECONDS = 5
 PROBE_READ_SECONDS = 20
 
 
-def _probe_client(site: dict, entry: dict):
+def _host_storage_block(site: dict) -> dict | None:
+    """The ``storage:`` block as the host sees it (`check` probes from the host): the read-write pairs, as ingest
+    uses them, and the host paths of the CA certificates (the watcher role's view), never the container paths."""
+    return _storage_block(site, 'watcher')
+
+
+def _probe_client(site: dict, entry: dict, where: str = 'storage.buckets'):
     if MARKER_PROBE_CLIENT is not None:
         return MARKER_PROBE_CLIENT(site, entry)
     import boto3  # noqa: PLC0415
     from botocore.config import Config as BotoConfig  # noqa: PLC0415
+    import config as config_module  # noqa: PLC0415
     endpoint = entry.get('endpoint')
     # Short timeouts and one attempt, as storage.probe_client: an unreachable endpoint must not stall check or up.
     config_options: dict = {'connect_timeout': PROBE_CONNECT_SECONDS, 'read_timeout': PROBE_READ_SECONDS,
                             'retries': {'max_attempts': 1}}
     if entry.get('use_path_style'):
         config_options['s3'] = {'addressing_style': 'path'}
-    options = {'config': BotoConfig(**config_options)}
+    # the bucket's own CA (a host path here), else the system trust store; a missing file raises ConfigError
+    options = {'config': BotoConfig(**config_options), **config_module.s3_tls_options(entry, where)}
     return boto3.client(
         's3', endpoint_url=(f'https://{endpoint}' if endpoint and '://' not in str(endpoint) else endpoint) or None,
         region_name=entry.get('region') or 'us-east-1', aws_access_key_id=entry.get('access_key_id'),
@@ -2325,7 +2439,7 @@ def bucket_marker_check(site: dict) -> list[str]:
       marker exists; `ant storage init-bucket <name>` writes it);
     - a marker that cannot be read (network, rights, boto3): advice ``bucket_marker_unreadable``.
     A read-only bucket written by another site is the normal case and says nothing."""
-    storage_block = _storage_block(site, 'ingest')
+    storage_block = _host_storage_block(site)
     if storage_block is None:
         return []
     try:
@@ -2340,7 +2454,7 @@ def bucket_marker_check(site: dict) -> list[str]:
     for name in sorted(buckets):
         entry = storage_block['buckets'][name]
         try:
-            client = _probe_client(site, entry)
+            client = _probe_client(site, entry, f'storage.buckets.{name}')
             state = storage_lib.read_marker(client, buckets[name])
         except Exception as exc:  # noqa: BLE001 - a client that cannot even be built
             state = storage_lib.MarkerState('unreadable', error=str(exc)[:200])
@@ -2479,7 +2593,7 @@ def copied_dataset_check(site: dict) -> list[str]:
             problems.append(Problem(f"{rel}: {issue}", id='copy_access_more_open'))
     if not (site.get('s3') or {}).get('enabled'):
         return problems + _host_share_status_check(site, copies)
-    storage_block = _storage_block(site, 'ingest')
+    storage_block = _host_storage_block(site)
     if storage_block is None:
         return problems
     named_bucket = storage_lib.Bucket
@@ -2488,7 +2602,7 @@ def copied_dataset_check(site: dict) -> list[str]:
                                        site=site_name_for_markers(site), store=Path(store))
     try:
         client = storage_lib.router(site_storage, client_factory=lambda bucket: _probe_client(
-            site, storage_block['buckets'][bucket.name]))
+            site, storage_block['buckets'][bucket.name], f'storage.buckets.{bucket.name}'))
     except Exception as exc:  # noqa: BLE001 - no client: the comparison is left out
         problems.append(Problem(f"copied datasets not compared with their owners ({str(exc)[:150]})",
                                 id='copied_dataset_unavailable', scope=ADVICE_SCOPE))
@@ -2936,6 +3050,33 @@ def _is_within(path: Path, parent: Path) -> bool:
         return False
 
 
+def _check_ca_bundles(site: dict) -> list[str]:
+    """Every ca_bundle of site.yaml (``ca_bundle_sources``) on the host: a missing file is a problem
+    ``s3_ca_bundle_missing`` (compose would refuse the bind, and the clients could not verify the server), one that
+    is not a readable file ``s3_ca_bundle_unreadable``; a file that holds no PEM certificate OpenSSL accepts is a
+    warning ``s3_ca_bundle_not_pem`` (the clients of that block will fail to verify the server)."""
+    import ssl  # noqa: PLC0415
+    problems: list[str] = []
+    for block, _label, host in ca_bundle_sources(site):
+        field = f"{block}.ca_bundle"
+        path = Path(host)
+        if not path.exists():
+            problems.append(Problem(f"{field}: {path} does not exist (the CA certificate of that S3 server, PEM)",
+                                    id='s3_ca_bundle_missing'))
+            continue
+        if not path.is_file() or not os.access(path, os.R_OK):
+            problems.append(Problem(f"{field}: {path} is not a file this user can read (the containers read it "
+                                    f"as uid {site.get('_uid', os.getuid())})", id='s3_ca_bundle_unreadable'))
+            continue
+        try:
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cafile=str(path))
+        except (ssl.SSLError, ValueError, OSError) as exc:
+            problems.append(Problem(f"{field}: {path} holds no PEM certificate ({str(exc)[:120]}); clients of "
+                                    f"that block will not be able to verify the server",
+                                    id='s3_ca_bundle_not_pem', scope=ADVICE_SCOPE))
+    return problems
+
+
 def _check_extra_mounts(site: dict) -> list[str]:
     """data.extra_mounts: each must exist, stay out of state_dir (and not
     contain it: the secrets would be exposed), and should not overlap the
@@ -3124,6 +3265,7 @@ def check(site: dict, running: bool = False) -> list[str]:
                                         f"subject", id='smtp_subject_no_title', scope=ADVICE_SCOPE))
             problems += _check_user_admin(site)
     problems += _check_s3(site)
+    problems += _check_ca_bundles(site)
     if (site.get('s3') or {}).get('enabled'):
         problems += bucket_layout_advice(site)
         problems += bucket_marker_check(site)

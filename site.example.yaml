@@ -250,6 +250,8 @@ datasets:
     endpoint: null          # default s3.endpoint
     region: null            # default s3.region
     use_path_style: null    # default s3.use_path_style
+    ca_bundle: null         # CA certificate (PEM, host path) of a server with its own CA; default s3.ca_bundle
+                            # when endpoint is null, else the system trust store
     key_id: k1              # id of the site secret (change with a new secret to rotate)
     watcher_public_keys: [] # 'ed25519:<base64>' from `ant ingest-watch result-key` on the watcher host
 
@@ -301,6 +303,12 @@ s3:
   # root of a bucket of its own. doc/DEPLOY_CONTAINERS.md, "Buckets".
   prefix: ""
   use_path_style: false
+  # A server whose certificate is signed by its own CA (a lab's S3 server): the absolute host path of that CA
+  # certificate (PEM). ant-stack binds it read-only into the containers whose config uses this block
+  # (/run/anthive/ca/s3.crt) and only those clients verify against it; every other block keeps the system
+  # trust store. null: the system trust store. There is no setting that turns verification off.
+  # With storage: set, name it on the bucket instead (storage.buckets.<name>.ca_bundle).
+  ca_bundle: null
   # Keys: <state_dir>/secrets/s3_access_key_id and s3_secret_access_key.
   # Only the ingest container and host-side sync (publish-library) get them.
   # What the api container may do on S3:
@@ -325,7 +333,9 @@ s3:
 # another site"); the owner lists this site in share_with in the dataset's .md. A site with copies needs
 # s3.api_access: read and a read pair for every bucket of the site (its own default bucket too); without
 # api_access read a copy is listed as unavailable. A bucket entry may set use_path_style: true (MinIO and
-# similar) and an http:// endpoint. Every named bucket is a physical bucket of its own, used from its root:
+# similar), an http:// endpoint and ca_bundle: the absolute host path of the CA certificate (PEM) of a server
+# with its own CA (bound read-only at /run/anthive/ca/bucket-<name>.crt into the containers that use the
+# bucket; only that bucket's clients verify against it, so it can sit next to a bucket with a public CA). Every named bucket is a physical bucket of its own, used from its root:
 # `check` and `up` refuse a prefix (bucket_prefix_not_allowed) and two names for one physical bucket at one
 # endpoint (bucket_shared_physical). A site whose containers hold no S3 key leaves storage: out, sets
 # s3.enabled: false and names its buckets in a host-side anthive.yaml (doc/DEPLOY_CONTAINERS.md "Keyless
@@ -345,6 +355,11 @@ s3:
 #       endpoint: s3.example.org
 #       bucket: example-partner-bucket
 #       mode: ro
+#     inhouse:
+#       endpoint: https://s3.lab.example.org:3900
+#       bucket: example-inhouse-bucket
+#       use_path_style: true
+#       ca_bundle: /etc/anthive/lab-ca.crt   # the CA of that server; the other buckets keep the system store
 
 resources:
   server_threads: 8           # DuckDB threads per open dataset (ant-serve)
