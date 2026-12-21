@@ -399,3 +399,11 @@ def test_status_shows_the_mode(script, capsys):
     script.write('')
     assert script.cmd_status(_args(json=True)) == 0
     assert json.loads(capsys.readouterr().out)['mode']['served_elsewhere'] is False
+
+
+def test_a_served_elsewhere_watcher_skips_no_site_records(script):
+    """Its datasets_deposit_site_id is the site it writes for (the bucket marker names it); that site's signed
+    records in __deposits/<site>/ are what it imports, so they must not be skipped as a local api's own."""
+    cfg = {'datasets_deposit_site_id': 'anthive'}
+    assert script.remote_local_site_id(cfg, {'served_elsewhere': True}) == ''
+    assert script.remote_local_site_id(cfg, {'served_elsewhere': False}) == 'anthive'

@@ -413,8 +413,16 @@ def remote_sites(cfg: dict, settings: dict, client, incoming_bucket: str, state_
         s3=client, bucket=incoming_bucket, state_dir=state_dir, sites=sites, catalog_bucket=s3_cfg_bucket(cfg),
         catalog_prefix=settings['catalog_prefix'],
         result_key=deposit_records.load_or_create_result_key(result_key_path(state_dir)),
-        staging_root=staging, incoming_prefix=settings['prefix'], local_site_id=config.deposit_site_id(cfg),
+        staging_root=staging, incoming_prefix=settings['prefix'], local_site_id=remote_local_site_id(cfg, settings),
         trusted_admin_sites=[str(site) for site in settings.get('trusted_admin_sites') or []], log=log)
+
+
+def remote_local_site_id(cfg: dict, settings: dict) -> str:
+    """The site whose deposit records this watcher skips because a local api shares the store with it: this
+    install's ``datasets_deposit_site_id``. A ``served_elsewhere`` watcher has no local api and writes on behalf
+    of the site it watches (its id is the writer in the bucket marker), so it skips no site: the records of that
+    site, signed with its secret, are exactly what it imports."""
+    return '' if ingest_watch.served_elsewhere(settings) else config.deposit_site_id(cfg)
 
 
 def cmd_result_key(args: argparse.Namespace) -> int:
