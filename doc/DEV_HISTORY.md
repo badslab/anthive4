@@ -499,6 +499,16 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
     (`missing_duckdb_advice`), not at `s3.api_access: read` or `ant-stack ingest -- ant sync pull`. The stale
     status message formats its age (`share.format_age`) and says it is judged on `checked_at`. A YAML syntax
     error in site.yaml is one line with file, line and column (`yaml_error_line`), exit 2.
+- 2.54.2, a watcher for a site on another host (2026-12-21): the dev box gets a second watcher for
+  anthive.bdslab.org, whose api runs keyless on gbw-s-cbd03 and learns about datasets only from its hourly git
+  pull and `ant sync pull`. The 2.54.1 refusal of `api_url: off` stopped it. Rather than inferring the mode from
+  `api_url`, it is the explicit key `ingest_watch.served_elsewhere`, which requires the api off at both levels
+  (the post-step tools read the top-level key) and `store_git_push`. Served is recorded as NULL, not true; the
+  delete gate is the catalog copy plus "every commit that changed the item's `.md`, `.h5ad.mus` and `index.md` is
+  on `@{u}`" (`git ls-files --error-unmatch`, `git diff --quiet HEAD`, `git rev-list --count @{u}..HEAD -- paths`),
+  so a person's later push also unlocks it. The DE-only route pushes the duckdb in this mode only (in the default
+  mode it still pushes only the `.de.parquet`, so a keyless reader of the dev box's own bucket keeps an older
+  duckdb after a DE-only deposit; not changed here).
 
 ## ant-serve (from bin/api/CLAUDE.md)
 

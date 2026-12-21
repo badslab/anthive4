@@ -176,7 +176,8 @@ at least 2 minutes old. Then, one dataset at a time and at low priority:
    the `.md`, `.h5ad.mus` and `index.md` in the store repository (not pushed unless
    `ingest_watch.store_git_push: true`);
 7. delete the objects this dataset used from `__incoming/`, after checking that the new version is served and
-   that its catalog copy on S3 has the right size and sha256 (`ingest_watch.delete_incoming_after_ingest`).
+   that its catalog copy on S3 has the right size and sha256 (`ingest_watch.delete_incoming_after_ingest`;
+   a watcher for a site on another host checks the pushed store commit instead of the served version, see below).
    Files that were not used stay. Static files of the project stay as long as another dataset of the project
    is still waiting in `__incoming/` (held, failed, needs_decision or not yet processed).
 
@@ -203,7 +204,7 @@ needs_decision send a JSON message.
 | `seen` | listed, upload may still be running | wait one or two polls |
 | `stable` | complete, queued (or waiting for a retry after an S3 error) | wait |
 | `pulled`, `checked` | being processed | wait |
-| `live` | published | review the dataset page; `served` and `catalog_verified` in `--json` say whether the incoming objects could be deleted |
+| `live` | published | review the dataset page; `served` and `catalog_verified` in `--json` say whether the incoming objects could be deleted, `incoming_kept` why they are still there (`served` is null when a watcher for a site on another host did not check it) |
 | `held` | clean, but an admin must decide (`public_access`, `licence_unknown`, `agreement_unknown`, `owner_unknown`, `donor_overlap`; records held before 2.47.0 may also show `data_use_unknown` or `controlled_access`) | read the report; fix the sidecar and upload it again, or approve it (below) |
 | `failed` | errors in the checks, a sha256 mismatch, a convert failure | read the report, fix, upload again |
 | `needs_decision` | the store, S3 or the update conflicts in a way the route does not resolve | see below |
@@ -400,6 +401,51 @@ and failed items after `work_ttl_days` (14). A pull waits while less than 2x the
 Settings are in the `ingest_watch:` block of `anthive.default.yaml` (env `ANTHIVE_INGEST_WATCH_<KEY>`).
 `ant-score-fleet` waits while the host is busy; `post_step_timeout_seconds` (default 6 hours) stops a step
 that waits too long, and it is then a warning.
+
+### A watcher for a site on another host
+
+A watcher can publish for a site whose api runs on another machine, with no listener the watcher host can
+reach (since 2.54.2). The site then learns about new datasets only through its own hourly cron job, which runs
+`git pull` in its h5adstore repository, `ant sync pull` and a rescan (see "Keyless containers (host-side sync)" in
+`doc/DEPLOY_CONTAINERS.md`). Give that watcher its own `anthive.yaml` (and its own state dir and store checkout)
+with
+
+```yaml
+api_url: off                  # no api on this host for that site; the internal secret is never sent
+ingest_watch:
+  served_elsewhere: true      # env ANTHIVE_INGEST_WATCH_SERVED_ELSEWHERE
+  store_git_commit: true
+  store_git_push: true        # the store commit is the only way the site hears of a dataset
+```
+
+The watcher refuses to start in this mode unless the top-level `api_url` is off and neither
+`ingest_watch.api_url` nor `--api-url` names an api, and unless `store_git_commit` and `store_git_push` are on
+(`--no-git` is refused too). Without `served_elsewhere`, a watcher with the api off still refuses to start, as
+in 2.54.1.
+
+What changes:
+
+- No call to any api. There is no release or restore around a swap (no local ant-serve holds these files), no
+  rescan and no served check; the watcher says so once in its log when it starts.
+- A live item records `served` as not checked (null in `ant ingest-watch status --json`, with the note
+  "served by the site's own api after its pull"), never as true.
+- Everything else of the publication is as before. The files go into the store, the h5ad, sidecar, duckdb and
+  layer files are pushed to the collection's bucket and the catalog copy is verified (size, sha256 and an ETag
+  computed from the store file), the post steps run, and the `.md`, `.h5ad.mus` and `index.md` are committed and pushed.
+- The incoming objects are deleted only when the catalog copy is verified and the item's `.md`, `.h5ad.mus`
+  and `index.md` are committed with every commit that changed them on the store branch's upstream (what the
+  site's `git pull` reads). Until then they stay, and `ant ingest-watch status` says why ("incoming kept: ...").
+  Each poll checks again; a push that failed is tried once more when the watcher's own commit is still the only
+  unpushed one, otherwise push the store repository by hand. `delete_incoming_after_ingest: false` still keeps
+  everything.
+- A DE-only deposit for a published dataset also pushes the new `.duckdb` with its `.de.parquet` (the site reads
+  both from S3) and verifies them, and commits and pushes the `.md`. Its incoming objects stay when either step
+  failed (an `incoming_kept` event on the deposit) and are not retried by a later poll; remove them by hand
+  once the push is done.
+- Artefact deposits and the h5ad merge run without an api (no release, no rescan); deposit records of remote
+  sites (`__deposits/<site_id>/`) are handled as before.
+
+`ant ingest-watch status` names the mode on its first line (`mode` in the JSON).
 
 </details>
 
