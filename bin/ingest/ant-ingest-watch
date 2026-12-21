@@ -32,7 +32,11 @@ work files under ``ingest_work_dir``. Nothing is written under the repo.
 
 It runs as its own process (``config/examples/anthive-ingest-watch.service.example``,
 ``make ingest-watch`` in the foreground), never inside the serving stack, and
-talks to the local ant-serve over HTTP only.
+talks to the local ant-serve over HTTP only. For a site whose api runs on another host,
+``ingest_watch.served_elsewhere: true`` (with ``api_url: off`` and ``store_git_push: true``)
+makes no api call at all: the site serves a dataset after its own git pull and
+``ant sync pull``, and the incoming objects go only once the catalog copy is verified and
+the store commit is on its remote (doc/DATASET_INGESTION.md).
 
 Usage:
     ant ingest-watch                       # loop (needs ingest_watch.enabled: true)
@@ -302,9 +306,15 @@ def build(args: argparse.Namespace):
     if not s3_cfg.get('bucket'):
         sys.exit('ERROR: no s3.bucket in anthive.yaml')
     api_url = args.api_url or settings.get('api_url') or config.get_api_url(cfg)
-    if config.is_api_off_url(api_url) or str(api_url).strip().lower() in config.API_URL_OFF_WORDS:
-        sys.exit('ERROR: api_url is off: the watcher publishes to a running ant-serve and needs its api '
-                 '(release, rescan, served check). Run it where the api is reachable.')
+    refusal = ingest_watch.api_mode_refusal(settings, api_url, config.api_url_off(cfg))
+    if refusal:
+        sys.exit(f'ERROR: {refusal}')
+    elsewhere = ingest_watch.served_elsewhere(settings)
+    if elsewhere:
+        log('served elsewhere (ingest_watch.served_elsewhere): no local api serves this store, so no release, '
+            'restore, rescan or served check is made; the site serves each dataset after its own git pull and '
+            'ant sync pull. Incoming objects are deleted only after the catalog copy is verified and the store '
+            'commit is on its remote.')
     client, list_client, incoming_bucket = s3_clients(cfg, settings, s3_cfg, store_root)
     import storage as storage_lib  # noqa: PLC0415
     site_storage = storage_lib.from_config(cfg, store_root)
@@ -326,9 +336,11 @@ def build(args: argparse.Namespace):
                        require_update_marker=settings['require_update_marker'],
                        incoming_bucket=incoming_bucket,
                        keep_local_versions=bool(settings.get('keep_local_versions', True)),
-                       storage=site_storage),
+                       storage=site_storage, served_elsewhere=elsewhere),
         client, runner, ApiClient(api_url, config.internal_auth_headers()), log=log,
         stop_requested=lambda: _stop)
+    # served elsewhere: the artefact route and the h5ad merge get no api either (they skip release and rescan)
+    side_api = None if elsewhere else pipeline.api
     pipeline.progress = progress
     db = ingest_watch.StateDB(state_dir / ingest_watch.DB_FILE)
     db.on_transition = on_transition
@@ -336,11 +348,11 @@ def build(args: argparse.Namespace):
                                    max_items=args.max_items, stop_requested=lambda: _stop,
                                    deposit_settings=deposit_settings(cfg, settings),
                                    artefact_publisher=artefact_publisher(cfg, settings, client, s3_cfg, db, store_root,
-                                                                         state_dir, work_root, pipeline.api,
+                                                                         state_dir, work_root, side_api,
                                                                          incoming_bucket, site_storage),
                                    list_s3=list_client,
                                    remote=remote_sites(cfg, settings, client, incoming_bucket, state_dir))
-    watcher.h5ad_merger = h5ad_merger(settings, state_dir, store_root, client, s3_cfg, pipeline.api, site_storage)
+    watcher.h5ad_merger = h5ad_merger(settings, state_dir, store_root, client, s3_cfg, side_api, site_storage)
     return settings, state_dir, db, watcher, store_root
 
 
@@ -592,10 +604,13 @@ def cmd_status(args: argparse.Namespace) -> int:
     db = ingest_watch.StateDB(db_path)
     rows = ingest_watch.status_rows(db)
     merges = merge_status(state_dir, store_root)
+    settings = config.get_ingest_watch_settings(cfg)
+    mode = {'served_elsewhere': ingest_watch.served_elsewhere(settings), 'text': ingest_watch.mode_line(settings)}
     if args.json:
-        print(json.dumps({'items': rows, 'deletions': db.deletions(), 'versions': db.versions(),
+        print(json.dumps({'mode': mode, 'items': rows, 'deletions': db.deletions(), 'versions': db.versions(),
                           'h5ad_merge': merges}, indent=1, default=str))
     else:
+        print(mode['text'] + '\n')
         print(ingest_watch.render_status_table(rows))
         deletions = db.deletions()
         if deletions:
@@ -646,7 +661,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGINT, _handle_stop)
     log(f'watching s3 prefix {settings["prefix"]} -> store {store_root} '
         f'(catalog prefix {settings["catalog_prefix"] or "<root>"}, every {settings["interval_seconds"]} s, '
-        f'settle {settings["settle_seconds"]} s, delete after ingest: {settings["delete_incoming_after_ingest"]})')
+        f'settle {settings["settle_seconds"]} s, delete after ingest: {settings["delete_incoming_after_ingest"]}; '
+        f'{"served elsewhere" if ingest_watch.served_elsewhere(settings) else "served here"})')
     backoff = 0
     exit_code = 0
     last_heartbeat = 0.0
@@ -662,7 +678,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                     except Exception as exc:  # noqa: BLE001 - the merge never stops the watcher
                         log(f'h5ad merge: not run this poll ({type(exc).__name__}: {exc})')
                 ingest_watch.write_status(state_dir, db, {'last_poll': time.strftime('%Y-%m-%dT%H:%M:%S'),
-                                                          'last_counts': counts, 'prefix': settings['prefix']})
+                                                          'last_counts': counts, 'prefix': settings['prefix'],
+                                                          'served_elsewhere': ingest_watch.served_elsewhere(settings)})
             if counts:
                 log(f'poll done: {counts}')
             elif VERBOSE and time.time() - last_heartbeat >= HEARTBEAT_SECONDS:
@@ -707,7 +724,8 @@ def main() -> int:
     parser.add_argument('--store', help='h5adstore root (default: configured store)')
     parser.add_argument('--prefix', help='S3 prefix to watch (default ingest_watch.prefix)')
     parser.add_argument('--catalog-prefix', help="prefix of the catalog push ('' = the root)")
-    parser.add_argument('--api-url', help='local ant-serve (default ingest_watch.api_url or api_url)')
+    parser.add_argument('--api-url', help='local ant-serve (default ingest_watch.api_url or api_url); refused with '
+                                          'ingest_watch.served_elsewhere')
     parser.add_argument('--settle-seconds', type=float, help='override ingest_watch.settle_seconds')
     parser.add_argument('--post-steps', help='comma separated post steps (empty string: none)')
     parser.add_argument('--max-items', type=int, help='process at most this many items per poll')

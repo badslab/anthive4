@@ -340,6 +340,14 @@ ingest_watch:
   delete_despite_post_warnings: true
   # Base URL of the local ant-serve (empty: api_url / rest_api_host:port).
   api_url: ''
+  # true: this watcher publishes for a site whose api runs on another host (a remote site, which gets new
+  # datasets by its own hourly git pull of the store repo, ant sync pull and rescan). The watcher then makes
+  # no call to any api (no release, restore, rescan or served check; a published item records served as not
+  # checked) and deletes incoming objects only after the catalog copy is verified and the store commit is on
+  # the store repo's remote. It refuses to start unless api_url is off (top level, or ANTHIVE_API_URL=off,
+  # and no ingest_watch.api_url or --api-url) and store_git_commit and store_git_push are true.
+  # doc/DATASET_INGESTION.md, "A watcher for a site on another host".
+  served_elsewhere: false
   # The ingestion bucket (incoming prefix, the sites' deposit records; doc/DESIGN_dataset_ingestion.md
   # section 24) is datasets_deposit_s3 above; published files always go to s3.bucket. incoming_s3 only
   # overrides it, for a watcher whose config has no datasets_deposit_s3: fields endpoint, region, bucket

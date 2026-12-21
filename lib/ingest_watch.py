@@ -20,6 +20,11 @@ was verified, its consumed incoming keys are deleted one by one (when
 ``delete_incoming_after_ingest`` is on and their ETag is unchanged); every
 delete is logged in the ``deletions`` table.
 
+A watcher for a site whose api runs on another host (``ingest_watch.served_elsewhere``) calls no api at all:
+``served`` is recorded as not checked (NULL), and the incoming keys go only when the catalog copy is verified
+and the store commit is on the store repository's remote (the site's ``git pull`` is how it learns about the
+dataset). :func:`api_mode_refusal` holds the start rules.
+
 A file lock (``ingest_watch.lock``) keeps two runs from overlapping. The
 watcher holds no lock the server needs: it reaches ant-serve over HTTP only,
 and takes the per-dataset writer flock only for the seconds of a swap.
@@ -38,8 +43,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from ingest_pipeline import (Item, Outcome, Pipeline, TransientError, delete_consumed, if_match_selftest,
-                             plan_items)
+from ingest_pipeline import (SERVED_ELSEWHERE_NOTE, Item, Outcome, Pipeline, TransientError, delete_consumed,
+                             if_match_selftest, plan_items)
 
 STATES = ('seen', 'stable', 'pulled', 'checked', 'live', 'held', 'failed', 'needs_decision', 'rejected')
 FINAL_STATES = ('live', 'held', 'failed', 'needs_decision', 'rejected')
@@ -60,7 +65,7 @@ CREATE TABLE IF NOT EXISTS items (
     db_id TEXT, kind TEXT, version TEXT, report_path TEXT, log_path TEXT, error TEXT,
     warnings TEXT, held_reasons TEXT, consumed TEXT, served INTEGER DEFAULT 0,
     catalog_verified INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0, git_commit TEXT, timings TEXT,
-    updated REAL, sha256 TEXT, approval TEXT, shared_keys TEXT, post_failed TEXT
+    updated REAL, sha256 TEXT, approval TEXT, shared_keys TEXT, post_failed TEXT, incoming_kept TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, ts REAL, state TEXT, detail TEXT
@@ -121,8 +126,8 @@ class StateDB:
         #: called with ``(key, state, detail, fields)`` after every state change (ant-ingest-watch's console)
         self.on_transition: Optional[Callable[[str, str, str, Dict[str, Any]], None]] = None
         columns = {row[1] for row in self.conn.execute('PRAGMA table_info(items)')}
-        for column in ('sha256', 'approval', 'shared_keys', 'post_failed'):
-            if column not in columns:                  # state files written before 2026-10-14
+        for column in ('sha256', 'approval', 'shared_keys', 'post_failed', 'incoming_kept'):
+            if column not in columns:                  # state files written before 2026-10-14 (incoming_kept: 2.54.2)
                 self.conn.execute(f'ALTER TABLE items ADD COLUMN {column} TEXT')
         self.conn.commit()
 
@@ -441,19 +446,72 @@ def notify_depositor(settings: Dict[str, Any], deposit: Dict[str, Any], row: Dic
 # ── status ───────────────────────────────────────────────────────────────────
 
 def status_rows(db: StateDB) -> List[Dict[str, Any]]:
-    """Items for the status table and the JSON status file."""
+    """Items for the status table and the JSON status file.
+
+    ``served`` is None for a live item of a ``served_elsewhere`` watcher (not checked; ``served_note`` says why);
+    ``incoming_kept`` says why the incoming objects of a live item are still there."""
     rows = []
     for row in db.items():
+        not_checked = row['served'] is None and row['state'] == 'live'
         rows.append({
             'key': row['key'], 'state': row['state'], 'db_id': row['db_id'], 'kind': row['kind'],
             'version': row['version'], 'error': row['error'],
             'warnings': json.loads(row['warnings'] or '[]'), 'held_reasons': json.loads(row['held_reasons'] or '[]'),
-            'report': row['report_path'], 'log': row['log_path'], 'served': bool(row['served']),
+            'report': row['report_path'], 'log': row['log_path'],
+            'served': None if not_checked else bool(row['served']),
+            **({'served_note': SERVED_ELSEWHERE_NOTE} if not_checked else {}),
             'catalog_verified': bool(row['catalog_verified']), 'incoming_deleted': bool(row['deleted']),
+            'incoming_kept': row.get('incoming_kept') or None,
             'git_commit': row['git_commit'], 'timings': json.loads(row['timings'] or '{}'),
             'updated': time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(row['updated'] or 0)),
         })
     return rows
+
+
+def served_elsewhere(settings: Dict[str, Any]) -> bool:
+    """``ingest_watch.served_elsewhere``: the site's api runs on another host."""
+    return bool(settings.get('served_elsewhere'))
+
+
+def mode_line(settings: Dict[str, Any]) -> str:
+    """How this watcher hands datasets to its site (``ant ingest-watch status`` and the start line)."""
+    if served_elsewhere(settings):
+        return ('mode: served elsewhere (ingest_watch.served_elsewhere): no api is called; the site serves each '
+                'dataset after its own git pull and ant sync pull. Incoming objects are deleted only after the '
+                'catalog copy is verified and the store commit is on its remote.')
+    return 'mode: served here (the local api is released, rescanned and asked whether it serves each dataset)'
+
+
+def api_mode_refusal(settings: Dict[str, Any], api_url: str, site_api_off: bool) -> Optional[str]:
+    """Why the watcher must not start with this api setting, or None.
+
+    ``api_url`` is what the watcher would call (``--api-url``, else ``ingest_watch.api_url``, else
+    ``config.get_api_url``); ``site_api_off`` is ``config.api_url_off`` (the top-level ``api_url`` or
+    ``ANTHIVE_API_URL``, which the post-step tools read). Without ``served_elsewhere`` the watcher needs an api
+    (the 2.54.1 rule). With it, both must be off, so no process of the watcher sends the internal secret
+    anywhere, and the store commit must be made and pushed, since that is how the site learns about a dataset.
+    """
+    import config  # noqa: PLC0415
+
+    watcher_api_off = config.is_api_off_url(api_url) or str(api_url).strip().lower() in config.API_URL_OFF_WORDS
+    if not served_elsewhere(settings):
+        if watcher_api_off:
+            return ('api_url is off: the watcher publishes to a running ant-serve and needs its api '
+                    '(release, rescan, served check). Run it where the api is reachable, or, for a site whose '
+                    'api runs on another host, set ingest_watch.served_elsewhere: true.')
+        return None
+    if not (watcher_api_off and site_api_off):
+        named = api_url if not watcher_api_off else 'the top-level api_url (or ANTHIVE_API_URL)'
+        return (f'ingest_watch.served_elsewhere is true but an api is named ({named}): a watcher for a site on '
+                f'another host must not call any api or send it the internal secret. Set api_url: off at the top '
+                f'level and leave ingest_watch.api_url and --api-url unset.')
+    if not settings.get('store_git_commit'):
+        return ('ingest_watch.served_elsewhere needs store_git_commit: true (and no --no-git): the store commit is '
+                'how the site learns about a new dataset.')
+    if not settings.get('store_git_push'):
+        return ('ingest_watch.served_elsewhere needs store_git_push: true: the site sees a dataset only once the '
+                'store commit is on the store repository\'s remote, which its hourly git pull reads.')
+    return None
 
 
 def write_status(state_dir: Path, db: StateDB, extra: Optional[Dict[str, Any]] = None) -> Path:
@@ -475,6 +533,8 @@ def render_status_table(rows: Sequence[Dict[str, Any]]) -> str:
     for row in rows:
         note = row['error'] or ', '.join(row['held_reasons']) or (
             '; '.join(row['warnings'])[:120] if row['warnings'] else '')
+        if row.get('incoming_kept') and row['state'] == 'live' and not row.get('incoming_deleted'):
+            note = (note + '; ' if note else '') + f'incoming kept: {row["incoming_kept"]}'[:200]
         lines.append(f'{row["state"]:<15} {row["db_id"] or "-":<9} {row["version"] or "-":<8} {row["updated"]:<19}  '
                      f'{row["key"]}' + (f'\n{"":<55}{note}' if note else ''))
     failed = commit_failures(rows)
@@ -522,6 +582,9 @@ class Watcher:
         self._deposit_marks: Dict[Tuple[str, str], str] = {}
         #: ``artefact_pipeline.ArtefactPublisher``: artefact and collection deposits, purges (REST 2.47)
         self.artefact_publisher = artefact_publisher
+        #: ``ingest_watch.served_elsewhere`` (the pipeline's flag: one source for both): no api, and incoming
+        #: objects go only once the store commit is on its remote
+        self.served_elsewhere = bool(getattr(getattr(pipeline, 'config', None), 'served_elsewhere', False))
 
     def check_if_match(self) -> bool:
         """Whether the backend enforces ``IfMatch`` on DeleteObject (self-test, cached a week per bucket and prefix)."""
@@ -827,7 +890,13 @@ class Watcher:
                 store.record_watch(record['id'], row, roots)
                 store.event(record['id'], 'watcher', outcome.state, str(dataset_deposit.sanitize_text(
                     outcome.detail, roots)))
-                if outcome.state == 'live' and outcome.consumed and self.settings.get('delete_incoming_after_ingest'):
+                deletable = outcome.state == 'live' and outcome.consumed and \
+                    self.settings.get('delete_incoming_after_ingest')
+                kept = self._de_kept_reason(outcome) if deletable and self.served_elsewhere else None
+                if kept:
+                    store.event(record['id'], 'watcher', 'incoming_kept', f'incoming objects kept: {kept}')
+                    self.log(f'DE deposit {record["id"]}: incoming objects kept: {kept}')
+                elif deletable:
                     delete_consumed(self.s3, self.bucket, self.settings['prefix'], outcome.consumed,
                                     lambda key, etag, result, record=record: self.db.record_deletion(f'deposit:{record["id"]}', key,
                                                                                        etag, result),
@@ -838,6 +907,13 @@ class Watcher:
         finally:
             store.close()
         return counts
+
+    def _de_kept_reason(self, outcome: Outcome) -> Optional[str]:
+        """``served_elsewhere``: why the incoming objects of a live DE-only deposit must stay, or None."""
+        if self.pipeline.config.push_catalog and not outcome.catalog_verified:
+            return 'the catalog copy of the duckdb or the DE sidecar is not verified'
+        on_remote, why = self.pipeline.store_on_remote([Path(path) for path in outcome.written])
+        return None if on_remote else why
 
     def _deposit_mark(self, obj: Any) -> str:
         """``x-amz-meta-deposit`` of a listed object ('' when unmarked), cached per key and ETag.
@@ -954,7 +1030,8 @@ class Watcher:
             report_path=outcome.report_path,
             error=None if live else outcome.detail,
             warnings=json.dumps(outcome.warnings), held_reasons=json.dumps(outcome.held_reasons),
-            consumed=json.dumps(outcome.consumed), served=int(outcome.served),
+            consumed=json.dumps(outcome.consumed),
+            served=None if outcome.served is None else int(bool(outcome.served)),
             catalog_verified=int(outcome.catalog_verified), git_commit=outcome.git_commit,
             timings=json.dumps(outcome.timings), attempts=0, next_attempt=0, sha256=outcome.sha256,
             shared_keys=json.dumps(outcome.shared_keys), approval=json.dumps(approval) if approval else None,
@@ -985,24 +1062,43 @@ class Watcher:
                 pending.append(other.key)
         return pending
 
-    def delete_if_verified(self, item: Item, outcome: Outcome, listed: Sequence[Item] = ()) -> None:
-        """Delete the consumed incoming keys of a live, served, verified item (when enabled)."""
+    def _keep(self, key: str, reason: str) -> None:
+        """The incoming objects of a live item stay: an event, and the reason in the row (``status``)."""
+        self.db.event(key, 'live', f'incoming objects kept: {reason}')
+        self.db.upsert(key, incoming_kept=reason)
+
+    def delete_if_verified(self, item: Item, outcome: Outcome, listed: Sequence[Item] = (),
+                           retry_push: bool = False) -> None:
+        """Delete the consumed incoming keys of a live, served, verified item (when enabled).
+
+        ``served_elsewhere``: served is not checked; instead the catalog copy must be verified and the item's
+        store files (``.md``, ``.h5ad.mus``, ``index.md``) committed with the commit on the store repository's
+        remote (``retry_push``: a later poll tries the route's own push once more)."""
         if not self.settings.get('delete_incoming_after_ingest'):
             return
-        if not outcome.deletable:
-            self.db.event(item.key, 'live', 'incoming objects kept: not verified '
-                                            f'(served={outcome.served}, catalog={outcome.catalog_verified})')
+        if self.served_elsewhere:
+            if not (outcome.state == 'live' and outcome.catalog_verified and outcome.consumed):
+                self._keep(item.key, f'the catalog copy is not verified (catalog={outcome.catalog_verified})')
+                return
+        elif not outcome.deletable:
+            self._keep(item.key, f'not verified (served={outcome.served}, catalog={outcome.catalog_verified})')
             return
         if outcome.store_h5ad and not Path(outcome.store_h5ad).exists():
-            self.db.event(item.key, 'live', 'incoming objects kept: the store copy is missing')
+            self._keep(item.key, 'the store copy is missing')
             return
         if self.pipeline.has_pending(item):
-            self.db.event(item.key, 'live', 'incoming objects kept: push or post steps still pending')
+            self._keep(item.key, 'push or post steps still pending')
             return
+        if self.served_elsewhere:
+            on_remote, why = self.pipeline.store_on_remote(self.pipeline.dataset_store_files(item),
+                                                           commit=outcome.git_commit if retry_push else None)
+            if not on_remote:
+                self._keep(item.key, why)
+                return
         if outcome.post_failed:
             if not self.settings.get('delete_despite_post_warnings', True):
-                self.db.event(item.key, 'live', 'incoming objects kept: post steps failed ('
-                              + ', '.join(outcome.post_failed) + '); delete_despite_post_warnings is off')
+                self._keep(item.key, 'post steps failed (' + ', '.join(outcome.post_failed)
+                           + '); delete_despite_post_warnings is off')
                 return
             self.db.event(item.key, 'live', 'post steps failed (' + ', '.join(outcome.post_failed)
                           + '): accepted for the delete (ingest_watch.delete_despite_post_warnings)')
@@ -1020,7 +1116,8 @@ class Watcher:
                                            keep=keep, if_match=self.check_if_match())
         own_keys = [key for key in outcome.consumed if key not in keep]
         gone = all(results.get(key) in ('deleted', 'skipped:absent') for key in own_keys)
-        self.db.upsert(item.key, deleted=int(bool(own_keys) and gone))
+        self.db.upsert(item.key, deleted=int(bool(own_keys) and gone),
+                       incoming_kept=None if gone else 'a delete failed or an object changed; see the deletions')
         self.db.event(item.key, 'live', f'incoming: {len(deleted)} deleted, {len(skipped)} kept'
                                         + (f' (shared static kept for {len(pending)} pending sibling(s))'
                                            if keep else ''))
@@ -1040,6 +1137,9 @@ class Watcher:
                       and not (json.loads(row['post_failed'] or '[]')
                                and not self.settings.get('delete_despite_post_warnings', True))]
         if not candidates:
+            return
+        if self.served_elsewhere:
+            self._retry_unverified_elsewhere(candidates, listed, items)
             return
         rescan_result: Optional[Dict[str, Any]] = None
         if any(not row['served'] for row in candidates):
@@ -1069,6 +1169,29 @@ class Watcher:
                                   shared_keys=json.loads(row['shared_keys'] or '[]'),
                                   post_failed=json.loads(row['post_failed'] or '[]'))
                 self.delete_if_verified(item, outcome, items)
+
+    def _retry_unverified_elsewhere(self, candidates: Sequence[Dict[str, Any]], listed: Dict[str, Item],
+                                    items: Sequence[Item]) -> None:
+        """``served_elsewhere``: retry the catalog push, then the delete once the store commit is on its remote.
+        No rescan and no served check (no api is called)."""
+        for row in candidates:
+            item = listed[row['key']]
+            verified = bool(row['catalog_verified'])
+            warnings: List[str] = []
+            if not verified and self.pipeline.config.push_catalog:
+                pushed, warnings = self.pipeline.repush(item, row['kind'] or 'new', row['sha256'] or '')
+                if pushed is None:
+                    self.db.transition(row['key'], 'needs_decision', '; '.join(warnings), error='; '.join(warnings))
+                    continue
+                verified = pushed
+                self.db.upsert(row['key'], catalog_verified=int(verified))
+            if warnings:
+                self.db.event(row['key'], 'live', 'retry: ' + '; '.join(warnings)[:1000])
+            outcome = Outcome(state='live', served=None, catalog_verified=verified, db_id=row['db_id'],
+                              consumed=json.loads(row['consumed'] or '{}'),
+                              shared_keys=json.loads(row['shared_keys'] or '[]'),
+                              post_failed=json.loads(row['post_failed'] or '[]'), git_commit=row['git_commit'])
+            self.delete_if_verified(item, outcome, items, retry_push=True)
 
     def prune_work_dirs(self) -> None:
         """Remove work dirs of finished items older than ``work_ttl_days`` (held and failed ones are kept that long)."""

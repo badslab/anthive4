@@ -2395,7 +2395,10 @@ class DepositService:
             'files': [{'name': entry['name'], 'kind': entry['kind'], 'key': entry['key'], 'size': entry['size'],
                        'sha256': entry['sha256'], 'method': entry['method'], 'state': entry['state']}
                       for entry in self.store.files(record['id'])],
-            'watch': ({'state': row['state'], 'served': bool(row.get('served')),
+            # served None: not checked (a served_elsewhere watcher; the site's own api serves it after its pull)
+            'watch': ({'state': row['state'],
+                       'served': None if row.get('served') is None and row['state'] == 'live'
+                       else bool(row.get('served')),
                        'catalog_verified': bool(row.get('catalog_verified')),
                        'incoming_deleted': bool(row.get('deleted'))} if matches else None),
             'report': report_summary(report),

@@ -668,6 +668,8 @@ INGEST_WATCH_DEFAULTS: Dict[str, Any] = {
     'delete_incoming_after_ingest': True,
     'delete_despite_post_warnings': True,
     'api_url': '',
+    # true: the site's api runs on another host (no local api); see doc/DATASET_INGESTION.md
+    'served_elsewhere': False,
     'low_priority': True,
     'require_update_marker': False,
     'min_free_gb': 50,

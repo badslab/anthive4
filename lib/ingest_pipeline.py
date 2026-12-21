@@ -635,7 +635,25 @@ def transient_exit(code: int) -> bool:
 
 class ApiOff(RuntimeError):
     """``api_url: off``: this host has no api, and publishing a dataset needs one (release,
-    rescan, the served check). Not transient: retrying changes nothing."""
+    rescan, the served check). Not transient: retrying changes nothing. A watcher with
+    ``ingest_watch.served_elsewhere`` never calls the api, so it never meets this."""
+
+
+#: What a watcher with ``served_elsewhere`` records instead of a served check.
+SERVED_ELSEWHERE_NOTE = "served by the site's own api after its pull"
+
+
+class _NoServer:
+    """The api of a store no local ant-serve serves (``served_elsewhere``): release and restore have nothing to
+    do. Rescans and served checks are skipped by their callers, so they are not here."""
+
+    base_url = None
+
+    def release(self, db_id: str) -> Dict[str, Any]:
+        return {}
+
+    def restore(self, db_id: str) -> Dict[str, Any]:
+        return {}
 
 
 class ApiClient:
@@ -914,6 +932,10 @@ class PipelineConfig:
     #: the site's named buckets (lib/storage.py, doc/DESIGN_multi_bucket.md); None: every catalog key is in
     #: ``bucket`` below ``catalog_prefix`` (one bucket, as before named buckets)
     storage: Any = None
+    #: ``ingest_watch.served_elsewhere``: the site's api runs on another host. No call to any api (release,
+    #: restore, rescan, served check); ``Outcome.served`` stays None (not checked) and the watcher deletes
+    #: incoming objects only when the catalog copy is verified and the store commit is on its remote.
+    served_elsewhere: bool = False
 
     @property
     def incoming(self) -> str:
@@ -942,7 +964,9 @@ class Outcome:
     shared_keys: List[str] = field(default_factory=list)
     report_path: Optional[str] = None
     held_reasons: List[str] = field(default_factory=list)
-    served: bool = False
+    #: True: the api serves the new version; None: not checked (``served_elsewhere``: the site's own api
+    #: serves it after its pull, :data:`SERVED_ELSEWHERE_NOTE`)
+    served: Optional[bool] = False
     catalog_verified: bool = False
     catalog_keys: List[str] = field(default_factory=list)
     archived_local: List[str] = field(default_factory=list)
@@ -958,8 +982,11 @@ class Outcome:
 
     @property
     def deletable(self) -> bool:
-        """True when the consumed incoming keys may be deleted (live, served, catalog copy verified)."""
-        return self.state == 'live' and self.served and self.catalog_verified and bool(self.consumed)
+        """True when the consumed incoming keys may be deleted (live, served, catalog copy verified).
+
+        A watcher with ``served_elsewhere`` uses its own rule instead (``Watcher.delete_if_verified``): served
+        is never checked there, and the store commit must be on its remote."""
+        return self.state == 'live' and self.served is True and self.catalog_verified and bool(self.consumed)
 
 
 def _now_iso() -> str:
@@ -1005,7 +1032,8 @@ class Pipeline:
 
     def recover(self) -> List[str]:
         """Roll interrupted swaps forward or back; call before processing any item."""
-        return recover_swaps(self.config.journal_dir, self.log, restore=self.api.restore)
+        restore = _NoServer().restore if self.config.served_elsewhere else self.api.restore
+        return recover_swaps(self.config.journal_dir, self.log, restore=restore)
 
     def _pull(self, obj: ObjInfo, dest: Path, manifest: Optional[Dict[str, str]] = None) -> None:
         """Download one object, pinned to the ETag of the listing; reuse a complete earlier pull."""
@@ -1757,7 +1785,8 @@ class Pipeline:
                 outcome.written.clear()
                 raise TransientError('stop requested before the swap; rolled back')
             try:
-                if (data_changed or views_changed) and db_id:   # released only for the seconds of the renames
+                # released only for the seconds of the renames; served_elsewhere: no local api holds it
+                if (data_changed or views_changed) and db_id and not cfg.served_elsewhere:
                     try:
                         self.api.release(db_id)
                     except TransientError:
@@ -1901,7 +1930,13 @@ class Pipeline:
         return pending
 
     def _rescan_and_verify(self, outcome: Outcome) -> None:
-        """Rescan, then check that the server answers with the new sha256 and version."""
+        """Rescan, then check that the server answers with the new sha256 and version.
+
+        With ``served_elsewhere`` there is no api to ask: ``served`` is recorded as None (not checked)."""
+        if self.config.served_elsewhere:
+            outcome.served = None
+            self.progress(f'served check skipped: {SERVED_ELSEWHERE_NOTE}')
+            return
         try:
             result = self.api.rescan()
         except TransientError as exc:
@@ -2131,10 +2166,11 @@ class Pipeline:
             self._update_resume(item, done_steps=sorted(done), post_failed=sorted(
                 set(marker.get('post_failed') or []) | set(outcome.post_failed)))
         outcome.post_failed = sorted(set(marker.get('post_failed') or []) | set(outcome.post_failed))
-        try:
-            self.api.rescan()
-        except TransientError as exc:
-            outcome.warnings.append(f'final rescan failed: {exc}')
+        if not cfg.served_elsewhere:
+            try:
+                self.api.rescan()
+            except TransientError as exc:
+                outcome.warnings.append(f'final rescan failed: {exc}')
         self._resume_path(item).unlink(missing_ok=True)
 
     def _manifest(self, outcome: Outcome) -> None:
@@ -2326,7 +2362,8 @@ class Pipeline:
                 version, archived, warnings = import_de_all_or_nothing(
                     store_root=self.config.store_root, md=md, db_id=db_id, work=work,
                     tables=[(staged_data, meta, study) for _o, _m, meta, study, staged_data, _s in plan],
-                    replace=clashes, runner=self.runner, api=self.api, today=today, change=change_text,
+                    replace=clashes, runner=self.runner,
+                    api=_NoServer() if self.config.served_elsewhere else self.api, today=today, change=change_text,
                     archive=self.archive_de_study)
             except DeImportFailed as exc:
                 outcome.state = 'failed'
@@ -2346,23 +2383,35 @@ class Pipeline:
                 outcome.consumed[obj.key] = obj.etag
                 outcome.consumed[mus_obj.key] = mus_obj.etag
             change = change_text(archived)
-        if self.config.push_catalog and served_sidecar.exists():
+        elsewhere = self.config.served_elsewhere
+        if self.config.push_catalog and elsewhere:
+            # the site reads the dataset from S3 only: the new duckdb goes too, and both copies are verified
+            outcome.catalog_verified = self._push_verified([served_duckdb, served_sidecar], store_dir,
+                                                           outcome.warnings)
+        elif self.config.push_catalog and served_sidecar.exists():
             rel = store_dir.relative_to(self.config.store_root)
             try:
                 bucket, prefix = self._place(rel.as_posix())
                 self._upload(served_sidecar, f'{prefix}{rel.as_posix()}/{served_sidecar.name}', bucket=bucket)
             except Exception as exc:  # noqa: BLE001
                 outcome.warnings.append(f'push of {served_sidecar.name} failed: {exc}')
-        try:
-            self.api.rescan()
-            outcome.served = True
-        except TransientError as exc:
-            outcome.warnings.append(f'rescan failed: {exc}')
+        if elsewhere:
+            outcome.served = None
+        else:
+            try:
+                self.api.rescan()
+                outcome.served = True
+            except TransientError as exc:
+                outcome.warnings.append(f'rescan failed: {exc}')
         if self.config.store_git_commit:
-            dataset_deposit._commit_md(self.config.store_root, md, f'deposit {deposit.get("id")}: {change}\n',
-                                       self.config.git_identity,
-                                       lambda cmd: _CompletedRun(*self.runner.run('git', cmd)),
-                                       outcome.warnings.append)
+            committed = dataset_deposit._commit_md(self.config.store_root, md,
+                                                   f'deposit {deposit.get("id")}: {change}\n',
+                                                   self.config.git_identity,
+                                                   lambda cmd: _CompletedRun(*self.runner.run('git', cmd)),
+                                                   outcome.warnings.append)
+            if committed and elsewhere and self.config.store_git_push:
+                self._push_store(outcome.warnings)
+        outcome.written[str(md)] = sha256_file(md)
         outcome.state = 'live'
         outcome.detail = change
         shutil.rmtree(work, ignore_errors=True)
@@ -2421,14 +2470,89 @@ class Pipeline:
         code, head = self.runner.run('git rev-parse', ['git', '-C', store, 'rev-parse', 'HEAD'])
         outcome.git_commit = head.strip().splitlines()[-1] if code == 0 and head.strip() else None
         if self.config.store_git_push:
-            code, ahead = self.runner.run('git rev-list', ['git', '-C', store, 'rev-list', '--count', '@{u}..HEAD'])
-            if code != 0 or ahead.strip().splitlines()[-1:] != ['1']:
-                outcome.warnings.append(f'store_git_push: not pushed, the store branch has other unpushed commits '
-                                        f'or no upstream ({ahead.strip()[:80]})')
-                return
-            code, tail = self.runner.run('git push', ['git', '-C', store, 'push'])
-            if code != 0:
-                outcome.warnings.append(f'git push failed: {tail}')
+            self._push_store(outcome.warnings)
+
+    def _push_store(self, warnings: List[str]) -> bool:
+        """``git push`` the store branch when the route's commit is the only unpushed one. True when pushed."""
+        store = self.config.store_root
+        code, ahead = self.runner.run('git rev-list', ['git', '-C', store, 'rev-list', '--count', '@{u}..HEAD'])
+        if code != 0 or ahead.strip().splitlines()[-1:] != ['1']:
+            warnings.append(f'store_git_push: not pushed, the store branch has other unpushed commits '
+                            f'or no upstream ({ahead.strip()[:80]})')
+            return False
+        code, tail = self.runner.run('git push', ['git', '-C', store, 'push'])
+        if code != 0:
+            warnings.append(f'git push failed: {tail}')
+            return False
+        return True
+
+    def dataset_store_files(self, item: Item) -> List[Path]:
+        """The git-tracked catalogue files of an item in the store: its ``.md`` and ``.h5ad.mus`` and the
+        group's ``index.md`` (what a site's ``git pull`` must bring before it can serve the dataset)."""
+        store_dir = self.config.store_root / item.rel_dir
+        files = [store_dir / f'{item.basename}.md', store_dir / f'{item.basename}{MUS_SUFFIX}',
+                 self.config.store_root / item.data_project / 'index.md']
+        return [path for path in files if path.exists()]
+
+    def store_on_remote(self, paths: Sequence[Path], commit: Optional[str] = None) -> Tuple[bool, str]:
+        """Are these store files committed, with every commit that changed them on the branch's upstream?
+
+        That is what a site on another host sees after its ``git pull`` (``served_elsewhere``). Returns
+        ``(True, '')`` or ``(False, why)``. With ``commit`` (the route's own commit, on a later poll) and
+        ``store_git_push``, a push that failed before is tried once more, under the rule of the first push
+        (the route's commit is HEAD and the only unpushed commit).
+        """
+        store = self.config.store_root
+        if not (store / '.git').exists():
+            return False, f'{store} is not a git repository'
+        rel = [str(Path(path).relative_to(store)) for path in paths if Path(path).exists()]
+        if not rel:
+            return False, 'the dataset has no catalogue file in the store'
+        names = ', '.join(Path(name).name for name in rel)
+        code, _out = self.runner.run('git ls-files', ['git', '-C', store, 'ls-files', '--error-unmatch', '--', *rel])
+        if code != 0:
+            return False, f'not committed in the store repository: {names}'
+        code, _out = self.runner.run('git diff', ['git', '-C', store, 'diff', '--quiet', 'HEAD', '--', *rel])
+        if code != 0:
+            return False, f'changes not committed in the store repository: {names}'
+        code, ahead = self.runner.run('git rev-list', ['git', '-C', store, 'rev-list', '--count', '@{u}..HEAD',
+                                                       '--', *rel])
+        if code != 0:
+            return False, f'the store branch has no upstream ({ahead.strip()[:80]})'
+        if ahead.strip().splitlines()[-1:] == ['0']:
+            return True, ''
+        if commit and self.config.store_git_push:
+            code, head = self.runner.run('git rev-parse', ['git', '-C', store, 'rev-parse', 'HEAD'])
+            if code == 0 and head.strip().splitlines()[-1:] == [commit] and self._push_store([]):
+                return self.store_on_remote(paths)
+        return False, ("the store commit is not on the store repository's remote yet (store_git_push failed or "
+                       "was refused); push the store repository and the next poll checks again")
+
+    def _push_verified(self, paths: Sequence[Path], store_dir: Path, warnings: List[str]) -> bool:
+        """Upload these store files (those that exist) to their collection's bucket and verify each copy by HEAD:
+        the same size, the sha256 written with it and an ETag computed from the store file. True when all are."""
+        rel = store_dir.relative_to(self.config.store_root).as_posix()
+        bucket, prefix = self._place(rel)
+        verified = True
+        for path in paths:
+            if not path.exists():
+                continue
+            key = f'{prefix}{rel}/{path.name}'
+            size = path.stat().st_size
+            sha, single_etag, multi_etag = sha256_and_etags(path, adjusted_part_size(size, MULTIPART_THRESHOLD))
+            try:
+                self._upload(path, key, sha, bucket=bucket)
+                head = self.s3.head_object(Bucket=bucket, Key=key)
+            except Exception as exc:  # noqa: BLE001 - published already; the incoming objects stay
+                warnings.append(f'push of {path.name} failed: {exc}')
+                verified = False
+                continue
+            etag = str(head.get('ETag', '')).strip('"')
+            if int(head.get('ContentLength', -1)) != size or (head.get('Metadata') or {}).get('sha256') != sha \
+                    or not etag or (etag not in (single_etag, multi_etag) and not etag_matches_file(etag, path)):
+                warnings.append(f'catalog copy {key} could not be verified (size, sha256 or ETag)')
+                verified = False
+        return verified
 
 
 class _CompletedRun:
