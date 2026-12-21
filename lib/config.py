@@ -753,7 +753,81 @@ def get_ingest_watch_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str,
     return settings
 
 
-INCOMING_S3_FIELDS = ('endpoint', 'region', 'bucket', 'access_key_id', 'secret_access_key')
+# ── TLS of S3 clients (per block) ──────────────────────────────────────────────
+
+#: The key of an S3 block (``s3``, ``storage.buckets.<name>``, ``datasets_deposit_s3``, ``artefacts_s3``,
+#: ``ingest_watch.incoming_s3``) that names the PEM file of the CA that signed its server's certificate (a
+#: server with the lab's own CA). Only clients of that block verify against it; every other block keeps the
+#: system trust store, so one process can talk to a public-CA bucket and a lab-CA bucket at once (a
+#: process-wide AWS_CA_BUNDLE would replace the store for both). There is no switch that turns verification off.
+CA_BUNDLE_FIELD = 'ca_bundle'
+
+
+def ca_bundle_value(raw: Any, where: str) -> Optional[str]:
+    """The ``ca_bundle`` of one block as written: None when unset or empty, else an absolute path.
+
+    Only the form is checked here (the file is checked where a client is made, :func:`s3_tls_options`): a
+    config may be rendered on a host where the file sits at another path.
+
+    Raises:
+        ConfigError: not a string (``true``, a list), or not an absolute path.
+    """
+    if raw is None or raw == '' or raw is False:
+        return None
+    if not isinstance(raw, str):
+        raise ConfigError(f'ERROR: [Config] {where}.{CA_BUNDLE_FIELD} must be the path of a PEM file, '
+                          f'not {raw!r}')
+    text = os.path.expanduser(raw.strip())
+    if not text:
+        return None
+    if not os.path.isabs(text):
+        raise ConfigError(f'ERROR: [Config] {where}.{CA_BUNDLE_FIELD} must be an absolute path, not {raw!r}')
+    return text
+
+
+def inherited_ca_bundle(own: Optional[Dict[str, Any]], base: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The ``ca_bundle`` of a block that takes what it does not set from ``base`` (``datasets_deposit_s3``,
+    ``artefacts_s3`` and ``central_watcher`` over ``s3``). A CA belongs to its server: the block's own
+    ``ca_bundle`` when set; none when the block names its own endpoint without one (another server, default
+    verification); else the one of ``base``, whose endpoint it uses."""
+    own = own or {}
+    if str(own.get(CA_BUNDLE_FIELD) or '').strip():
+        return own[CA_BUNDLE_FIELD]
+    if str(own.get('endpoint') or '').strip():
+        return None
+    return (base or {}).get(CA_BUNDLE_FIELD) or None
+
+
+def s3_tls_options(block: Optional[Dict[str, Any]], where: str) -> Dict[str, Any]:
+    """The TLS keyword arguments of a boto3 client for one S3 block: ``{'verify': <path>}`` when the block
+    names a ``ca_bundle``, else ``{}`` (default verification against the system trust store). Every S3 client
+    is made with ``**s3_tls_options(block, where)``; ``where`` names the block in errors.
+
+    Presigned URLs carry no CA: whoever opens one (a browser, vark) verifies the server with its own trust store.
+
+    Raises:
+        ConfigError: the block has a ``verify`` key (verification cannot be switched off; name a CA with
+            ``ca_bundle``), the path is not absolute, does not exist, is not a file or cannot be read.
+    """
+    block = block or {}
+    if 'verify' in block:
+        raise ConfigError(f'ERROR: [Config] {where}: verify is not a setting, S3 clients always verify the '
+                          f'server certificate; for a server with its own CA set {CA_BUNDLE_FIELD} to the CA '
+                          f'certificate (PEM)')
+    path = ca_bundle_value(block.get(CA_BUNDLE_FIELD), where)
+    if path is None:
+        return {}
+    if not os.path.exists(path):
+        raise ConfigError(f'ERROR: [Config] {where}: {CA_BUNDLE_FIELD} {path} does not exist (the CA certificate '
+                          f'of that S3 server, PEM)')
+    if not os.path.isfile(path):
+        raise ConfigError(f'ERROR: [Config] {where}: {CA_BUNDLE_FIELD} {path} is not a file')
+    if not os.access(path, os.R_OK):
+        raise ConfigError(f'ERROR: [Config] {where}: {CA_BUNDLE_FIELD} {path} is not readable by this user')
+    return {'verify': path}
+
+
+INCOMING_S3_FIELDS = ('endpoint', 'region', 'bucket', 'access_key_id', 'secret_access_key', CA_BUNDLE_FIELD)
 INCOMING_S3_SECRET_FILES = {'access_key_id': 'incoming_s3_access_key_id',
                             'secret_access_key': 'incoming_s3_secret_access_key'}
 
@@ -775,6 +849,8 @@ def get_ingestion_s3(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     ``ANTHIVE_INGEST_WATCH_INCOMING_S3_<FIELD>`` > for the key pair the secrets files
     ``<ingest_state_dir>/secrets/incoming_s3_access_key_id`` and ``incoming_s3_secret_access_key`` >
     ``ingest_watch.incoming_s3`` > ``datasets_deposit_s3`` > the ``s3`` block (endpoint, region, bucket).
+    ``ca_bundle`` (env ``ANTHIVE_INGEST_WATCH_INCOMING_S3_CA_BUNDLE``) follows the endpoint: the first of those
+    levels that names a ``ca_bundle`` or an ``endpoint`` decides ('' = default verification).
 
     Returns a dict with those fields plus ``source`` (``incoming_s3``, ``datasets_deposit_s3`` or ``s3``) and
     ``own_pair``: True when the watcher must use this key pair for the ingestion bucket (a bucket other than
@@ -829,6 +905,15 @@ def get_ingestion_s3(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         out['secret_access_key'] = str(deposit.get('secret_access_key') or '').strip()
         out['source'] = ('incoming_s3' if explicit['bucket'] else 'datasets_deposit_s3' if deposit_bucket
                          else 's3')
+    # the CA follows the endpoint: the first level that names a ca_bundle or an endpoint decides
+    out[CA_BUNDLE_FIELD] = ''
+    for level, where in ((explicit, 'ingest_watch.incoming_s3'), (deposit, 'datasets_deposit_s3'), (base, 's3')):
+        ca_bundle = ca_bundle_value(level.get(CA_BUNDLE_FIELD), where)
+        if ca_bundle:
+            out[CA_BUNDLE_FIELD] = ca_bundle
+            break
+        if str(level.get('endpoint') or '').strip():
+            break
     out['own_pair'] = bool(out['bucket'] != data_bucket and out['access_key_id'] and out['secret_access_key'])
     if not out['own_pair']:
         out['access_key_id'] = out['secret_access_key'] = ''
@@ -841,7 +926,9 @@ def get_incoming_s3(cfg: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, 
     ingestion = get_ingestion_s3(cfg)
     if not ingestion['own_pair']:
         return None
-    return {field: ingestion[field] for field in INCOMING_S3_FIELDS}
+    # ca_bundle only when one is named (an empty one means the system trust store)
+    return {field: ingestion[field] for field in INCOMING_S3_FIELDS
+            if field != CA_BUNDLE_FIELD or ingestion[field]}
 
 
 def get_dataset_ingest_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -945,6 +1032,7 @@ def get_dataset_deposit_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[s
     deposit_s3 = dict(cfg.get('datasets_deposit_s3') or {})
     if deposit_s3.get('access_key_id') and deposit_s3.get('secret_access_key'):
         s3 = {**{k: base_s3.get(k) for k in ('endpoint', 'region', 'bucket', 'use_path_style')}, **deposit_s3}
+        s3[CA_BUNDLE_FIELD] = inherited_ca_bundle(deposit_s3, base_s3)
         credential_source = 'datasets_deposit_s3'
     else:
         s3 = base_s3
@@ -1075,6 +1163,7 @@ def get_artefact_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any
     if own_s3.get('access_key_id') and own_s3.get('secret_access_key'):
         settings['s3'] = {**{k: base_s3.get(k) for k in ('endpoint', 'region', 'bucket', 'use_path_style')},
                           **own_s3}
+        settings['s3'][CA_BUNDLE_FIELD] = inherited_ca_bundle(own_s3, base_s3)
         settings['credential_source'] = 'artefacts_s3'
     else:
         settings['s3'] = base_s3
@@ -1735,10 +1824,10 @@ BUCKET_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,62}$')
 BUCKET_MODES = ('rw', 'ro')
 BUCKET_HOLDS = ('any', 'open', 'restricted')
 STORAGE_BUCKET_FIELDS = ('endpoint', 'region', 'bucket', 'prefix', 'mode', 'holds', 'use_path_style',
-                         'access_key_id', 'secret_access_key')
+                         'access_key_id', 'secret_access_key', CA_BUNDLE_FIELD)
 #: the s3 fields a ``storage:`` site takes from its default bucket
 _S3_FROM_STORAGE = ('endpoint', 'region', 'bucket', 'prefix', 'use_path_style', 'access_key_id',
-                    'secret_access_key')
+                    'secret_access_key', CA_BUNDLE_FIELD)
 #: seconds a process trusts its read of a bucket marker (``<prefix>_anthive_bucket.json``)
 MARKER_CACHE_SECONDS = 300.0
 
@@ -1798,6 +1887,7 @@ def _parse_storage(block: Any) -> Dict[str, Any]:
             'use_path_style': bool(entry.get('use_path_style') or False),
             'access_key_id': entry.get('access_key_id') or None,
             'secret_access_key': entry.get('secret_access_key') or None,
+            CA_BUNDLE_FIELD: ca_bundle_value(entry.get(CA_BUNDLE_FIELD), where),
         }
     default = str(block.get('default_bucket') or '').strip()
     if not default:
@@ -1857,6 +1947,7 @@ def _legacy_storage(cfg: Dict[str, Any]) -> Dict[str, Any]:
             'use_path_style': bool(s3.get('use_path_style') or False),
             'access_key_id': s3.get('access_key_id') or None,
             'secret_access_key': s3.get('secret_access_key') or None,
+            CA_BUNDLE_FIELD: ca_bundle_value(s3.get(CA_BUNDLE_FIELD), 's3'),
         }
     return {'default_bucket': LEGACY_BUCKET_NAME, 'buckets': buckets, 'legacy': True}
 
@@ -1864,7 +1955,7 @@ def _legacy_storage(cfg: Dict[str, Any]) -> Dict[str, Any]:
 def get_storage(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The named buckets of this site (doc/DESIGN_multi_bucket.md): ``{default_bucket, buckets, legacy}``,
     each bucket ``{name, endpoint, region, bucket, prefix, mode, holds, use_path_style, access_key_id,
-    secret_access_key}``. A config without ``storage:`` gives one bucket ``home`` from its ``s3`` block
+    secret_access_key, ca_bundle}``. A config without ``storage:`` gives one bucket ``home`` from its ``s3`` block
     (``legacy`` true), so every key stays what it was; no bucket at all when ``s3.bucket`` is unset.
     ``lib/storage.py`` wraps this; use that module rather than the dict."""
     cfg = cfg if cfg is not None else get_config()
@@ -1897,6 +1988,11 @@ def apply_storage(config: Dict[str, Any]) -> None:
     if s3.get('bucket') and str(s3['bucket']) != default['bucket']:
         raise ConfigError(f'ERROR: [Config] s3.bucket {s3["bucket"]!r} differs from the default bucket '
                           f'{default["bucket"]!r}: with storage: set, leave the s3 location out')
+    given_ca = ca_bundle_value(s3.get(CA_BUNDLE_FIELD), 's3')
+    if given_ca and given_ca != default[CA_BUNDLE_FIELD]:
+        raise ConfigError(f'ERROR: [Config] s3.ca_bundle differs from the default bucket\'s ca_bundle: with storage: '
+                          f'set, name the CA on the bucket (storage.buckets.{storage["default_bucket"]}.ca_bundle) '
+                          f'and leave it out of s3')
     for field in _S3_FROM_STORAGE:
         value = default.get(field)
         if field in ('access_key_id', 'secret_access_key') and not value:

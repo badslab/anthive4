@@ -36,12 +36,13 @@ from metadata import parse_md_file
 import storage as storage_lib
 
 
-def make_s3_client(s3_cfg: dict):
-    """Create a boto3 S3 client from the anthive S3 config block"""
+def make_s3_client(s3_cfg: dict, where: str = 's3'):
+    """Create a boto3 S3 client from the anthive S3 config block (its ca_bundle, if any, verifies the server)"""
     import boto3
     from botocore.config import Config
+    import config as config_module
 
-    kwargs = {}
+    kwargs = dict(config_module.s3_tls_options(s3_cfg, where))
 
     endpoint = s3_cfg.get('endpoint')
     if endpoint:

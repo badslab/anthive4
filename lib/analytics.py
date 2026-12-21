@@ -681,6 +681,37 @@ def s3_secret_statements(s3_config: Any) -> List[Tuple[str, List[str]]]:
     return statements
 
 
+def s3_ca_cert_file(s3_config: Any, db_url: str) -> Optional[str]:
+    """The CA certificate DuckDB must verify ``db_url``'s server with: the ``ca_bundle`` of the block whose
+    scope holds ``db_url`` (the longest scope wins; one unscoped block holds every URL), or None for the system
+    trust store. A pooled or analytics instance reads one dataset, so one CA per instance is enough
+    (``SET ca_cert_file`` is per database instance and replaces the system store for it).
+
+    Raises:
+        config.ConfigError: the block names a file that does not exist or cannot be read.
+    """
+    import config as config_module  # noqa: PLC0415
+
+    blocks = [s3_config or {}] if not isinstance(s3_config, list) else [block or {} for block in s3_config]
+    best: Optional[Dict[str, Any]] = None
+    best_length = -1
+    for block in blocks:
+        scope = str(block.get('scope') or '')
+        if scope and not db_url.startswith(scope):
+            continue
+        if not scope and len(blocks) > 1:
+            bucket = str(block.get('bucket') or '')
+            if not bucket or not db_url.startswith(f's3://{bucket}/'):
+                continue
+        if len(scope) > best_length:
+            best, best_length = block, len(scope)
+    if best is None:
+        return None
+    physical = db_url[len('s3://'):].split('/', 1)[0] if db_url.startswith('s3://') else ''
+    where = f'the S3 block of bucket {physical}' if physical else 's3'
+    return config_module.s3_tls_options(best, where).get('verify')
+
+
 def _open_analytics_connection(
     db_url: str,
     s3_config: Any = None,
@@ -719,6 +750,10 @@ def _open_analytics_connection(
                 conn.execute("INSTALL httpfs; LOAD httpfs;")
             for secret_name, fields in s3_secret_statements(s3_config):
                 conn.execute(f"CREATE OR REPLACE SECRET {secret_name} ({', '.join(fields)})")
+            ca_cert = s3_ca_cert_file(s3_config, db_url)
+            if ca_cert:
+                # the dataset's bucket names its server's own CA (s3.ca_bundle / storage.buckets.<name>.ca_bundle)
+                conn.execute(f"SET ca_cert_file = {sql_str(ca_cert)}")
             # The dataset's own folder in the bucket (its parquet sidecars).
             allowed_directories.append(db_url.rsplit('/', 1)[0] + '/')
         conn.execute(f"ATTACH {sql_str(db_url)} AS db (READ_ONLY)")

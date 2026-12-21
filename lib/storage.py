@@ -74,6 +74,10 @@ class Bucket:
     use_path_style: bool = False
     access_key_id: Optional[str] = field(default=None, repr=False)
     secret_access_key: Optional[str] = field(default=None, repr=False)
+    #: the CA certificate (PEM) of a server with its own CA; None = the system trust store
+    ca_bundle: Optional[str] = None
+    #: where this bucket is configured (``s3`` or ``storage.buckets.<name>``), for error messages
+    config_block: str = field(default='', compare=False, repr=False)
 
     @property
     def writable(self) -> bool:
@@ -102,12 +106,17 @@ class Bucket:
         """The fields of an ``s3:`` block for this bucket (for code that takes one)."""
         return {'endpoint': self.endpoint, 'region': self.region, 'bucket': self.bucket, 'prefix': self.prefix,
                 'use_path_style': self.use_path_style, 'access_key_id': self.access_key_id,
-                'secret_access_key': self.secret_access_key}
+                'secret_access_key': self.secret_access_key, 'ca_bundle': self.ca_bundle}
+
+    @property
+    def where(self) -> str:
+        """The config block of this bucket, as error messages name it."""
+        return self.config_block or f'storage.buckets.{self.name}'
 
     def public(self) -> Dict[str, Any]:
         """Name, place and mode, never the keys (for logs and ``ant storage status``)."""
         return {'name': self.name, 'bucket': self.bucket, 'prefix': self.prefix, 'endpoint': self.endpoint or '',
-                'mode': self.mode, 'holds': self.holds, 'keys': self.has_keys}
+                'mode': self.mode, 'holds': self.holds, 'keys': self.has_keys, 'ca_bundle': self.ca_bundle or ''}
 
 
 @dataclass(frozen=True)
@@ -203,7 +212,7 @@ def from_config(cfg: Optional[Dict[str, Any]] = None, store: Optional[Path] = No
     """The :class:`Storage` of a config (``store`` default: the configured h5adstore)."""
     cfg = cfg if cfg is not None else config_module.get_config()
     raw = config_module.get_storage(cfg)
-    buckets = {name: Bucket(**{key: value for key, value in entry.items()})
+    buckets = {name: Bucket(**entry, config_block='s3' if raw['legacy'] else f'storage.buckets.{name}')
                for name, entry in raw['buckets'].items()}
     if store is None:
         try:
@@ -218,7 +227,7 @@ def from_s3_block(s3_block: Optional[Dict[str, Any]], store: Optional[Path] = No
     """The legacy :class:`Storage` of one ``s3`` block: bucket ``home`` (none without ``bucket``). For code
     handed only an ``s3`` block (tests, old callers)."""
     raw = config_module.get_storage({'s3': dict(s3_block or {})})
-    buckets = {name: Bucket(**entry) for name, entry in raw['buckets'].items()}
+    buckets = {name: Bucket(**entry, config_block='s3') for name, entry in raw['buckets'].items()}
     return Storage(buckets=buckets, default_name=raw['default_bucket'], legacy=True, site=site,
                    store=Path(store) if store is not None else None)
 
@@ -647,11 +656,13 @@ def _endpoint_url(endpoint: Optional[str]) -> Optional[str]:
 
 
 def make_client(bucket: Bucket, **kwargs: Any) -> Any:
-    """A boto3 client with this bucket's endpoint, region and key pair (path style when configured)."""
+    """A boto3 client with this bucket's endpoint, region and key pair (path style when configured), verifying
+    the server against the bucket's ``ca_bundle`` when it names one (``config.s3_tls_options``; a missing file
+    raises :class:`config.ConfigError` here, naming the block and the path)."""
     import boto3  # noqa: PLC0415
     from botocore.config import Config as BotoConfig  # noqa: PLC0415
 
-    options: Dict[str, Any] = {}
+    options: Dict[str, Any] = dict(config_module.s3_tls_options({'ca_bundle': bucket.ca_bundle}, bucket.where))
     if bucket.use_path_style:
         options['config'] = BotoConfig(s3={'addressing_style': 'path'})
     options.update(kwargs)
@@ -678,9 +689,11 @@ def probe_client(bucket: Bucket) -> Any:
 
 
 def _same_account(first: Bucket, second: Bucket) -> bool:
+    """Whether one client serves both buckets: same endpoint, region, key pair, addressing and CA."""
     return (first.endpoint or '', first.region, first.access_key_id or '', first.secret_access_key or '',
-            first.use_path_style) == (second.endpoint or '', second.region, second.access_key_id or '',
-                                      second.secret_access_key or '', second.use_path_style)
+            first.use_path_style, first.ca_bundle or '') == (
+        second.endpoint or '', second.region, second.access_key_id or '', second.secret_access_key or '',
+        second.use_path_style, second.ca_bundle or '')
 
 
 def router(storage: Storage, client_factory: Any = None, extra_clients: Optional[Dict[str, Any]] = None,

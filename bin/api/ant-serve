@@ -414,8 +414,9 @@ class ConnectionPool:
             return [block for block in self.s3_config if block]
         return [self.s3_config] if self.s3_config else []
 
-    def _configure_s3(self, conn) -> None:
-        """Load httpfs and register the S3 secrets (one per named bucket, scoped).
+    def _configure_s3(self, conn, db_key: str = '') -> None:
+        """Load httpfs and register the S3 secrets (one per named bucket, scoped), and the CA certificate of the
+        dataset's bucket when it names one (``ca_bundle``; per instance, which reads that one dataset).
         Must run before hardening."""
         if not self._httpfs_installed:
             conn.execute("INSTALL httpfs")
@@ -423,6 +424,9 @@ class ConnectionPool:
         conn.execute("LOAD httpfs")
         for secret_name, fields in analytics.s3_secret_statements(self._s3_blocks() or {}):
             conn.execute(f"CREATE OR REPLACE SECRET {secret_name} ({', '.join(fields)})")
+        ca_cert = analytics.s3_ca_cert_file(self._s3_blocks(), db_key) if db_key else None
+        if ca_cert:
+            conn.execute(f"SET ca_cert_file = {sql_str(ca_cert)}")
 
     def _open_instance(self, db_key: str) -> _DbInstance:
         """Open a private instance, ATTACH the dataset read-only, harden, lock."""
@@ -434,7 +438,7 @@ class ConnectionPool:
         try:
             allowed = list(self.allowed_directories)
             if db_key.startswith('s3://'):
-                self._configure_s3(conn)
+                self._configure_s3(conn, db_key)
                 # the dataset's own folder (its parquet sidecars)
                 allowed.append(db_key.rsplit('/', 1)[0] + '/')
             else:
@@ -17828,8 +17832,9 @@ _artefact_service_instance = None
 _artefact_service_lock = Lock()
 
 
-def _artefact_s3_client(s3_cfg: Dict[str, Any]):
-    """boto3 client for HEAD and presigned GETs of artefact files (SigV4; path style when configured)."""
+def _artefact_s3_client(s3_cfg: Dict[str, Any], where: str = 'artefacts_s3 (or s3)'):
+    """boto3 client for HEAD and presigned GETs of artefact files (SigV4; path style when configured; the
+    block's ca_bundle verifies the server for the HEADs, a presigned GET is verified by whoever opens it)."""
     import boto3  # noqa: PLC0415
     from botocore.config import Config as BotoConfig  # noqa: PLC0415
     endpoint = s3_cfg.get('endpoint') or None
@@ -17839,6 +17844,7 @@ def _artefact_s3_client(s3_cfg: Dict[str, Any]):
         's3', endpoint_url=endpoint, region_name=s3_cfg.get('region') or 'us-east-1',
         aws_access_key_id=s3_cfg.get('access_key_id') or None,
         aws_secret_access_key=s3_cfg.get('secret_access_key') or None,
+        **_anthive_config_module.s3_tls_options(s3_cfg, where),
         config=BotoConfig(signature_version='s3v4',
                           s3={'addressing_style': 'path' if s3_cfg.get('use_path_style') else 'auto'},
                           retries={'max_attempts': 3, 'mode': 'standard'}))
@@ -17859,7 +17865,7 @@ def _artefact_router(site_storage, settings: Dict[str, Any]):
     def client_for(named):
         if named.name == default_name or not named.has_keys:
             return _artefact_s3_client(settings['s3'])
-        return _artefact_s3_client(named.s3_block())
+        return _artefact_s3_client(named.s3_block(), named.where)
     return storage_lib.router(site_storage, client_factory=client_for)
 
 
@@ -18770,8 +18776,9 @@ def _require_dataset_uploader(request: Request, admin_ok: bool = False, kinds: T
         status_code=403)
 
 
-def _deposit_s3_client(s3_cfg: Dict[str, Any]):
-    """boto3 client for presigning and completing uploads (SigV4; path style when configured)."""
+def _deposit_s3_client(s3_cfg: Dict[str, Any], where: str = 'datasets_deposit_s3 (or s3)'):
+    """boto3 client for presigning and completing uploads (SigV4; path style when configured; the block's
+    ca_bundle verifies the server for the calls this process makes, a presigned URL is verified by its user)."""
     import boto3  # noqa: PLC0415
     from botocore.config import Config as BotoConfig  # noqa: PLC0415
     endpoint = s3_cfg.get('endpoint') or None
@@ -18781,6 +18788,7 @@ def _deposit_s3_client(s3_cfg: Dict[str, Any]):
         's3', endpoint_url=endpoint, region_name=s3_cfg.get('region') or 'us-east-1',
         aws_access_key_id=s3_cfg.get('access_key_id') or None,
         aws_secret_access_key=s3_cfg.get('secret_access_key') or None,
+        **_anthive_config_module.s3_tls_options(s3_cfg, where),
         config=BotoConfig(signature_version='s3v4',
                           s3={'addressing_style': 'path' if s3_cfg.get('use_path_style') else 'auto'},
                           retries={'max_attempts': 5, 'mode': 'standard'}))

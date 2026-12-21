@@ -140,6 +140,7 @@ def _s3_client(s3_cfg: dict):
     if _multi():
         # one client surface over every named bucket; a write to a read-only bucket is refused before it is sent
         return storage_lib.router(_STORAGE)
+    import config as config_module  # noqa: PLC0415
     endpoint = s3_cfg.get('endpoint')
     return boto3.client(
         's3',
@@ -147,6 +148,7 @@ def _s3_client(s3_cfg: dict):
         region_name=s3_cfg.get('region', 'us-east-1'),
         aws_access_key_id=s3_cfg.get('access_key_id'),
         aws_secret_access_key=s3_cfg.get('secret_access_key'),
+        **config_module.s3_tls_options(s3_cfg, 's3'),
     )
 
 

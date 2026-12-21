@@ -184,6 +184,8 @@ datasets_deposit_update_policy: own
 # endpoint, region and bucket default to the s3 block. Empty: the s3 block's bucket and keys. A watcher that
 # reads this anthive.yaml (one host, or the central watcher host) takes its ingestion bucket from here, and
 # uses this key pair for it when the bucket is not s3.bucket (in s3.bucket itself it keeps the s3 keys).
+# ca_bundle: the CA certificate of a server with its own CA (see s3.ca_bundle); unset, it is s3.ca_bundle
+# when this block names no endpoint of its own, else the system trust store.
 datasets_deposit_s3: {}
 # One central watcher for several sites (doc/DESIGN_dataset_ingestion.md section 24). true: this API writes
 # each deposit's signed record.json next to its uploads in the ingestion bucket and reads the watcher's
@@ -272,6 +274,7 @@ artefacts_serve_local: fallback
 # Read-only key pair for HEAD and signing GETs of artefact files (endpoint,
 # region and bucket from s3 unless given here). Empty: the s3 block's keys.
 # Env: ANTHIVE_ARTEFACTS_S3_ACCESS_KEY_ID, ANTHIVE_ARTEFACTS_S3_SECRET_ACCESS_KEY.
+# ca_bundle as in datasets_deposit_s3 (s3.ca_bundle unless this block names its own endpoint).
 artefacts_s3: {}
 
 # Where ingestion keeps its state (submissions, reports, overlap indexes).
@@ -344,7 +347,9 @@ ingest_watch:
   # datasets_deposit_s3, goes in <ingest_state_dir>/secrets/incoming_s3_access_key_id and
   # incoming_s3_secret_access_key (mode 600) or the env ANTHIVE_INGEST_WATCH_INCOMING_S3_ACCESS_KEY_ID /
   # _SECRET_ACCESS_KEY. A bucket here that differs from datasets_deposit_s3.bucket is refused. (The separate
-  # ingest_watch.incoming_bucket of 2.47.0 is gone: name the bucket in datasets_deposit_s3.)
+  # ingest_watch.incoming_bucket of 2.47.0 is gone: name the bucket in datasets_deposit_s3.) ca_bundle
+  # (env ANTHIVE_INGEST_WATCH_INCOMING_S3_CA_BUNDLE) as in s3.ca_bundle: the first of incoming_s3,
+  # datasets_deposit_s3 and s3 that names a ca_bundle or an endpoint decides.
   incoming_s3: {}
   # Copies between the two buckets: auto (server-side with one key pair, streamed through this host with two),
   # server (always server-side: the data keys must read the ingestion bucket), stream (always streamed).
@@ -607,6 +612,16 @@ s3:
   # Set false (default) for AWS-style virtual-hosted (bucket.s3.region.amazonaws.com)
   use_path_style: false
 
+  # A server whose certificate is signed by its own CA (a lab's S3 server): the absolute path of that CA
+  # certificate (PEM). Only the clients of this block verify against it (boto3 verify=<path>, DuckDB
+  # ca_cert_file for datasets read from this bucket); other blocks keep the system trust store. null: the
+  # system trust store. A path that does not exist is an error when the client is made. Verification cannot
+  # be switched off. datasets_deposit_s3, artefacts_s3, ingest_watch.incoming_s3 and every
+  # storage.buckets.<name> take the same key; a block that names its own endpoint without ca_bundle uses the
+  # system trust store, one without an endpoint inherits this one. Presigned URLs are verified by whoever
+  # opens them (browser, vark), with their own trust store.
+  ca_bundle: null
+
 # Named buckets (doc/DESIGN_multi_bucket.md, doc/DEPLOY_CONTAINERS.md "Buckets").
 # Leave null for one bucket: the s3 block above is then the one bucket named
 # "home" (rw, the default), and every key stays as it was. With storage set,
@@ -617,7 +632,12 @@ s3:
 #                    caches) go
 #   buckets.<name>   endpoint, region, bucket, mode (rw | ro),
 #                    holds (any | open | restricted | public),
-#                    use_path_style, access_key_id, secret_access_key.
+#                    use_path_style, access_key_id, secret_access_key,
+#                    ca_bundle (the CA certificate of a server with
+#                    its own CA, as s3.ca_bundle; per bucket, so a
+#                    lab-CA bucket and a public-CA bucket work side by
+#                    side; with storage set, s3.ca_bundle comes from the
+#                    default bucket).
 #                    One physical bucket per named bucket, used from its
 #                    root: leave prefix out (ant-stack check refuses a
 #                    prefix and two names for one physical bucket). A

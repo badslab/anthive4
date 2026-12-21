@@ -200,7 +200,9 @@ def _watch_namespace(logged: list, exits: list) -> dict:
         def _exit(code):
             exits.append(code)
     from typing import Optional
+    import config
     namespace = {'log': logged.append, 'signal': signal, 'os': FakeOs, 'Optional': Optional, '_stop': False,
+                 'config': config,
                  '_terminate_children': lambda: logged.append('children terminated')}
     return _lift(REPO / 'bin/ingest/ant-ingest-watch',
                  {'_handle_stop', '_log_s3_retry', 's3_client', 'LIST_RETRIES', 'LIST_TIMEOUTS', 'TRANSFER_RETRIES',

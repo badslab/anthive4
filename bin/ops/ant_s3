@@ -82,7 +82,7 @@ from botocore.exceptions import ClientError
 CREDENTIALS_FILE = Path.home() / '.anthive' / 'credentials.yaml'
 
 # Keys used in credentials.yaml / anthive.yaml[s3] / env
-_CRED_KEYS = ('endpoint', 'region', 'bucket', 'prefix', 'access_key_id', 'secret_access_key')
+_CRED_KEYS = ('endpoint', 'region', 'bucket', 'prefix', 'access_key_id', 'secret_access_key', 'ca_bundle')
 
 # ---------------------------------------------------------------------------
 # Credential loading
@@ -160,6 +160,7 @@ def _load_env_creds() -> dict:
         'ANT_S3_PREFIX':     'prefix',
         'ANT_S3_ACCESS_KEY': 'access_key_id',
         'ANT_S3_SECRET_KEY': 'secret_access_key',
+        'ANT_S3_CA_BUNDLE':  'ca_bundle',
     }
     result = {}
     for env_var, key in mapping.items():
@@ -179,9 +180,14 @@ def load_config() -> dict:
     Merge credentials from all sources.
     Priority: anthive.yaml > env vars > ~/.anthive/credentials.yaml
     """
-    base = _load_user_creds()
-    base.update(_load_env_creds())
-    base.update(_find_anthive_yaml())
+    base: dict = {}
+    for source in (_load_user_creds(), _load_env_creds(), _find_anthive_yaml()):
+        if not isinstance(source, dict):
+            continue
+        if source.get('endpoint') and not source.get('ca_bundle'):
+            # a CA belongs to its server: a source that names another endpoint drops the CA of a lower one
+            base.pop('ca_bundle', None)
+        base.update(source)
     return base
 
 
@@ -226,7 +232,31 @@ def make_client(cfg: dict):
     if cfg.get('use_path_style'):
         kwargs['config'] = Config(s3={'addressing_style': 'path'})
 
+    kwargs.update(_tls_options(cfg))
     return boto3.client('s3', **kwargs)
+
+
+def _tls_options(cfg: dict) -> dict:
+    """``{'verify': <ca_bundle>}`` when the config names the CA of a server with its own CA, else ``{}`` (the
+    system trust store). lib/config.s3_tls_options decides in a checkout; a standalone copy checks the file
+    itself. A missing file stops here, naming the path."""
+    try:
+        import config as anthive_config  # noqa: PLC0415  (lib/ is on sys.path in a checkout)
+    except ImportError:
+        anthive_config = None
+    if anthive_config is not None:
+        try:
+            return anthive_config.s3_tls_options(cfg, 's3')
+        except anthive_config.ConfigError as exc:
+            print('ERROR: ' + str(exc).removeprefix('ERROR: [Config] '), file=sys.stderr)
+            sys.exit(2)
+    path = os.path.expanduser(str(cfg.get('ca_bundle') or '').strip())
+    if not path:
+        return {}
+    if not os.path.isfile(path):
+        print(f'ERROR: s3.ca_bundle {path} does not exist or is not a file', file=sys.stderr)
+        sys.exit(2)
+    return {'verify': path}
 
 
 def transfer_config() -> TransferConfig:

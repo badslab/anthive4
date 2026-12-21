@@ -20,6 +20,7 @@ import hashlib
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -67,24 +68,29 @@ class Server:
                             config=BotoConfig(retries={'max_attempts': 1}))
 
 
-@pytest.fixture(scope='module')
-def minio(tmp_path_factory) -> Iterator[Server]:
-    data = tmp_path_factory.mktemp('minio-data')
+def _start_minio(data: Path, certs_dir: Optional[Path] = None, ca_cert: Optional[Path] = None) -> Iterator[Server]:
+    """A MinIO server on a free localhost port, https with ``certs_dir`` (signed by ``ca_cert``); skips the test
+    when it does not come up."""
     port, console = _free_port(), _free_port()
     env = {**os.environ, 'MINIO_ROOT_USER': ROOT_USER, 'MINIO_ROOT_PASSWORD': ROOT_PASSWORD,
            'MINIO_BROWSER': 'off', 'MINIO_UPDATE': 'off'}
-    log = (data.parent / 'minio.log').open('wb')
-    process = subprocess.Popen([MINIO_BIN, 'server', str(data), '--address', f'127.0.0.1:{port}',
-                                '--console-address', f'127.0.0.1:{console}'], env=env, stdout=log, stderr=log)
-    endpoint = f'http://127.0.0.1:{port}'
+    log = (data.parent / f'{data.name}.log').open('wb')
+    command = [MINIO_BIN, 'server', str(data), '--address', f'127.0.0.1:{port}',
+               '--console-address', f'127.0.0.1:{console}']
+    if certs_dir is not None:
+        command += ['--certs-dir', str(certs_dir)]
+    process = subprocess.Popen(command, env=env, stdout=log, stderr=log)
+    endpoint = f'{"https" if certs_dir is not None else "http"}://127.0.0.1:{port}'
+    context = ssl.create_default_context(cafile=str(ca_cert)) if ca_cert is not None else None
     deadline = time.time() + 60
     while True:
         try:
-            with urllib.request.urlopen(f'{endpoint}/minio/health/live', timeout=2):
+            with urllib.request.urlopen(f'{endpoint}/minio/health/live', timeout=2, context=context):
                 break
         except Exception:  # noqa: BLE001
             if process.poll() is not None or time.time() > deadline:
                 process.kill()
+                log.close()
                 pytest.skip('MinIO did not start')
             time.sleep(0.2)
     try:
@@ -96,6 +102,11 @@ def minio(tmp_path_factory) -> Iterator[Server]:
         except subprocess.TimeoutExpired:
             process.kill()
         log.close()
+
+
+@pytest.fixture(scope='module')
+def minio(tmp_path_factory) -> Iterator[Server]:
+    yield from _start_minio(tmp_path_factory.mktemp('minio-data'))
 
 
 @pytest.fixture(autouse=True)
@@ -476,3 +487,106 @@ def test_a_refused_read_key_lists_the_copy_as_unavailable(world, monkeypatch):
     assert 'UNAVAILABLE (forbidden)' in status.stdout
     # the next scan with a working key finds it again
     assert _scan_registry(reader, monkeypatch)._unavailable_all == {}
+
+
+# ── servers with their own CA (per-block ca_bundle) ──────────────────────────────
+
+
+@dataclass
+class TlsServer:
+    server: Server
+    ca_cert: Path
+
+
+@pytest.fixture(scope='module')
+def tls_servers(tmp_path_factory) -> Iterator[Tuple[TlsServer, TlsServer]]:
+    """Two https MinIO servers, each with a certificate from its own throw-away CA."""
+    pytest.importorskip('cryptography')
+    from tls_helpers import make_ca
+    servers = []
+    starters = []
+    for name in ('foam', 'other'):
+        authority = make_ca(tmp_path_factory.mktemp(f'ca-{name}'), common_name=f'{name} test ca')
+        starter = _start_minio(tmp_path_factory.mktemp(f'minio-tls-{name}'), authority.certs_dir,
+                               authority.ca_cert)
+        starters.append(starter)
+        servers.append(TlsServer(next(starter), authority.ca_cert))
+    try:
+        yield servers[0], servers[1]
+    finally:
+        for starter in starters:
+            starter.close()
+
+
+def _tls_storage(foam: TlsServer, other: TlsServer, foam_ca, other_ca) -> 'storage.Storage':
+    cfg = {'storage': {'default_bucket': 'foam', 'buckets': {
+        'foam': {'endpoint': foam.server.endpoint, 'bucket': 'foam-lab', 'use_path_style': True,
+                 'access_key_id': ROOT_USER, 'secret_access_key': ROOT_PASSWORD, 'ca_bundle': foam_ca},
+        'other': {'endpoint': other.server.endpoint, 'bucket': 'other-lab', 'use_path_style': True,
+                  'access_key_id': ROOT_USER, 'secret_access_key': ROOT_PASSWORD, 'ca_bundle': other_ca}}}}
+    return storage.from_config(cfg, store=Path('/nonexistent-store'))
+
+
+def _path_style(bucket) -> Any:
+    return storage.make_client(bucket, config=BotoConfig(s3={'addressing_style': 'path'},
+                                                         retries={'max_attempts': 1}))
+
+
+def test_each_bucket_verifies_its_server_with_its_own_ca(tls_servers):
+    """One process, two servers with different CAs: each named bucket's client trusts only its own CA, so both
+    work side by side (a process-wide AWS_CA_BUNDLE could trust only one of them). Without the CA, or with the
+    other bucket's CA, the TLS handshake fails."""
+    from botocore.exceptions import SSLError
+    foam, other = tls_servers
+    site = _tls_storage(foam, other, str(foam.ca_cert), str(other.ca_cert))
+    router = storage.router(site, client_factory=_path_style)
+    for physical in ('foam-lab', 'other-lab'):
+        router.create_bucket(Bucket=physical)
+        router.put_object(Bucket=physical, Key='probe.csv', Body=b'a,b\n1,2\n')
+        assert router.list_objects_v2(Bucket=physical)['KeyCount'] == 1
+    for foam_ca, other_ca in ((None, None), (str(other.ca_cert), str(foam.ca_cert))):
+        wrong = _tls_storage(foam, other, foam_ca, other_ca)
+        for name in ('foam', 'other'):
+            with pytest.raises(SSLError):
+                _path_style(wrong.buckets[name]).list_objects_v2(Bucket=wrong.buckets[name].bucket)
+
+
+def test_duckdb_reads_a_lab_ca_bucket_with_its_ca_only(tls_servers):
+    """The api reads datasets without a local duckdb through DuckDB httpfs: the instance of a dataset in a
+    lab-CA bucket sets ca_cert_file to that bucket's CA (analytics.s3_ca_cert_file). Needs the httpfs extension
+    of the installed duckdb already on disk (the test never downloads it)."""
+    duckdb = pytest.importorskip('duckdb')
+    import analytics
+    foam, other = tls_servers
+    site = _tls_storage(foam, other, str(foam.ca_cert), str(other.ca_cert))
+    client = _path_style(site.buckets['foam'])
+    try:
+        client.create_bucket(Bucket='foam-lab')
+    except client.exceptions.BucketAlreadyOwnedByYou:
+        pass
+    client.put_object(Bucket='foam-lab', Key='duck.csv', Body=b'a,b\n1,2\n')
+    blocks = [dict(bucket.s3_block(), scope=bucket.scope) for bucket in site.buckets.values()]
+    url = 's3://foam-lab/duck.csv'
+    assert analytics.s3_ca_cert_file(blocks, url) == str(foam.ca_cert)
+    assert analytics.s3_ca_cert_file(blocks, 's3://other-lab/duck.csv') == str(other.ca_cert)
+
+    def read(ca_cert: Optional[str]):
+        conn = duckdb.connect(':memory:')
+        try:
+            try:
+                conn.execute('LOAD httpfs')
+            except Exception as exc:  # noqa: BLE001 - not installed for this duckdb: no download in tests
+                pytest.skip(f'duckdb httpfs extension not installed ({str(exc)[:80]})')
+            for secret_name, fields in analytics.s3_secret_statements(blocks):
+                conn.execute(f"CREATE OR REPLACE SECRET {secret_name} ({', '.join(fields)})")
+            if ca_cert:
+                conn.execute(f"SET ca_cert_file = '{ca_cert}'")
+            return conn.execute(f"SELECT * FROM read_csv('{url}')").fetchall()
+        finally:
+            conn.close()
+
+    assert read(str(foam.ca_cert)) == [(1, 2)]
+    with pytest.raises(duckdb.Error):
+        read(None)
+    with pytest.raises(duckdb.Error):
+        read(str(other.ca_cert))

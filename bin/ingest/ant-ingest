@@ -208,11 +208,12 @@ def _s3_client(s3_cfg: dict):
         extra = {}
         if s3_cfg.get('bucket') and s3_cfg['bucket'] not in site_storage.physical_buckets():
             extra[s3_cfg['bucket']] = _boto_client(s3_cfg)
-        return storage_lib.router(site_storage, lambda named: _boto_client(named.s3_block()), extra)
+        return storage_lib.router(site_storage, lambda named: _boto_client(named.s3_block(), named.where), extra)
     return _boto_client(s3_cfg)
 
 
-def _boto_client(s3_cfg: dict):
+def _boto_client(s3_cfg: dict, where: str = 's3'):
+    """A boto3 client for one S3 block (its ca_bundle, if any, verifies the server)."""
     endpoint = s3_cfg.get('endpoint')
     # Adaptive retries with a bigger budget — Hetzner S3 in particular
     # returns transient 5xx / socket errors on large multipart downloads,
@@ -225,6 +226,7 @@ def _boto_client(s3_cfg: dict):
         region_name=s3_cfg.get('region', 'us-east-1'),
         aws_access_key_id=s3_cfg.get('access_key_id'),
         aws_secret_access_key=s3_cfg.get('secret_access_key'),
+        **anthive_config.s3_tls_options(s3_cfg, where),
         config=BotoConfig(
             retries={'max_attempts': 20, 'mode': 'adaptive'},
             connect_timeout=30,

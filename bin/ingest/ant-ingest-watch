@@ -142,8 +142,9 @@ def _log_s3_retry(attempts=None, caught_exception=None, response=None, operation
     return None
 
 
-def s3_client(s3_cfg: dict, retries: Optional[dict] = None, timeouts: Optional[dict] = None):
-    """boto3 client from the ``s3:`` block of anthive.yaml (transfer settings unless given)."""
+def s3_client(s3_cfg: dict, retries: Optional[dict] = None, timeouts: Optional[dict] = None, where: str = 's3'):
+    """boto3 client from the ``s3:`` block of anthive.yaml (transfer settings unless given; the block's
+    ca_bundle, if any, verifies the server)."""
     import boto3  # noqa: PLC0415
     from botocore.config import Config as BotoConfig  # noqa: PLC0415
 
@@ -152,9 +153,15 @@ def s3_client(s3_cfg: dict, retries: Optional[dict] = None, timeouts: Optional[d
         's3', endpoint_url=f'https://{endpoint}' if endpoint and '://' not in endpoint else endpoint,
         region_name=s3_cfg.get('region', 'us-east-1'), aws_access_key_id=s3_cfg.get('access_key_id'),
         aws_secret_access_key=s3_cfg.get('secret_access_key'),
+        **config.s3_tls_options(s3_cfg, where),
         config=BotoConfig(retries=dict(retries or TRANSFER_RETRIES), **(timeouts or TRANSFER_TIMEOUTS)))
     client.meta.events.register('needs-retry.s3', _log_s3_retry)
     return client
+
+
+#: how errors name the block an ingestion bucket's ca_bundle came from (config.get_ingestion_s3 takes it from
+#: the first of these that names a ca_bundle or an endpoint)
+INGESTION_BLOCKS = 'ingest_watch.incoming_s3 (or datasets_deposit_s3, or s3)'
 
 
 def s3_clients(cfg: dict, settings: dict, s3_cfg: dict, store_root: Optional[Path] = None):
@@ -178,15 +185,16 @@ def s3_clients(cfg: dict, settings: dict, s3_cfg: dict, store_root: Optional[Pat
         extra = {}
         extra_list = {}
         if bucket not in site_storage.physical_buckets():
-            pair = incoming or s3_cfg
-            extra[bucket] = s3_client(pair)
-            extra_list[bucket] = s3_client(pair, LIST_RETRIES, LIST_TIMEOUTS)
+            pair, where = (incoming, INGESTION_BLOCKS) if incoming else (s3_cfg, 's3')
+            extra[bucket] = s3_client(pair, where=where)
+            extra_list[bucket] = s3_client(pair, LIST_RETRIES, LIST_TIMEOUTS, where=where)
         log(f'named buckets {", ".join(sorted(site_storage.buckets))}; ingestion bucket {bucket}; '
             f'copies: {settings["copy_mode"]}')
-        return (storage_lib.router(site_storage, lambda named: s3_client(named.s3_block()), extra,
-                                   settings['copy_mode']),
+        return (storage_lib.router(site_storage, lambda named: s3_client(named.s3_block(), where=named.where),
+                                   extra, settings['copy_mode']),
                 storage_lib.router(site_storage,
-                                   lambda named: s3_client(named.s3_block(), LIST_RETRIES, LIST_TIMEOUTS),
+                                   lambda named: s3_client(named.s3_block(), LIST_RETRIES, LIST_TIMEOUTS,
+                                                           where=named.where),
                                    extra_list, settings['copy_mode']),
                 bucket)
     main, lister = s3_client(s3_cfg), s3_client(s3_cfg, LIST_RETRIES, LIST_TIMEOUTS)
@@ -201,8 +209,9 @@ def s3_clients(cfg: dict, settings: dict, s3_cfg: dict, store_root: Optional[Pat
     bucket = incoming['bucket']
     log(f'ingestion bucket {bucket} (from {ingestion["source"]}) with its own key pair; copies to '
         f'{s3_cfg["bucket"]}: {settings["copy_mode"]}')
-    return (BucketRouter(main, {bucket: s3_client(incoming)}, settings['copy_mode']),
-            BucketRouter(lister, {bucket: s3_client(incoming, LIST_RETRIES, LIST_TIMEOUTS)}, settings['copy_mode']),
+    return (BucketRouter(main, {bucket: s3_client(incoming, where=INGESTION_BLOCKS)}, settings['copy_mode']),
+            BucketRouter(lister, {bucket: s3_client(incoming, LIST_RETRIES, LIST_TIMEOUTS, where=INGESTION_BLOCKS)},
+                         settings['copy_mode']),
             bucket)
 
 
