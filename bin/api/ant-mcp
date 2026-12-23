@@ -868,7 +868,7 @@ def _status_line(dataset: dict) -> str:
             + f"; {agreement_text}")
 
 
-def _held_by_line(dataset: dict) -> str:
+def _availability_line(dataset: dict) -> str:
     """``unavailable now (<reason>)`` when the dataset's data cannot be read at the moment, else ''. Never names
     a bucket or an endpoint."""
     parts = []
@@ -1591,7 +1591,7 @@ def main() -> None:
                 f"  embeddings: {', '.join(db.get('embeddings', {}).keys()) or '—'}\n"
                 f"  lineage:    {_lineage_line(db)}\n"
                 f"  status:     {_status_line(db)}\n"
-                + (f"  held by:    {_held_by_line(db)}\n" if _held_by_line(db) else '')
+                + (f"  status:     {_availability_line(db)}\n" if _availability_line(db) else '')
             )
         return '\n'.join(result_lines)
 
@@ -1633,8 +1633,8 @@ def main() -> None:
             info_lines.append(f"Numerical ({len(numerical_fields)}):   {', '.join(numerical_fields)}")
         info_lines.append(f"Lineage:       {_lineage_line(data)}")
         info_lines.append(f"Status:        {_status_line(data)}")
-        if _held_by_line(data):
-            info_lines.append(f"Held by:       {_held_by_line(data)}")
+        if _availability_line(data):
+            info_lines.append(f"Availability:  {_availability_line(data)}")
         if data.get('doi'):
             info_lines.append(f"DOI:           {', '.join(data['doi'])}")
         if data.get('markdown'):

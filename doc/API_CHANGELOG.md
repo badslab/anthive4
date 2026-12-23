@@ -29,6 +29,26 @@ the spec drifting away from the running code.
 
 ---
 
+## 2.55.0 (unreleased): one site, one bucket
+
+The multi-bucket setup of 2.54 is gone (decision 2026-12-23). Removed response fields, kept as a minor release
+because every client that reads them treats them as optional (vark, pyvark and the web read them only when
+present), and they were only ever sent on sites with named buckets or copies:
+
+* `GET /databases`, `GET /databases/{id}/info`, search results: `served_from` and `data_location` (`bucket`,
+  `mode`, `source_deviations`, `source_check`) are no longer sent. The `served_from` of the gene score routes
+  (`parquet` / `cache` / `live`) is a different field and stays.
+* The 409 `copied_dataset` of ant-serve is gone: a `.md` with a `source:` block is not served at all (it is
+  absent from listings, like any dataset that is not loaded). A dataset deposit against such a `.md` is refused
+  with `{"status": "copied_dataset", ...}`.
+* Help topic `copied-datasets` is now `unavailable-datasets` (the old id answers 404 with the new one as a
+  suggestion).
+* `available` / `unavailable_reason` stay: a file that lives only in the bucket can still be missing.
+
+Not API: `ant-stack rescan` (a catalogue scan from inside the api container, for the keyless host cron), the
+ingest watcher rebases its store onto the remote before it pushes, and the catalog copy of a dataset's
+`.de.parquet` is deleted only by an admin's purge.
+
 ## 2.54.1 (2026-12-20): keyless containers with named buckets and copies
 
 Additive, admins only. `API_VERSION` and the metadata cache version (12) unchanged. Clients need no change.

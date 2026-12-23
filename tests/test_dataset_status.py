@@ -367,7 +367,7 @@ MCP_PATH = REPO_ROOT / 'bin' / 'api' / 'ant-mcp'
 def _mcp_search(calls: List[Dict[str, Any]], databases: List[Dict[str, Any]]):
     tree = ast.parse(MCP_PATH.read_text())
     helpers = [n for n in tree.body if (isinstance(n, ast.FunctionDef)
-                                        and n.name in ('_count_text', '_reanalysis_mark', '_lineage_line', '_held_by_line',
+                                        and n.name in ('_count_text', '_reanalysis_mark', '_lineage_line', '_availability_line',
                                                        '_status_line'))
                or (isinstance(n, ast.Assign) and any(getattr(t, 'id', None) == '_TIER_MEANINGS' for t in n.targets))]
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
