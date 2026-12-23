@@ -1,0 +1,15 @@
+id: unavailable-datasets
+title: Unavailable datasets
+summary: An "unavailable" badge means the data files of a dataset cannot be read at the moment; its description and caveats stay visible.
+related:
+- dataset-status
+- dataset-versions
+aliases:
+- unavailable
+- not available
+- left out
+- copied-datasets
+body_html: |
+  <p><strong>Unavailable</strong> means the data files of a dataset cannot be read at the moment. The dataset stays in the list, with its description and caveats, but plots, tables and downloads do not work. Either the files were not found where they should be, the storage cannot be reached, or this site is not allowed to read them (for instance because the site's api has no S3 read access). A temporary problem clears at the next scan of the catalogue without any action from you. If the dataset stays unavailable, tell the site admin.</p>
+  <p>Pages that combine many datasets, such as the gene pages, the facet pages and the donor groups, leave out a dataset that is unavailable and say so in one quiet line, for example "2 datasets were left out because their data cannot be read right now". Open the line to see which datasets they are. The numbers on the page then describe the readable datasets only, and they fill in again once the datasets can be read.</p>
+  <p>Each site holds the data of its own datasets. Until release 2.55.0 a site could also show a copy of a dataset another site held, with a "from" badge; that was removed, and such copies are no longer listed.</p>

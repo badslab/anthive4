@@ -526,16 +526,15 @@
         .pi-chip.pi-unknown { border-style: dashed; border-color: var(--tier-pi-unknown-line); background: var(--tier-pi-unknown-bg);
                               color: var(--tier-pi-unknown-ink); font-style: italic; }
         .pi-chip.pi-sm { font-size: 10.5px; padding: 0 5px; }
-        /* "from <site>" (copied dataset) and "unavailable" badges (doc/DESIGN_multi_bucket.md); text always shown */
-        .src-badge, .na-badge { display: inline-block; padding: 1px 8px; font-size: 12px; line-height: 1.5; font-weight: 600;
+        /* "unavailable" badge (a dataset whose data files cannot be read); text always shown */
+        .na-badge { display: inline-block; padding: 1px 8px; font-size: 12px; line-height: 1.5; font-weight: 600;
                                 border-radius: 4px; border: 1px solid; white-space: nowrap; cursor: help; vertical-align: middle; }
-        .src-badge { color: #3b3f6b; background: #f1f1fa; border-color: #c9cbe6; }
         .na-badge { color: #8a3a3b; background: #fbf4f4; border: 1px dashed #d9a9a9; }
         .skip-note { margin: 6px 0; font-size: 12px; color: var(--muted, #6b7280); }
         .skip-note summary { cursor: pointer; }
         .skip-note .skip-body { margin: 4px 0 0 14px; }
         .skip-note ul { margin: 2px 0 4px; padding-left: 16px; }
-        .src-badge.src-sm, .na-badge.na-sm { font-size: 10.5px; padding: 0 5px; }
+        .na-badge.na-sm { font-size: 10.5px; padding: 0 5px; }
         .tier-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; }
         .st-ref { color: var(--text-muted); font-size: .95em; }
         /* facet scope label (human post-mortem / xenograft): shown on every facet result block */
@@ -728,7 +727,7 @@
         var one = ids.length === 1;
         return '<details class="skip-note" id="skipped-note"><summary>' + ids.length + ' dataset' + (one ? ' was' : 's were') + ' left out because '
           + (one ? 'its data cannot' : 'their data cannot') + ' be read right now</summary><div class="skip-body"><ul>' + ids.map(link).join('')
-          + '</ul><a href="/help#copied-datasets">What unavailable means</a></div></details>';
+          + '</ul><a href="/help#unavailable-datasets">What unavailable means</a></div></details>';
       }
       function add(ids) {
         if (!Array.isArray(ids) || !ids.length) return;
@@ -766,14 +765,7 @@
           + ' title="' + window.antEsc(known ? PI_TIP : PI_UNKNOWN_TIP) + '" data-glossary="pi"><span class="pi-k">PI:</span> '
           + window.antEsc(known || 'unknown') + '</span>';
       }
-      // "from <site>" badge of a dataset copied from another site (the JS twin of the source_badge macro)
-      function source(site, opts) {
-        if (!site) return '';
-        return '<span class="src-badge' + ((opts || {}).small ? ' src-sm' : '') + '" tabindex="0" role="button" title="'
-          + window.antEsc({{ copied_site_tip|tojson }}.replace('{site}', site)) + '" data-help-topic="copied-datasets" data-help-label="What a dataset from another site is">from '
-          + window.antEsc(site) + '</span>';
-      }
-      return { badge: badge, pi: pi, source: source, labels: LABELS, tips: TIPS, tierOf: tierOf };
+      return { badge: badge, pi: pi, labels: LABELS, tips: TIPS, tierOf: tierOf };
     })();</script>
     <script>window.antUi = {facets: {{ 'true' if ui.facets else 'false' }}, caveats: {{ 'true' if ui.caveats else 'false' }}, api: {{ 'true' if ui.api else 'false' }}, mcp: {{ 'true' if ui.mcp else 'false' }}};</script>
 </head>
@@ -1322,7 +1314,7 @@
     // click closes it); static ones become keyboard focusable.
     (function () {
       var bubble = null;
-      var SELECTOR = '.info, .fx-pill, .tier-badge, .pi-chip, .src-badge, .na-badge';
+      var SELECTOR = '.info, .fx-pill, .tier-badge, .pi-chip, .na-badge';
       function textOf(el) { return el.getAttribute('title') || el.getAttribute('data-info-text') || ''; }
       function close() { if (bubble) { bubble.remove(); bubble = null; } }
       function open(el) {

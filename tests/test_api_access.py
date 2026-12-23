@@ -64,7 +64,7 @@ _SERVE_WANTED = {
     'gene_stats_index_stats', 'gene_stats_cache_clear', 'plot_cache_clear', 'rescan_genesets',
     'rescan_module_variability', 'rescan_catalogs', 'gene_variance_index_stats',
     # get_group_info / get_database_info count artefacts (REST 2.47, tests/test_artefacts_api.py)
-    '_caller_is_admin', '_with_data_location', '_artefact_service_instance', '_artefact_service_lock', '_artefact_service',
+    '_caller_is_admin', '_artefact_service_instance', '_artefact_service_lock', '_artefact_service',
     '_artefact_s3_client', '_artefact_viewer', '_artefact_policy', '_artefact_count',
     # GET /search (API 2.48): the catalogue search lists only what /databases lists
     'search_catalog', '_catalog_gene_index', '_CATALOG_GENE_INDEX', '_CATALOG_GENE_INDEX_LOCK',

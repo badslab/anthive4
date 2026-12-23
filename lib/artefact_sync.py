@@ -44,7 +44,7 @@ class Action:
     size: int = 0
     sha256: Optional[str] = None
     reason: str = ''
-    #: the physical bucket of ``key`` when it is not the one ``apply`` is given (named buckets)
+    #: the bucket of ``key`` when it is not the one ``apply`` is given (None: that one)
     bucket: Optional[str] = None
 
 
@@ -133,17 +133,11 @@ def is_git_tracked_record(rel: str) -> bool:
 
 
 def plan(store_root: Path, s3: Any, bucket: str, catalog_prefix: str, inline_max_bytes: int,
-         pattern: Optional[str] = None,
-         locate: Optional[Callable[[str], Tuple[str, str]]] = None) -> List[Action]:
+         pattern: Optional[str] = None) -> List[Action]:
     """What a pull would do (reads the checkout, lists preview prefixes and HEADs previews; writes nothing).
-
-    ``locate`` maps a store path to ``(physical bucket, key)`` on a site with named buckets
-    (doc/DESIGN_multi_bucket.md); without it every key is ``<catalog_prefix><rel>`` in ``bucket``."""
+    Every key is ``<catalog_prefix><rel>`` in ``bucket``, the site's one bucket."""
 
     def download(rel: Any, size: int, sha: Optional[str], reason: str) -> Action:
-        if locate is not None:
-            target_bucket, key = locate(str(rel))
-            return Action('download', str(rel), key, size, sha, reason, bucket=target_bucket)
         return Action('download', str(rel), artefacts.s3_key(catalog_prefix, rel), size, sha, reason)
     store_root = Path(store_root)
     group_ids = _group_ids(store_root)

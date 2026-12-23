@@ -300,8 +300,8 @@ def find_datasets(store_root: Path) -> List[Dict[str, Any]]:
 def find_dataset_md(store_root: Path, db_id: str) -> Optional[Path]:
     """The ``.md`` of a dataset by its db id (case-insensitive), or None.
 
-    Lives here (stdlib, yaml and the light lib modules only) so that ``lib/share.py`` and ``ant share`` can use it
-    without ``dataset_deposit``, whose imports reach numpy; ``dataset_deposit.find_dataset_md`` delegates here."""
+    Lives here (stdlib, yaml and the light lib modules only) so that tools with a small script header can use
+    it without ``dataset_deposit``, whose imports reach numpy; ``dataset_deposit.find_dataset_md`` delegates here."""
     for entry in find_datasets(store_root):
         if entry['db_id'].upper() == db_id.upper():
             return Path(entry['dataset_dir']) / f'{entry["basename"]}.md'

@@ -57,7 +57,7 @@ def _load_serve_parts(**extra_globals) -> types.SimpleNamespace:
         'Optional': Optional, 'Any': Any, 'log': logging.getLogger('test-ant-serve'),
         '_plot_os': os, '_plot_hashlib': __import__('hashlib'),
         'dataset_access': __import__('dataset_access'), 'dataset_status_lib': __import__('dataset_status'), 'sql_str': __import__('sql_quote').sql_str,
-        'storage_lib': __import__('storage'), 'share_lib': __import__('share'), 'mus': __import__('mus'),
+        'storage_lib': __import__('storage'), 'mus': __import__('mus'),
         'Set': set, 'Tuple': tuple, 'analytics': __import__('analytics'),
     }
     namespace.update(extra_globals)
@@ -343,19 +343,25 @@ def test_metadata_scan_keeps_previous_entry_on_transient_error(tmp_path):
     assert set(saved) == {'fine'}                             # the stale entry is not persisted as fresh
 
 
-def test_registry_locates_a_collection_in_its_named_bucket(tmp_path):
+def test_registry_reads_every_collection_from_the_one_bucket(tmp_path):
+    """One site, one bucket (2.55.0): a collection is in the site's bucket; one whose index.md still names another
+    bucket is refused (collection_bucket_not_supported), never read from that bucket."""
     storage = __import__('storage')
     (tmp_path / 'G').mkdir()
+    (tmp_path / 'H').mkdir()
+    (tmp_path / 'H' / 'index.md').write_text('---\ngroup: H\nbucket: home\n---\n')
     (tmp_path / 'P').mkdir()
     (tmp_path / 'P' / 'index.md').write_text('---\ngroup: P\nbucket: part\n---\n')
-    buckets = {'home': storage.Bucket(name='home', bucket='bkt', prefix='site/'),
-               'part': storage.Bucket(name='part', bucket='other', prefix='', mode='ro')}
+    buckets = {'home': storage.Bucket(name='home', bucket='bkt', prefix='site/')}
     registry = serve.DatabaseRegistry.__new__(serve.DatabaseRegistry)
-    registry._storage = storage.Storage(buckets=buckets, default_name='home', legacy=False, site='s', store=tmp_path)
+    registry._storage = storage.Storage(buckets=buckets, default_name='home', legacy=True, site='s', store=tmp_path)
+    registry._s3_config = {'bucket': 'bkt', 'prefix': 'site/'}
     assert registry._build_s3_url(Path('G/a.duckdb')) == 's3://bkt/site/G/a.duckdb'
-    assert registry._build_s3_url(Path('P/b.duckdb')) == 's3://other/P/b.duckdb'
-    scoped = registry._s3_read_configs()
-    assert {block['scope'] for block in scoped} == {'s3://bkt/site/', 's3://other/'}
+    assert registry._build_s3_url(Path('H/c.duckdb')) == 's3://bkt/site/H/c.duckdb'
+    with pytest.raises(storage.BucketNotConfigured) as refused:
+        registry._build_s3_url(Path('P/b.duckdb'))
+    assert refused.value.code == 'collection_bucket_not_supported'
+    assert registry._s3_read_configs() == {'bucket': 'bkt', 'prefix': 'site/'}
 
 
 # ── plot cache ──────────────────────────────────────────────────────────────

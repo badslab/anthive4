@@ -1,6 +1,6 @@
 """The per-block ``ca_bundle`` of S3 blocks (a server whose certificate is signed by its own CA).
 
-Each S3 block (``s3``, ``storage.buckets.<name>``, ``datasets_deposit_s3``, ``artefacts_s3``,
+Each S3 block (``s3``, a deprecated ``storage.buckets.<name>``, ``datasets_deposit_s3``, ``artefacts_s3``,
 ``ingest_watch.incoming_s3``) may name the CA certificate of its server; only the clients of that block verify
 against it (boto3 ``verify=<path>``, DuckDB ``ca_cert_file`` for a dataset of that bucket), every other block keeps
 the system trust store. A configured file that is missing is an error when the client is made, naming the block and
@@ -82,17 +82,15 @@ def test_a_verify_key_is_refused_whatever_it_says(value):
 # ── config: blocks ───────────────────────────────────────────────────────────────
 
 
-def _storage_cfg(ca_file, **lab):
-    return {'storage': {'default_bucket': 'hetzner', 'buckets': {
-        'hetzner': {'endpoint': 'fsn1.example.com', 'bucket': 'anthive-public'},
-        'foam': {'endpoint': 'https://foam.example.org:3900', 'bucket': 'lab', 'mode': 'ro',
-                 'ca_bundle': str(ca_file), **lab}}}}
+def _storage_cfg(ca_file, **foam):
+    """A deprecated 2.54 storage: block with the site's one bucket on a server with its own CA."""
+    return {'storage': {'default_bucket': 'foam', 'buckets': {
+        'foam': {'endpoint': 'https://foam.example.org:3900', 'bucket': 'lab', 'ca_bundle': str(ca_file), **foam}}}}
 
 
-def test_storage_buckets_carry_their_own_ca(ca_file):
+def test_a_storage_bucket_carries_its_ca(ca_file):
     parsed = config.get_storage(_storage_cfg(ca_file))
     assert parsed['buckets']['foam']['ca_bundle'] == str(ca_file)
-    assert parsed['buckets']['hetzner']['ca_bundle'] is None
 
 
 def test_a_legacy_site_takes_the_ca_of_its_s3_block(ca_file):
@@ -105,20 +103,20 @@ def test_a_relative_bucket_ca_is_refused_at_load(ca_file):
         config.get_storage(_storage_cfg(ca_file, ca_bundle='lab-ca.crt'))
 
 
-def test_the_s3_view_of_a_storage_site_is_the_default_buckets_ca(ca_file):
+def test_the_s3_view_of_a_storage_site_is_the_buckets_ca(ca_file):
     cfg = _storage_cfg(ca_file)
-    cfg['storage']['default_bucket'] = 'foam'
-    cfg['storage']['buckets']['foam']['mode'] = 'rw'
     config.apply_storage(cfg)
     assert cfg['s3']['ca_bundle'] == str(ca_file) and cfg['s3']['bucket'] == 'lab'
-    other = _storage_cfg(ca_file)
-    config.apply_storage(other)
-    assert other['s3']['ca_bundle'] is None                     # the default bucket (hetzner) names none
+    plain = {'storage': {'default_bucket': 'p', 'buckets': {'p': {'endpoint': 'fsn1.example.com', 'bucket': 'x'}}}}
+    config.apply_storage(plain)
+    assert plain['s3']['ca_bundle'] is None
 
 
-def test_an_s3_ca_that_disagrees_with_the_default_bucket_is_refused(ca_file):
-    cfg = dict(_storage_cfg(ca_file), s3={'ca_bundle': str(ca_file)})
-    with pytest.raises(config.ConfigError, match=r'storage\.buckets\.hetzner\.ca_bundle'):
+def test_an_s3_ca_that_disagrees_with_the_storage_bucket_is_refused(ca_file, tmp_path):
+    other = tmp_path / 'other.crt'
+    other.write_text('x')
+    cfg = dict(_storage_cfg(ca_file), s3={'ca_bundle': str(other)})
+    with pytest.raises(config.ConfigError, match=r'storage\.buckets\.foam\.ca_bundle'):
         config.apply_storage(cfg)
 
 
@@ -163,34 +161,20 @@ def test_the_ingestion_bucket_takes_the_ca_of_the_level_that_names_its_endpoint(
 # ── clients ──────────────────────────────────────────────────────────────────────
 
 
-def test_only_the_bucket_with_a_ca_gets_verify(ca_file, recorded_clients):
+def test_the_bucket_client_verifies_against_its_ca(ca_file, recorded_clients):
     site = storage.from_config(_storage_cfg(ca_file), store=Path('/nonexistent-store'))
-    router = storage.router(site)
-    assert router is not None
-    by_endpoint = {call['endpoint_url']: call for call in recorded_clients}
-    assert by_endpoint['https://foam.example.org:3900']['verify'] == str(ca_file)
-    assert 'verify' not in by_endpoint['https://fsn1.example.com']
+    assert storage.router(site) is not None
+    assert [call['endpoint_url'] for call in recorded_clients] == ['https://foam.example.org:3900']
+    assert recorded_clients[0]['verify'] == str(ca_file)
     storage.probe_client(site.buckets['foam'])
     assert recorded_clients[-1]['verify'] == str(ca_file)              # probes too, with their own config
-    storage.probe_client(site.buckets['hetzner'])
+    plain = storage.from_s3_block({'bucket': 'b', 'endpoint': 'fsn1.example.com'})
+    storage.make_client(plain.default)
     assert 'verify' not in recorded_clients[-1]
 
 
-def test_two_buckets_on_one_server_share_a_client_only_with_the_same_ca(ca_file, recorded_clients, tmp_path):
-    other = tmp_path / 'other.crt'
-    other.write_text('x')
-    one = storage.Bucket(name='a', bucket='a', endpoint='s3.example.org', ca_bundle=str(ca_file))
-    same = storage.Bucket(name='b', bucket='b', endpoint='s3.example.org', ca_bundle=str(ca_file))
-    differs = storage.Bucket(name='c', bucket='c', endpoint='s3.example.org', ca_bundle=str(other))
-    assert storage._same_account(one, same) and not storage._same_account(one, differs)
-    site = storage.Storage(buckets={'a': one, 'b': same, 'c': differs}, default_name='a', legacy=False, site='s')
-    storage.router(site)
-    assert sorted(call['verify'] for call in recorded_clients) == sorted([str(ca_file), str(other)])
-
-
 def test_a_missing_bucket_ca_fails_when_the_client_is_made(tmp_path, recorded_clients):
-    cfg = _storage_cfg(tmp_path / 'gone.crt')
-    site = storage.from_config(cfg, store=tmp_path)
+    site = storage.from_config(_storage_cfg(tmp_path / 'gone.crt'), store=tmp_path)
     with pytest.raises(config.ConfigError) as caught:
         storage.router(site)
     assert 'storage.buckets.foam' in str(caught.value) and 'gone.crt' in str(caught.value)
@@ -203,18 +187,16 @@ def test_bucket_blocks_and_public_rows_carry_the_ca(ca_file):
     bucket = storage.Bucket(name='foam', bucket='lab', ca_bundle=str(ca_file))
     assert bucket.s3_block()['ca_bundle'] == str(ca_file)
     assert bucket.public()['ca_bundle'] == str(ca_file)
-    assert bucket.where == 'storage.buckets.foam'
     assert storage.from_s3_block({'bucket': 'b'}).buckets['home'].where == 's3'
 
 
 # ── DuckDB (httpfs) ──────────────────────────────────────────────────────────────
 
 
-def test_duckdb_gets_the_ca_of_the_datasets_bucket_only(ca_file):
-    site = storage.from_config(_storage_cfg(ca_file), store=Path('/nonexistent-store'))
-    blocks = [dict(bucket.s3_block(), scope=bucket.scope) for bucket in site.buckets.values()]
-    assert analytics.s3_ca_cert_file(blocks, 's3://lab/G/x.duckdb') == str(ca_file)
-    assert analytics.s3_ca_cert_file(blocks, 's3://anthive-public/G/x.duckdb') is None
+def test_duckdb_gets_the_ca_of_the_datasets_bucket(ca_file):
+    cfg = _storage_cfg(ca_file)
+    config.apply_storage(cfg)
+    assert analytics.s3_ca_cert_file(cfg['s3'], 's3://lab/G/x.duckdb') == str(ca_file)
     assert analytics.s3_ca_cert_file({'bucket': 'b', 'ca_bundle': str(ca_file)}, 's3://b/x.duckdb') == str(ca_file)
     assert analytics.s3_ca_cert_file({'bucket': 'b'}, 's3://b/x.duckdb') is None
     assert analytics.s3_ca_cert_file({}, 's3://b/x.duckdb') is None
@@ -222,7 +204,7 @@ def test_duckdb_gets_the_ca_of_the_datasets_bucket_only(ca_file):
 
 def test_the_api_pool_sets_the_ca_of_the_datasets_bucket(ca_file):
     """ConnectionPool._configure_s3 (ant-serve) sets ca_cert_file on the instance of a dataset in a bucket with a
-    CA, and nothing for a dataset in another bucket."""
+    CA."""
     from test_connection_pool import serve
 
     class Recorder:
@@ -232,15 +214,18 @@ def test_the_api_pool_sets_the_ca_of_the_datasets_bucket(ca_file):
         def execute(self, sql):
             self.statements.append(sql)
 
-    site = storage.from_config(_storage_cfg(ca_file), store=Path('/nonexistent-store'))
-    blocks = [dict(bucket.s3_block(), scope=bucket.scope) for bucket in site.buckets.values()]
-    pool = serve.ConnectionPool(s3_config=blocks, threads=1, memory_limit='256MB')
+    cfg = _storage_cfg(ca_file)
+    config.apply_storage(cfg)
+    pool = serve.ConnectionPool(s3_config=cfg['s3'], threads=1, memory_limit='256MB')
     pool._httpfs_installed = True
-    lab, public = Recorder(), Recorder()
+    lab = Recorder()
     pool._configure_s3(lab, 's3://lab/G/x.duckdb')
-    pool._configure_s3(public, 's3://anthive-public/G/x.duckdb')
     assert lab.statements[-1] == f"SET ca_cert_file = '{ca_file}'"
-    assert not any('ca_cert_file' in sql for sql in public.statements)
+    plain = serve.ConnectionPool(s3_config={'bucket': 'b'}, threads=1, memory_limit='256MB')
+    plain._httpfs_installed = True
+    other = Recorder()
+    plain._configure_s3(other, 's3://b/G/x.duckdb')
+    assert not any('ca_cert_file' in sql for sql in other.statements)
 
 
 def test_duckdb_with_a_missing_ca_fails_naming_the_bucket(tmp_path):

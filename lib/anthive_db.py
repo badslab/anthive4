@@ -2752,7 +2752,7 @@ class AnnotationWriter:
             )
 
         self.duckdb_path = Path(duckdb_path)
-        # A dataset copied from another site is never written here (doc/DESIGN_multi_bucket.md), checked
+        # A 2.54 copy of another site's dataset (a source: block) is never written here, checked
         # before any file is opened.
         from storage import copy_refusal  # noqa: PLC0415
         copied = copy_refusal(self.duckdb_path)

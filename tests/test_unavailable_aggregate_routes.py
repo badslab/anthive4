@@ -1,11 +1,10 @@
-"""Cross-dataset routes and jobs with unavailable datasets (doc/DESIGN_multi_bucket.md, "A copied dataset that cannot
-be read"): one dataset that is listed but cannot be read now (an own dataset whose endpoint is down, a copy whose
-object is missing) must neither fail nor hang a route that iterates datasets, and must never be counted as if its
+"""Cross-dataset routes and jobs with unavailable datasets: one dataset that is listed but cannot be read now (its
+endpoint is down, or its object is missing from the bucket) must neither fail nor hang a route that iterates datasets, and must never be counted as if its
 data were there. The route skips it and reports it in ``skipped_unavailable``; a dataset hidden from the caller never
 shows up in that list.
 
-ant-serve is imported whole (its heavy dependencies are in the image lock), with a hand-built registry: an available
-own dataset, an available copy, an own dataset whose endpoint is down, a copy whose object is missing and an internal
+ant-serve is imported whole (its heavy dependencies are in the image lock), with a hand-built registry: two available
+datasets, one whose endpoint is down, one whose object is missing and an internal
 (hidden from anonymous callers) unavailable one. ant-mcp pieces are lifted from its AST.
 """
 from __future__ import annotations
@@ -28,9 +27,9 @@ REPO = Path(__file__).resolve().parent.parent
 SERVE_PATH = REPO / 'bin' / 'api' / 'ant-serve'
 MCP_PATH = REPO / 'bin' / 'api' / 'ant-mcp'
 
-AVAILABLE, COPY_OK, DOWN, COPY_MISSING, HIDDEN_DOWN = 'AVL/avl', 'COP/ok', 'DWN/down', 'COP/gone', 'INT/secret'
-UNAVAILABLE_VISIBLE = sorted([DOWN, COPY_MISSING])
-READABLE = sorted([AVAILABLE, COPY_OK])
+AVAILABLE, SECOND_OK, DOWN, OBJECT_MISSING, HIDDEN_DOWN = 'AVL/avl', 'SEC/ok', 'DWN/down', 'SEC/gone', 'INT/secret'
+UNAVAILABLE_VISIBLE = sorted([DOWN, OBJECT_MISSING])
+READABLE = sorted([AVAILABLE, SECOND_OK])
 
 
 @pytest.fixture(scope='module')
@@ -59,7 +58,7 @@ class _StatsIndex:
 
     def __init__(self) -> None:
         self.rows = {(db_id, 'APOE'): {'gene': 'APOE', 'mean': 1.0, 'n_cells': 1000, 'pct_nonzero': 40.0}
-                     for db_id in (AVAILABLE, COPY_OK, DOWN, COPY_MISSING)}
+                     for db_id in (AVAILABLE, SECOND_OK, DOWN, OBJECT_MISSING)}
 
     def lookup(self, db_id: str, gene: str, case_sensitive: bool = False) -> Any:
         return self.rows.get((db_id, gene.upper()))
@@ -117,23 +116,22 @@ def world(serve, tmp_path, monkeypatch):
     registry.data_folder = tmp_path
     metadata = {
         AVAILABLE: _meta('Readable own'),
-        COPY_OK: _meta('Readable copy', served_from={'site': 'intern'}, donor_group='cohort-two'),
+        SECOND_OK: _meta('Readable second', donor_group='cohort-two'),
         DOWN: _meta('Own, endpoint down'),
-        COPY_MISSING: _meta('Copy, object missing', served_from={'site': 'intern'}),
+        OBJECT_MISSING: _meta('Own, object missing in the bucket'),
         HIDDEN_DOWN: _meta('Internal, endpoint down', access='internal'),
     }
-    unavailable = {DOWN: 'unreachable', COPY_MISSING: 'missing', HIDDEN_DOWN: 'unreachable'}
+    unavailable = {DOWN: 'unreachable', OBJECT_MISSING: 'missing', HIDDEN_DOWN: 'unreachable'}
     for db_id, reason in unavailable.items():
         metadata[db_id]['available'] = False
         metadata[db_id]['unavailable_reason'] = reason
-    for db_id in (AVAILABLE, COPY_OK):
+    for db_id in (AVAILABLE, SECOND_OK):
         metadata[db_id]['available'] = True
     registry._metadata_all = metadata
     registry._databases_all = {db_id: f'/nonexistent/{db_id}.duckdb' for db_id in metadata}
     registry._unavailable_all = dict(unavailable)
     registry._db_md_bases = {db_id: tmp_path / f'{db_id}.md' for db_id in metadata}
     registry._db_extra = {db_id: {'group_id': db_id.split('/')[0]} for db_id in metadata}
-    registry._source_info = {COPY_OK: {'site': 'intern'}, COPY_MISSING: {'site': 'intern'}}
     registry._databases_list_cache = None
     registry.gene_stats_index = _StatsIndex()
     registry.gene_stats_cache = _NoCache()
@@ -155,7 +153,7 @@ def client(serve, world):
 # ── registry helpers ────────────────────────────────────────────────────────────
 
 def test_unavailable_visible_leaves_out_what_the_caller_cannot_see(serve, world):
-    assert world.unavailable_visible() == sorted([DOWN, COPY_MISSING, HIDDEN_DOWN])
+    assert world.unavailable_visible() == sorted([DOWN, OBJECT_MISSING, HIDDEN_DOWN])
     token = serve._HIDDEN_DB_IDS.set(frozenset({HIDDEN_DOWN}))
     try:
         assert world.unavailable_visible() == UNAVAILABLE_VISIBLE
@@ -189,7 +187,7 @@ def test_gene_stats_all_survives_a_dataset_that_raises(client, world, monkeypatc
     original = world.gene_stats_index.lookup
 
     def explode(db_id, gene, case_sensitive=False):
-        if db_id == COPY_OK:
+        if db_id == SECOND_OK:
             raise RuntimeError('boom')
         return original(db_id, gene, case_sensitive)
     monkeypatch.setattr(world.gene_stats_index, 'lookup', explode)
@@ -214,7 +212,7 @@ def test_donor_groups_report_unavailable_datasets_apart_from_those_without_donor
     answer = client.get('/donor-groups')
     assert answer.status_code == 200
     group = next(item for item in answer.json()['groups'] if item['donor_group'] == 'cohort-one')
-    assert asked.count(DOWN) == 0 and COPY_MISSING not in asked
+    assert asked.count(DOWN) == 0 and OBJECT_MISSING not in asked
     donors = group['donors']
     assert donors['skipped_unavailable'] == UNAVAILABLE_VISIBLE
     assert donors['n_datasets_counted'] == 1
@@ -226,7 +224,7 @@ def test_donor_groups_report_unavailable_datasets_apart_from_those_without_donor
 def test_module_variability_leaves_out_stored_rows_of_unavailable_datasets(client, world, monkeypatch, serve):
     frame = pd.DataFrame([{'dataset': db_id, 'source': 'geneset', 'catalog': 'S/E', 'module': 'm', 'tag': 'age',
                            'tag_column': 'ant_age', 'statistic': 'eta2', 'value': 0.2}
-                          for db_id in (AVAILABLE, DOWN, COPY_MISSING, HIDDEN_DOWN)])
+                          for db_id in (AVAILABLE, DOWN, OBJECT_MISSING, HIDDEN_DOWN)])
     monkeypatch.setattr(serve, '_load_module_variability', lambda force=False: frame)
     monkeypatch.setattr(serve, '_cell_level_skips', lambda path: {})
     answer = client.get('/module-variability', params={'exclude_secondary': 'false'})
@@ -262,7 +260,7 @@ def test_facet_inventory_and_facet_page_count_only_readable_datasets(client, wor
 
 
 def test_facet_cohorts_list_only_readable_datasets(client, world, monkeypatch, serve):
-    cohorts = {db_id: {'cohort': 'c', 'role': 'anchor'} for db_id in (AVAILABLE, DOWN, COPY_MISSING)}
+    cohorts = {db_id: {'cohort': 'c', 'role': 'anchor'} for db_id in (AVAILABLE, DOWN, OBJECT_MISSING)}
     monkeypatch.setattr(serve, '_facet_results', lambda: types.SimpleNamespace(cohorts=lambda: cohorts))
     body = client.get('/facets/cohorts').json()
     assert [item['db_id'] for item in body['datasets']] == [AVAILABLE]
@@ -277,7 +275,7 @@ def test_facet_test_datasets_leave_out_unavailable_ones(serve, world, monkeypatc
 def test_facet_routes_add_the_skipped_list_to_the_answer(serve, world):
     answer = serve._with_help_skipping({'x': 1}, 'topic')
     assert answer['help_topics'] == ['topic']
-    assert answer['skipped_unavailable'] == sorted([DOWN, COPY_MISSING, HIDDEN_DOWN])
+    assert answer['skipped_unavailable'] == sorted([DOWN, OBJECT_MISSING, HIDDEN_DOWN])
 
 
 # ── jobs ────────────────────────────────────────────────────────────────────────
@@ -288,7 +286,7 @@ def test_score_index_build_never_opens_an_unavailable_dataset(serve, world):
 
 
 def test_module_rank_warm_up_leaves_out_unavailable_datasets(serve, world):
-    assert serve._module_rank_warm_ids('all', [DOWN, AVAILABLE]) == [AVAILABLE, COPY_OK]
+    assert serve._module_rank_warm_ids('all', [DOWN, AVAILABLE]) == [AVAILABLE, SECOND_OK]
     assert serve._module_rank_warm_ids('priority', [DOWN, AVAILABLE]) == [AVAILABLE]
 
 
@@ -309,21 +307,21 @@ def test_module_rank_lists_an_unavailable_scored_dataset_as_not_available(client
 
 # ── catalogue, search and stats ─────────────────────────────────────────────────
 
-def test_databases_rows_carry_availability_and_served_from(client, world):
+def test_databases_rows_carry_availability(client, world):
     rows = {row['id']: row for row in client.get('/databases').json()['databases']}
     assert rows[DOWN]['available'] is False and rows[DOWN]['unavailable_reason'] == 'unreachable'
-    assert rows[COPY_OK]['served_from'] == {'site': 'intern'} and rows[COPY_OK]['available'] is True
-    assert 'served_from' not in rows[AVAILABLE]
+    assert rows[SECOND_OK]['available'] is True
+    assert all('served_from' not in row for row in rows.values())
 
 
 def test_search_rows_carry_the_same_badge_fields_and_no_admin_field(client, world):
     body = client.get('/search', params={'q': 'human', 'kind': 'datasets'}).json()
     rows = {row['db_id']: row for row in (body['datasets'] or [])}
-    assert {AVAILABLE, COPY_OK, DOWN, COPY_MISSING} <= set(rows)
+    assert {AVAILABLE, SECOND_OK, DOWN, OBJECT_MISSING} <= set(rows)
     assert rows[DOWN]['available'] is False and rows[DOWN]['unavailable_reason'] == 'unreachable'
-    assert rows[COPY_MISSING]['served_from'] == {'site': 'intern'} and rows[COPY_MISSING]['unavailable_reason'] == 'missing'
-    assert rows[COPY_OK]['available'] is True and 'unavailable_reason' not in rows[COPY_OK]
-    assert 'served_from' not in rows[AVAILABLE]
+    assert rows[OBJECT_MISSING]['unavailable_reason'] == 'missing'
+    assert rows[SECOND_OK]['available'] is True and 'unavailable_reason' not in rows[SECOND_OK]
+    assert all('served_from' not in row for row in rows.values())
     assert all('data_location' not in row for row in rows.values())
 
 
@@ -459,17 +457,11 @@ def test_mcp_appends_the_note_to_every_result_shape(mcp_helpers):
     assert add('plain', {'A/b'}) == 'plain'
 
 
-def test_unavailable_and_copied_bodies_name_the_dataset_and_site():
-    """Clients (pyvark, vark) read ``db_id`` from the 503 and ``db_id`` / ``site`` from the 409 without parsing
-    the message."""
-    import re
+def test_unavailable_bodies_name_the_dataset():
+    """Clients (pyvark, vark) read ``db_id`` from the 503 without parsing the message."""
     from pathlib import Path
 
     source = (Path(__file__).resolve().parent.parent / 'bin' / 'api' / 'ant-serve').read_text()
     unavailable = source[source.index('def _unavailable_http_exception'):][:600]
     assert "'db_id': exc.db_key" in unavailable
-    refusals = [match.start() for match in re.finditer(r"'code': 'copied_dataset'", source)]
-    assert refusals
-    for start in refusals:
-        window = source[start:start + 300]
-        assert "'db_id': db_id" in window and "'site':" in window, window
+    assert "'code': 'copied_dataset'" not in source            # copies are not served since 2.55.0

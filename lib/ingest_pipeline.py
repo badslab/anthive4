@@ -503,8 +503,8 @@ def delete_consumed(s3: Any, bucket: str, prefix: str, consumed: Dict[str, str],
 
 def _delete_if_unchanged(s3: Any, bucket: str, key: str, etag: str, if_match: bool, prefix: str = '') -> str:
     """HEAD-compare the ETag, then delete through the gate (with ``IfMatch`` when the backend enforces it).
-    ``prefix`` (the incoming prefix this site watches) counts as a deposit root in a bucket outside the site's
-    named buckets; inside them the gate's rules decide (lib/s3_gate.py)."""
+    ``prefix`` (the incoming prefix this site watches) counts as a deposit root in a bucket other than the
+    site's; in the site's bucket the gate's rules decide (lib/s3_gate.py)."""
     import s3_gate  # noqa: PLC0415
 
     current = head_etag(s3, bucket, key)
@@ -929,8 +929,8 @@ class PipelineConfig:
     incoming_bucket: Optional[str] = None
     #: false: an archived version's local copy goes right after its S3 copy is verified (design section 25)
     keep_local_versions: bool = True
-    #: the site's named buckets (lib/storage.py, doc/DESIGN_multi_bucket.md); None: every catalog key is in
-    #: ``bucket`` below ``catalog_prefix`` (one bucket, as before named buckets)
+    #: the site's bucket (lib/storage.py; one site, one bucket since 2.55.0), for the collection rule and the
+    #: marker; every catalog key is in ``bucket`` below ``catalog_prefix``
     storage: Any = None
     #: ``ingest_watch.served_elsewhere``: the site's api runs on another host. No call to any api (release,
     #: restore, rescan, served check); ``Outcome.served`` stays None (not checked) and the watcher deletes
@@ -1072,15 +1072,7 @@ class Pipeline:
         return f'{group_id}/{md_meta["id"]}' if group_id and md_meta.get('id') else None
 
     def _place(self, rel_dir: str) -> Tuple[str, str]:
-        """``(physical bucket, prefix)`` of the collection of ``rel_dir``: its named bucket when that is not the
-        default one, else ``(bucket, catalog_prefix)`` (always so on a site with one bucket)."""
-        storage = self.config.storage
-        if storage is not None and storage.enabled:
-            import storage as storage_module  # noqa: PLC0415
-            name = storage_module.bucket_of(self.config.store_root / rel_dir.split('/')[0], storage.default_name)
-            if name != storage.default_name:
-                bucket = storage.bucket(name)
-                return bucket.bucket, bucket.prefix
+        """``(bucket, catalog_prefix)``: every collection lives in the site's one bucket."""
         return self.config.bucket, self.config.catalog_prefix
 
     def _catalog_bucket(self, item: Item) -> str:
@@ -1090,9 +1082,8 @@ class Pipeline:
         return f'{self._place(item.rel_dir)[1]}{item.rel_dir}/{name}'
 
     def _bucket_refusal(self, store_group: Path, store_md: Path) -> Optional[str]:
-        """Why this item may not be published into its collection: the collection is in a bucket this site does
-        not name or reads only, or the dataset is a copy of another site's (phase 1). None otherwise; a new
-        collection goes to the default bucket."""
+        """Why this item may not be published into its collection: its collection's index.md names another
+        bucket, or the dataset's .md is a 2.54 copy (a ``source:`` block). None otherwise."""
         storage = self.config.storage
         import storage as storage_module  # noqa: PLC0415
         if storage is None:
@@ -1100,12 +1091,10 @@ class Pipeline:
         if store_md.exists():
             return storage_module.write_refusal(store_md, storage=storage)
         if store_group.is_dir() and storage.enabled:
-            name = storage_module.bucket_of(store_group, storage.default_name)
-            bucket = storage.buckets.get(name)
-            if bucket is None:
-                return f'collection {store_group.name} is in bucket {name!r}, which this site\'s config does not name'
-            if not bucket.writable:
-                return f'collection {store_group.name} is in bucket {name!r}, which this site reads only'
+            name = storage_module.declared_bucket(store_group)
+            if name and name != storage.default_name:
+                return (f'collection {store_group.name} names bucket {name!r} in its index.md, which is not this '
+                        f'site\'s bucket; remove the bucket: line')
         return None
 
     # main -----------------------------------------------------------------
@@ -1370,15 +1359,11 @@ class Pipeline:
                     index_meta, index_body = md_fill.build_index_md(sidecar, item.data_project, taken_groups,
                                                                     default_name)
                 index_meta.setdefault('group', item.data_project)
-                storage = cfg.storage
-                if storage is not None and not storage.legacy:
-                    # a new collection goes to the site's default bucket (doc/DESIGN_multi_bucket.md)
-                    declared = str(index_meta.get('bucket') or '')
-                    if declared and declared != storage.default_name:
-                        curation_notes.append(('bucket_default', f'The deposit named bucket {declared}; new '
-                                                                 f'collections go to this site\'s default bucket '
-                                                                 f'{storage.default_name}.'))
-                    index_meta['bucket'] = storage.default_name
+                declared = str(index_meta.pop('bucket', '') or '')
+                if declared:
+                    # one site, one bucket (2.55.0): a bucket: line of a deposit is dropped
+                    curation_notes.append(('bucket_default', f'The deposit named bucket {declared}; a collection '
+                                                             f'always lives in this site\'s own bucket.'))
                 md_fill.coerce_year(index_meta)
                 write_md_file(group_dir / 'index.md', index_meta, index_body)
                 index_placed = True

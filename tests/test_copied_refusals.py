@@ -1,10 +1,13 @@
-"""A dataset copied from another site is never changed here (doc/DESIGN_multi_bucket.md, "Who may write what"):
-every tool that changes a dataset's data answers "copied from site <x>; change it there" before it opens a file,
-and ``ant-md`` leaves the owner's fields alone. Temporary stores and fakes; no network.
+"""A 2.54 copy of another site's dataset (a ``.md`` with a ``source:`` block) is never changed here.
+
+Copies were removed in 2.55.0 (one site, one bucket): such a dataset is not served, and every tool that changes a
+dataset's data refuses it before it opens a file, with the advice to copy the data into the site's own bucket or
+remove the ``.md`` (``storage.COPY_ADVICE``). Temporary stores and fakes; no network.
 """
 from __future__ import annotations
 
 import ast
+import re
 import importlib.machinery
 import importlib.util
 import os
@@ -17,13 +20,12 @@ import pytest
 import yaml
 
 import config
-import share
 import storage
 from ingest_watch_helpers import FakeS3
 from test_annotation_writer import CELL_NAMES, build_synthetic_duckdb
 
 REPO = Path(__file__).resolve().parent.parent
-REASON = 'copied from site intern; change it there'
+REASON = f'its .md has a source: block (a copy from site intern); {storage.COPY_ADVICE}'
 SOURCE = {'site': 'intern', 'db_id': 'S25/D1', 'bucket': 'bds1', 'access': 'internal', 'copied': '2026-12-20'}
 
 
@@ -70,14 +72,14 @@ def test_own_datasets_and_unknown_files_are_not_refused(own, tmp_path):
     assert storage.copy_refusal(own.parent / 'index.md') is None
 
 
-def test_write_refusal_names_the_owner_site(copied):
+def test_write_refusal_names_the_copy(copied):
     assert storage.write_refusal(copied) == REASON
     assert storage.may_write(copied) is False
 
 
 def test_a_source_block_without_a_site_reads_another_site(tmp_path):
     md = _dataset(tmp_path / 's', source={'bucket': 'x'})
-    assert storage.copy_refusal(md) == 'copied from site another site; change it there'
+    assert storage.copy_refusal(md).startswith('its .md has a source: block (a copy from site another site)')
 
 
 # ── writers ─────────────────────────────────────────────────────────────────────
@@ -86,14 +88,14 @@ def test_a_source_block_without_a_site_reads_another_site(tmp_path):
 def test_annotation_writer_refuses_a_copy_before_opening_the_file(copied):
     from anthive_db import AnnotationWriter, AnnotationWriterError
     duckdb_path = copied.with_suffix('.duckdb')
-    with pytest.raises(AnnotationWriterError, match=REASON):
+    with pytest.raises(AnnotationWriterError, match=re.escape(REASON)):
         AnnotationWriter(duckdb_path, annotator='t', run_id='r')
     assert not duckdb_path.exists()
 
 
 def test_de_writer_refuses_a_copy(copied):
     from de_storage import DEWriter, DEWriterError
-    with pytest.raises(DEWriterError, match=REASON):
+    with pytest.raises(DEWriterError, match=re.escape(REASON)):
         DEWriter(copied.with_suffix('.duckdb'))
 
 
@@ -219,40 +221,6 @@ def ant_sync(tmp_path, monkeypatch):
     return module, store
 
 
-def _shared(store: Path, stem: str, share_with: str, source: Any = None) -> Path:
-    md = _dataset(store, stem=stem, source=source, extra=f'share_with: {share_with}\n')
-    md.with_suffix('.h5ad.mus').write_text(f'organism=human\nname={stem}\n')
-    return md
-
-
-def test_push_uploads_the_mus_of_a_shared_dataset_only_when_it_changed(ant_sync):
-    module, store = ant_sync
-    _shared(store, 'a', '[anthive]')
-    _shared(store, 'b', '[]')                        # not shared: nothing to keep current
-    _shared(store, 'c', '[other]', source=SOURCE)    # a copy: never pushed
-    client = FakeS3()
-    assert module._push_shared_mus(client, store, 'p/', 'phys', None, True, {}) == 1      # dry run
-    assert client.objects == {}
-    assert module._push_shared_mus(client, store, 'p/', 'phys', None, False, {}) == 1
-    assert set(client.objects) == {'p/Study/a.h5ad.mus'}
-    assert client.objects['p/Study/a.h5ad.mus']['metadata']['sha256']
-    assert module._push_shared_mus(client, store, 'p/', 'phys', None, False, {}) == 0     # unchanged
-    (store / 'Study/a.h5ad.mus').write_text('organism=mouse\n')
-    assert module._push_shared_mus(client, store, 'p/', 'phys', None, False, {}) == 1
-    assert client.objects['p/Study/a.h5ad.mus']['body'] == b'organism=mouse\n'
-    assert module._push_shared_mus(client, store, 'p/', 'phys', 'Other/*', False, {}) == 0
-
-
-def test_push_hashes_a_bucket_copy_without_a_sha256_stamp(ant_sync):
-    module, store = ant_sync
-    _shared(store, 'a', '[anthive]')
-    client = FakeS3()
-    client.put('p/Study/a.h5ad.mus', (store / 'Study/a.h5ad.mus').read_bytes())
-    assert module._push_shared_mus(client, store, 'p/', 'phys', None, False, {}) == 0
-    client.put('p/Study/a.h5ad.mus', b'stale\n')
-    assert module._push_shared_mus(client, store, 'p/', 'phys', None, False, {}) == 1
-
-
 def test_push_refuses_a_copied_dataset_before_reading_its_files(ant_sync, tmp_path, capsys):
     module, store = ant_sync
     md = _dataset(store, stem='z', source=SOURCE)
@@ -260,7 +228,6 @@ def test_push_refuses_a_copied_dataset_before_reading_its_files(ant_sync, tmp_pa
     args = type('Args', (), {'dry_run': False, 'no_rebuild_variability': True, 'filter': None,
                              'max_concurrency': 1, 'max_bandwidth': None, 'skip_no_mtime': False})()
     client = FakeS3()
-    module._STORAGE = None
     module._s3_client = lambda s3_cfg: client
     module.require_primary = lambda **kwargs: None
     module._s3_objects = lambda *a, **k: {}
@@ -269,66 +236,16 @@ def test_push_refuses_a_copied_dataset_before_reading_its_files(ant_sync, tmp_pa
     assert client.objects == {} and md.exists()
 
 
-# ── ant-md ──────────────────────────────────────────────────────────────────────
-
-
-@pytest.fixture
-def ant_md():
-    loader = importlib.machinery.SourceFileLoader('ant_md_refusal', str(REPO / 'bin/meta/ant-md'))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
-
-@pytest.mark.parametrize('assignment, allowed', [
-    ('title=Mine', True), ('priority=10', True), ('access=internal', True), ('access=private', True),
-    ('access=public', False), ('agreement=open', False), ('agreement_ref=x', False), ('owner=x', False),
-    ('license=CC0-1.0', False), ('source.site=else', False), ('source=x', False)])
-def test_ant_md_keeps_the_owners_fields_of_a_copy(ant_md, copied, assignment, allowed, capsys):
-    before = copied.read_text()
-    code = ant_md.cmd_set([assignment, str(copied)])
-    assert (code == 0) is allowed
-    if not allowed:
-        assert copied.read_text() == before and 'ERROR' in capsys.readouterr().err
-
-
-def test_ant_md_deletes_presentation_but_not_the_owners_fields(ant_md, tmp_path, capsys):
-    md = _dataset(tmp_path / 's', extra='title: T\nagreement: vib\n')
-    assert ant_md.cmd_delete(['agreement', str(md)]) == 1
-    assert ant_md.cmd_delete(['source', str(md)]) == 1
-    assert 'agreement: vib' in md.read_text() and 'source:' in md.read_text()
-    assert ant_md.cmd_delete(['title', str(md)]) == 0
-
-
-def test_ant_md_sets_anything_on_an_own_dataset(ant_md, own):
-    assert ant_md.cmd_set(['access=public', 'agreement=open', str(own)]) == 0
-
-
-def test_the_mus_and_md_editors_use_the_same_rules():
-    assert share.mus_terms_refusal(None, {}, {'agreement': 'open'}) is None
-    assert 'belongs to site intern' in share.mus_terms_refusal(SOURCE, {'agreement': 'vib'}, {'agreement': 'open'})
-    assert share.mus_terms_refusal(SOURCE, {'agreement': 'vib'}, {'agreement': 'vib', 'organism': 'mouse'}) is None
-    assert 'never more open' in share.mus_terms_refusal(SOURCE, {}, {'access': 'public'})
-    assert share.mus_terms_refusal(SOURCE, {'access': 'public'}, {'access': 'internal'}) is None
-    assert share.owner_field_refusal({'title': 'x'}, 'agreement', 'open') is None
-
-
 # ── md-check ────────────────────────────────────────────────────────────────────
 
 
-def test_md_check_reports_a_more_open_copy_and_an_incomplete_source(tmp_path):
+def test_md_check_reports_a_copy_as_not_supported(tmp_path):
     from md_check import MdCheckReport, check_md_folder
     store = tmp_path / 'store'
     md = _dataset(store, source={'site': 'intern', 'bucket': 'bds1', 'db_id': 'S25/D1', 'access': 'internal'})
     md.with_suffix('.h5ad.mus').write_text('access=public\n')
-    other = _dataset(store, stem='other', source={'site': 'intern'})
-    other.with_suffix('.h5ad.mus').write_text('access=internal\n')
-    (store / 'Study/other.md').write_text((store / 'Study/other.md').read_text().replace('id: D1', 'id: D2'))
     report = MdCheckReport()
     check_md_folder(store, report)
     text = '\n'.join(report.errors)
-    assert 'data.md: [copy_access_more_open]' in text
-    assert 'other.md: [source_incomplete] source.bucket is missing' in text
-    assert 'other.md: [copy_access_more_open]' not in text
-    assert report.data_count == 2        # a copy has no local data file and is still checked
+    assert f'data.md: [{storage.COPY_NOT_SUPPORTED}]' in text and storage.COPY_ADVICE in text
+    assert 'copy_access_more_open' not in text and 'source_incomplete' not in text

@@ -65,7 +65,7 @@ def resolve_db_id(target: str, store_root: Path) -> Optional[str]:
 
 
 def copied_refusal(db_id: Optional[str], store_root: Path) -> Optional[str]:
-    """``copied from site <x>; change it there`` when ``db_id`` is a dataset copied from another site."""
+    """The refusal (``storage.copy_refusal``) when ``db_id`` is a 2.54 copy of another site's dataset."""
     if db_id is None:
         return None
     import storage  # noqa: PLC0415

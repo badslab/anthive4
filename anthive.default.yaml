@@ -630,47 +630,17 @@ s3:
   # opens them (browser, vark), with their own trust store.
   ca_bundle: null
 
-# Named buckets (doc/DESIGN_multi_bucket.md, doc/DEPLOY_CONTAINERS.md "Buckets").
-# Leave null for one bucket: the s3 block above is then the one bucket named
-# "home" (rw, the default), and every key stays as it was. With storage set,
-# the s3 block's location (bucket, prefix, endpoint) comes from the default
-# bucket; leave it out of s3.
-#   default_bucket   where ingest, deposits, new collections and the
-#                    site-level folders (_catalog/, _library/, _facet_tests/,
-#                    caches) go
-#   buckets.<name>   endpoint, region, bucket, mode (rw | ro),
-#                    holds (any | open | restricted | public),
-#                    use_path_style, access_key_id, secret_access_key,
-#                    ca_bundle (the CA certificate of a server with
-#                    its own CA, as s3.ca_bundle; per bucket, so a
-#                    lab-CA bucket and a public-CA bucket work side by
-#                    side; with storage set, s3.ca_bundle comes from the
-#                    default bucket).
-#                    One physical bucket per named bucket, used from its
-#                    root: leave prefix out (ant-stack check refuses a
-#                    prefix and two names for one physical bucket). A
-#                    collection says where its files are with
-#                    `bucket: <name>` in its index.md (no line: the default
-#                    bucket).
-# Each bucket holds a marker _anthive_bucket.json naming its one writer site
-# (`ant storage init-bucket`); a site writes or deletes in a bucket only
-# when the marker names it.
-# Example:
-#   storage:
-#     default_bucket: bds2
-#     buckets:
-#       bds2: {endpoint: fsn1.your-objectstorage.com, region: fsn1,
-#              bucket: anthive-public, mode: rw}
-#       bds1: {endpoint: fsn1.your-objectstorage.com, region: fsn1,
-#              bucket: anthive4a, mode: ro}
+# Deprecated since 2.55.0 (one site, one bucket). Leave null: the s3 block
+# above is the site's bucket. A 2.54 config with a storage: block that names
+# exactly one bucket (mode rw, holds any or left out) still works, with one
+# deprecation warning per process; anything more (several buckets, a
+# read-only bucket, holds) is refused. Rewrite it as s3: with the same
+# endpoint, region, bucket, use_path_style, ca_bundle and keys
+# (doc/DEPLOY_CONTAINERS.md, "Upgrading to 2.55.0"). The bucket holds a
+# marker _anthive_bucket.json naming its one writer site
+# (`ant storage init-bucket`); a site writes or deletes there only when the
+# marker names it.
 storage: null
-
-# Where `ant share status --write-status` writes the state of this site's
-# copied datasets (probe outcome and deviations from the owner's bucket), for
-# ant-serve on a site whose api reads no bucket (keyless containers,
-# doc/DEPLOY_CONTAINERS.md "Keyless containers"). Empty:
-# <state_dir>/share_status.json. Env: ANTHIVE_SHARE_STATUS_FILE.
-share_status_file: ''
 
 # MCP Server Configuration (ant-mcp)
 # ------------------------------------

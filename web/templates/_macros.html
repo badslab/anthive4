@@ -311,28 +311,21 @@
 {%- endif -%}
 {%- endmacro %}
 
-{# "from <site>" and "unavailable" badges (doc/DESIGN_multi_bucket.md, "What users, admins and clients see"). `source` is
-   dataset_status(db).source from browser.py. The text is always shown; a click, tap or Enter opens the plain-words
-   meaning with a link to the help topic copied-datasets (base.html bubble, SELECTOR includes .src-badge, .na-badge).
-   source_badge(source, small=False, id=None): nothing for a dataset of this site.
-   unavailable_badge(source, small=False, id=None): nothing for a dataset that can be read. #}
-{% macro source_badge(source, small=False, id=None) -%}
-{%- if source and source.site -%}
-<span class="src-badge{{ ' src-sm' if small }}"{% if id %} id="{{ id }}"{% endif %} title="{{ source.site_tip }}" data-help-topic="copied-datasets" data-help-label="What a dataset from another site is">from {{ source.site }}</span>
-{%- endif -%}
-{%- endmacro %}
+{# The "unavailable" badge. `source` is dataset_status(db).source from browser.py. The text is always shown; a click,
+   tap or Enter opens the plain-words meaning with a link to the help topic unavailable-datasets (base.html bubble,
+   SELECTOR includes .na-badge). unavailable_badge(source, small=False, id=None): nothing for a dataset that can be
+   read. #}
 
 {% macro unavailable_badge(source, small=False, id=None) -%}
 {%- if source and not source.available -%}
-<span class="na-badge{{ ' na-sm' if small }}"{% if id %} id="{{ id }}"{% endif %} title="{{ source.unavailable_tip }}" data-help-topic="copied-datasets" data-help-label="What unavailable means">unavailable</span>
+<span class="na-badge{{ ' na-sm' if small }}"{% if id %} id="{{ id }}"{% endif %} title="{{ source.unavailable_tip }}" data-help-topic="unavailable-datasets" data-help-label="What unavailable means">unavailable</span>
 {%- endif -%}
 {%- endmacro %}
 
-{# Collection card or row: one quiet "from <site>" badge when any dataset is a copy, and "N unavailable" when some
-   dataset cannot be read. `source` is collection_source(status) from browser.py. #}
+{# Collection card or row: "N unavailable" when some dataset cannot be read. `source` is collection_source(status)
+   from browser.py. #}
 {% macro collection_badges(source, small=True) -%}
-{%- if source and source.site -%}<span class="src-badge{{ ' src-sm' if small }}" title="{{ source.site_tip }}" data-help-topic="copied-datasets" data-help-label="What a dataset from another site is">from {{ source.site }}</span>{%- endif -%}
-{%- if source and source.n_unavailable -%}<span class="na-badge{{ ' na-sm' if small }}" title="{{ source.unavailable_tip }}" data-help-topic="copied-datasets" data-help-label="What unavailable means">{{ source.n_unavailable }} unavailable</span>{%- endif -%}
+{%- if source and source.n_unavailable -%}<span class="na-badge{{ ' na-sm' if small }}" title="{{ source.unavailable_tip }}" data-help-topic="unavailable-datasets" data-help-label="What unavailable means">{{ source.n_unavailable }} unavailable</span>{%- endif -%}
 {%- endmacro %}
 
 {# The place where a page's note about left-out datasets goes (client scripts add to it through window.antSkipped).
@@ -348,7 +341,7 @@
 {%- if ids -%}
 <details class="skip-note" id="{{ id }}"><summary>{{ ids|length }} dataset{{ ' was' if ids|length == 1 else 's were' }} left out because {{ 'its data cannot' if ids|length == 1 else 'their data cannot' }} be read right now</summary>
 <div class="skip-body"><ul>{% for item in ids %}<li><a href="/browse/{{ item }}">{{ item }}</a></li>{% endfor %}</ul>
-<a href="/help#copied-datasets">What unavailable means</a></div></details>
+<a href="/help#unavailable-datasets">What unavailable means</a></div></details>
 {%- endif -%}
 {%- endmacro %}
 

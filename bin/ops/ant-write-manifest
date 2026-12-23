@@ -10,8 +10,8 @@ Scans the local catalog (``data/h5adstore/``) and uploads a fresh
 ``ingest_watch.catalog_prefix`` when set; the bucket root on a site without
 a prefix) so that mus can validate sidecar fields against the authoritative
 list of data_projects / file_ids / basenames at sidecar-write time. The
-manifest goes to the site's default bucket (doc/DESIGN_multi_bucket.md) and
-lists its own datasets only.
+manifest goes to the site's bucket and lists its own datasets only (2.54
+copies, a source: block, are left out).
 
 Always rewrites — the manifest reflects the current local catalog
 state, not a diff.
@@ -102,8 +102,7 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 0
 
-    # the site's router over its named buckets: the manifest goes to the default bucket (s3.bucket is its
-    # view), and the write gate refuses it when that bucket's marker names another writer
+    # the site's bucket: the write gate refuses the manifest when the bucket's marker names another writer
     client = _s3_client(cfg, data_folder)
     try:
         s3_gate.check_write(client, bucket, manifest_key(prefix), cfg=cfg, store=data_folder)
@@ -116,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _s3_client(cfg: dict, data_folder: Path):
-    """The site's router over its named buckets (lib/storage.py; one bucket on a legacy site)."""
+    """A client of the site's bucket (lib/storage.py)."""
     return storage.site_router(cfg, data_folder)
 
 

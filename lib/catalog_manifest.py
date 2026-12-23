@@ -123,7 +123,7 @@ def build_manifest(data_folder: Path) -> Dict[str, Any]:
             continue
 
         if isinstance(meta.get('source'), dict):
-            continue        # a dataset copied from another site (phase 1 of doc/DESIGN_multi_bucket.md): not ours
+            continue        # a 2.54 copy of another site's dataset (a source: block): not served, not ours
         file_id = str(meta.get('id') or '').strip() or generate_file_id(rel.stem)
         group_id = _read_group_id(item, data_folder, data_project)
         basename = item.with_suffix('.h5ad').name

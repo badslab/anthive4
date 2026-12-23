@@ -354,7 +354,7 @@ def test_scan_logs_restricted_data_visible_without_login(serve, caplog, auth_mod
 
 def test_cache_version_bumped_and_metadata_keys_present():
     source = (REPO_ROOT / 'bin' / 'api' / 'ant-serve').read_text()
-    assert '_METADATA_CACHE_VERSION = 12' in source
+    assert '_METADATA_CACHE_VERSION = 13' in source
     assert "**dataset_status_lib.status_summary(ann, agreements=_dataset_status_lists()[0]," in source
     assert "internal_agreements=_dataset_internal_agreements())" in source
 

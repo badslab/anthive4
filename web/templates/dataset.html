@@ -119,10 +119,6 @@
   .ds-status .tier-badge, .ds-status .pi-chip { font-size: 13px; }
   .ds-status .pk { color: #94a3b8; }
   .ds-unavailable { border: 1px dashed #d9a9a9; background: #fbf4f4; color: #5b2a2b; border-radius: 6px; padding: 8px 12px; margin: 4px 0 10px; font-size: 13px; }
-  .ds-location { font-size: 12px; margin: 0 0 8px; color: var(--text-muted); }
-  .ds-location summary { cursor: pointer; }
-  .ds-location .pk { color: #94a3b8; } .ds-location .pv { color: var(--text); }
-  .ds-location-dev { margin: 4px 0 0; padding-left: 18px; }
   .ds-status .pv { color: var(--text); }
   .ds-desc { margin: 2px 0 10px; font-size: 13px; }
   .ds-desc > :first-child { margin-top: 0; }
@@ -503,28 +499,18 @@
    chip first and prominent, the agreement (and its reference) after them, smaller. Always shown; a missing PI
    reads "PI: unknown" as a warning, a missing agreement "not set". #}
 {% if status %}
-{% from "_macros.html" import tier_badge, pi_chip, source_badge, unavailable_badge %}
+{% from "_macros.html" import tier_badge, pi_chip, unavailable_badge %}
 <div class="ds-status" id="ds-status">
-  <span class="tier-row">{{ tier_badge(status.tier, id='ds-tier') }}{{ pi_chip(status.owner_label, id='ds-pi') }}{{ source_badge(_src, id='ds-source') }}{{ unavailable_badge(_src, id='ds-unavailable-badge') }}</span>
+  <span class="tier-row">{{ tier_badge(status.tier, id='ds-tier') }}{{ pi_chip(status.owner_label, id='ds-pi') }}{{ unavailable_badge(_src, id='ds-unavailable-badge') }}</span>
   <span class="ds-status-detail" id="ds-agreement" title="{{ status.agreement_tip }}"><span class="pk">agreement</span> {% if status.agreement %}<span class="pv">{{ status.agreement_label }}</span>{% if status.agreement_ref %} <span class="st-ref" id="ds-agreement-ref">{{ status.agreement_ref }}</span>{% endif %}{% else %}<span class="st-unset">not set</span>{% endif %}</span>
   <span class="info" data-glossary="access-tier" title="Public is open to anyone. Internal is the lab's own or openly licensed data, kept to this site. Private is third-party data under an agreement, or of unknown terms. The PI is the lab head who owns the data; the agreement names the terms it is held under.">ⓘ</span>
 </div>
 {% endif %}
-{# A dataset whose data files cannot be read (multi-bucket sites): one notice, the data tabs and plot links are left out #}
+{# A dataset whose data files cannot be read: one notice, the data tabs and plot links are left out #}
 {% if not _readable %}
 <div class="ds-unavailable" id="ds-unavailable" role="status">
-  <strong>The data of this dataset are not available right now.</strong> {{ _src.unavailable_tip }} Its description and caveats are shown below when the dataset has them; the data tabs and plots are left out until the data can be read. Try again later; if it stays this way, tell the site admin. <a href="/help#copied-datasets">What unavailable means</a>
+  <strong>The data of this dataset are not available right now.</strong> {{ _src.unavailable_tip }} Its description and caveats are shown below when the dataset has them; the data tabs and plots are left out until the data can be read. Try again later; if it stays this way, tell the site admin. <a href="/help#unavailable-datasets">What unavailable means</a>
 </div>
-{% endif %}
-{# Admins only: where the data of this dataset are held and how the copy compares with its owner's (the API sends data_location to admins only) #}
-{% if is_admin and _src and _src.location %}
-<details class="ds-location" id="ds-location">
-  <summary>Data location</summary>
-  <p><span class="pk">bucket</span> <span class="pv" id="ds-location-bucket">{{ _src.location.bucket or 'not recorded' }}</span> &middot; <span class="pk">mode</span> <span class="pv" id="ds-location-mode">{{ 'read-only (the data belong to another site)' if _src.location.mode == 'ro' else ('read and write' if _src.location.mode == 'rw' else (_src.location.mode or 'not recorded')) }}</span></p>
-  {% if _src.location.deviations %}
-  <ul class="ds-location-dev" id="ds-location-dev">{% for item in _src.location.deviations %}<li data-code="{{ item.code }}">{{ item.text }}</li>{% endfor %}</ul>
-  {% else %}<p class="muted">The copy matches the owning site's data, terms and annotation.</p>{% endif %}
-</details>
 {% endif %}
 {% if not _readable %}<style>
   #ds-tab-bar [data-tab="genes"], #ds-tab-bar [data-tab="data"], #ds-tab-bar [data-tab="modules"], #ds-tab-bar [data-tab="num"],

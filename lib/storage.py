@@ -1,22 +1,22 @@
-"""Named buckets: where a collection's files are, and whether this site may write there (doc/DESIGN_multi_bucket.md).
+"""The site's one bucket (2.55.0: one site, one bucket; doc/DESIGN_multi_bucket.md is superseded).
 
-A named bucket is an endpoint, a physical bucket and a fixed prefix (``config.get_storage``). Each collection
-(a top-level folder of the store) says which bucket holds its files with ``bucket: <name>`` in its
-``index.md``; a collection without that line is in the site's default bucket. Site-level folders
-(``_catalog/``, ``_library/``, ``_facet_tests/``, the caches, anything that starts with ``_``) and files at
-the store root are always in the default bucket. A site without ``storage:`` has one bucket, ``home``, made
-from its ``s3`` block, so every key stays ``<s3.prefix><store path>`` as before.
+The bucket is the ``s3`` block of the config (named ``home``), or the one bucket of a deprecated 2.54 ``storage:``
+block (its name; ``config.get_storage`` refuses more). Every key is ``<prefix><store path>``. A collection whose
+``index.md`` still names another bucket with ``bucket:`` (left from 2.54) is refused (:class:`BucketNotConfigured`);
+``ant-stack check`` reports it.
 
-Each bucket holds one marker object, ``<prefix>_anthive_bucket.json`` (``{"format": "anthive.bucket/1",
-"name": "bds1", "writer": "intern"}``), written once by ``ant storage init-bucket`` from its writer site.
-:func:`marker_verdict` compares it with this site's config: a site writes or deletes in a bucket only when the
-marker names it as the writer. A bucket without a marker (a site from before named buckets) is allowed with a
-warning until ``init-bucket`` runs.
+The bucket holds one marker object, ``<prefix>_anthive_bucket.json`` (``{"format": "anthive.bucket/1",
+"name": "home", "writer": "intern"}``), written once by ``ant storage init-bucket``. :func:`marker_verdict`
+compares its writer with this site's name (``datasets_deposit_site_id``): a site writes or deletes in the bucket
+only when the marker names it as the writer, so a watcher configured with another site's bucket refuses to
+write. A bucket without a marker is allowed with a warning until ``init-bucket`` runs.
+
+A dataset ``.md`` with a ``source:`` block (a copy of another site's dataset, 2.54) is no longer served:
+:func:`read_source` / :func:`is_copy` find it, and :func:`copy_refusal` / :func:`refuse_copied` /
+:func:`write_refusal` refuse every data change of it.
 
 Input: the config (``lib/config.py``) and the store's ``index.md`` files. Output: :class:`Bucket`,
-:class:`ObjectLocation`, marker states, boto3 clients and a :class:`s3_router.BucketRouter` over every bucket.
-Phase 1: ``source:`` blocks (copied datasets, ``lib/share.py``); :func:`copy_refusal`, :func:`refuse_copied` and
-:func:`write_refusal` are the refusals every tool that changes a dataset's data calls first.
+:class:`ObjectLocation`, marker states, boto3 clients and a :class:`s3_router.BucketRouter`.
 """
 from __future__ import annotations
 
@@ -36,10 +36,16 @@ log = logging.getLogger(__name__)
 
 MARKER_NAME = '_anthive_bucket.json'
 MARKER_FORMAT = 'anthive.bucket/1'
-#: the key in a collection's index.md
+#: the key a 2.54 collection index.md used to name its bucket
 BUCKET_FIELD = 'bucket'
-#: the block a copied dataset's .md carries (phase 1)
+#: the block a 2.54 copied dataset's .md carries
 SOURCE_FIELD = 'source'
+#: check / log id of a dataset .md with a source: block (not served since 2.55.0)
+COPY_NOT_SUPPORTED = 'copy_not_supported'
+#: check id of a collection index.md whose bucket: names another bucket
+COLLECTION_BUCKET_ID = 'collection_bucket_not_supported'
+COPY_ADVICE = ("copies of another site's dataset were removed in 2.55.0; copy its data into this site's own bucket "
+               "as an own dataset (without the source: block), or remove the .md")
 
 
 class StorageError(ValueError):
@@ -51,26 +57,25 @@ class StorageError(ValueError):
 
 
 class BucketNotConfigured(StorageError):
-    """A collection's ``bucket:`` is not one of this site's buckets (``check``: ``bucket_not_configured``)."""
+    """A collection's ``bucket:`` is not this site's bucket (``check``: ``collection_bucket_not_supported``)."""
 
     def __init__(self, collection: str, name: str):
-        super().__init__(f'collection {collection!r} is in bucket {name!r}, which this site\'s config does not name',
-                         code='bucket_not_configured')
+        super().__init__(f'collection {collection!r} names bucket {name!r} in its index.md, which is not this '
+                         f'site\'s bucket; a site has one bucket since 2.55.0: remove the bucket: line',
+                         code=COLLECTION_BUCKET_ID)
         self.collection = collection
         self.name = name
 
 
 @dataclass(frozen=True)
 class Bucket:
-    """One named bucket of this site."""
+    """The site's bucket."""
 
     name: str
     bucket: str
     prefix: str = ''
     endpoint: Optional[str] = None
     region: str = 'us-east-1'
-    mode: str = 'rw'
-    holds: str = 'any'
     use_path_style: bool = False
     access_key_id: Optional[str] = field(default=None, repr=False)
     secret_access_key: Optional[str] = field(default=None, repr=False)
@@ -78,10 +83,6 @@ class Bucket:
     ca_bundle: Optional[str] = None
     #: where this bucket is configured (``s3`` or ``storage.buckets.<name>``), for error messages
     config_block: str = field(default='', compare=False, repr=False)
-
-    @property
-    def writable(self) -> bool:
-        return self.mode == 'rw'
 
     @property
     def has_keys(self) -> bool:
@@ -111,36 +112,31 @@ class Bucket:
     @property
     def where(self) -> str:
         """The config block of this bucket, as error messages name it."""
-        return self.config_block or f'storage.buckets.{self.name}'
+        return self.config_block or 's3'
 
     def public(self) -> Dict[str, Any]:
-        """Name, place and mode, never the keys (for logs and ``ant storage status``)."""
+        """Name and place, never the keys (for logs and ``ant storage check``)."""
         return {'name': self.name, 'bucket': self.bucket, 'prefix': self.prefix, 'endpoint': self.endpoint or '',
-                'mode': self.mode, 'holds': self.holds, 'keys': self.has_keys, 'ca_bundle': self.ca_bundle or ''}
+                'keys': self.has_keys, 'ca_bundle': self.ca_bundle or ''}
 
 
 @dataclass(frozen=True)
 class ObjectLocation:
-    """Where one store path lives: the named bucket, the physical bucket and the full key."""
+    """Where one store path lives: the bucket's name, the physical bucket and the full key."""
 
     name: str
     bucket: str
     key: str
     rel: str
-    mode: str = 'rw'
 
     @property
     def url(self) -> str:
         return f's3://{self.bucket}/{self.key}'
 
-    @property
-    def writable(self) -> bool:
-        return self.mode == 'rw'
-
 
 @dataclass(frozen=True)
 class Storage:
-    """The buckets of one config, with the store they serve."""
+    """The bucket of one config (none without S3), with the store it serves."""
 
     buckets: Dict[str, Bucket]
     default_name: str
@@ -154,7 +150,7 @@ class Storage:
 
     @property
     def enabled(self) -> bool:
-        """True when the site has at least one bucket (S3 is configured)."""
+        """True when the site has its bucket (S3 is configured)."""
         return bool(self.buckets)
 
     def bucket(self, name: str) -> Bucket:
@@ -167,32 +163,15 @@ class Storage:
     def physical_buckets(self) -> List[str]:
         return sorted({bucket.bucket for bucket in self.buckets.values()})
 
-    def bucket_of(self, collection: str) -> str:
-        return bucket_of(self._store() / collection, self.default_name) if collection else self.default_name
-
     def locate(self, store_rel_path: Any) -> Optional[ObjectLocation]:
         return locate(store_rel_path, self._store(), storage=self)
 
     def resolve_key(self, physical: str, key: str) -> Optional[Bucket]:
-        """The named bucket a key of ``physical`` lies in (the longest prefix wins), or None."""
-        best: Optional[Bucket] = None
-        for bucket in self.buckets.values():
-            if bucket.bucket == physical and key.startswith(bucket.prefix):
-                if best is None or len(bucket.prefix) > len(best.prefix):
-                    best = bucket
-        return best
-
-    def collections_by_bucket(self) -> Dict[str, List[str]]:
-        """{bucket name: [collection folder, ...]} over the store's top-level folders (no ``_`` folders)."""
-        out: Dict[str, List[str]] = {}
-        root = self._store()
-        if not root.is_dir():
-            return out
-        for entry in sorted(root.iterdir()):
-            if entry.name.startswith(('_', '.')) or not entry.is_dir():
-                continue
-            out.setdefault(bucket_of(entry, self.default_name), []).append(entry.name)
-        return out
+        """The site's bucket when ``key`` of ``physical`` lies in it, or None."""
+        bucket = self.default
+        if bucket is not None and bucket.bucket == physical and key.startswith(bucket.prefix):
+            return bucket
+        return None
 
     def _store(self) -> Path:
         if self.store is None:
@@ -224,8 +203,8 @@ def from_config(cfg: Optional[Dict[str, Any]] = None, store: Optional[Path] = No
 
 
 def from_s3_block(s3_block: Optional[Dict[str, Any]], store: Optional[Path] = None, site: str = '') -> Storage:
-    """The legacy :class:`Storage` of one ``s3`` block: bucket ``home`` (none without ``bucket``). For code
-    handed only an ``s3`` block (tests, old callers)."""
+    """The :class:`Storage` of one ``s3`` block: bucket ``home`` (none without ``bucket``). For code handed only
+    an ``s3`` block (tests, old callers)."""
     raw = config_module.get_storage({'s3': dict(s3_block or {})})
     buckets = {name: Bucket(**entry, config_block='s3') for name, entry in raw['buckets'].items()}
     return Storage(buckets=buckets, default_name=raw['default_bucket'], legacy=True, site=site,
@@ -233,7 +212,7 @@ def from_s3_block(s3_block: Optional[Dict[str, Any]], store: Optional[Path] = No
 
 
 def buckets(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Bucket]:
-    """name -> :class:`Bucket` (a legacy config gives ``home``)."""
+    """name -> :class:`Bucket` (at most one)."""
     return from_config(cfg).buckets
 
 
@@ -244,7 +223,8 @@ _INDEX_LOCK = threading.Lock()
 
 
 def declared_bucket(collection_dir: Path) -> str:
-    """The ``bucket:`` of ``<collection_dir>/index.md``, or '' (no line, no file). Cached by mtime."""
+    """The ``bucket:`` of ``<collection_dir>/index.md`` left from 2.54, or '' (no line, no file). Cached by
+    mtime."""
     index = Path(collection_dir) / 'index.md'
     try:
         stat = index.stat()
@@ -260,7 +240,7 @@ def declared_bucket(collection_dir: Path) -> str:
 
     try:
         meta, _body = parse_md_file(index)
-    except Exception:  # noqa: BLE001 - an unreadable index.md: the default bucket, as for a missing line
+    except Exception:  # noqa: BLE001 - an unreadable index.md: no line
         meta = {}
     value = str((meta or {}).get(BUCKET_FIELD) or '').strip() if isinstance(meta, dict) else ''
     with _INDEX_LOCK:
@@ -269,14 +249,55 @@ def declared_bucket(collection_dir: Path) -> str:
 
 
 def bucket_of(group_dir: Path, default: Optional[str] = None) -> str:
-    """The bucket name of a collection folder: its ``index.md`` ``bucket:``, else the default bucket
-    (``home`` on a legacy site)."""
+    """The bucket name of a collection folder: the site's bucket, unless its ``index.md`` still names another
+    one with ``bucket:`` (then that name, which this site does not have: callers refuse it)."""
     declared = declared_bucket(Path(group_dir))
-    if declared:
-        return declared
     if default is None:
         default = config_module.get_storage()['default_bucket']
-    return default
+    return declared or default
+
+
+def collection_bucket_findings(storage: Storage) -> List[Tuple[str, str]]:
+    """``(collection, bucket name)`` for every collection of the store whose ``index.md`` names a bucket other
+    than this site's (``ant-stack check``: ``collection_bucket_not_supported``). A ``bucket:`` line that names
+    the site's own bucket is harmless and not listed."""
+    root = storage.store
+    if root is None or not Path(root).is_dir():
+        return []
+    out: List[Tuple[str, str]] = []
+    for entry in sorted(Path(root).iterdir()):
+        if entry.name.startswith(('_', '.')) or not entry.is_dir():
+            continue
+        declared = declared_bucket(entry)
+        if declared and declared != storage.default_name:
+            out.append((entry.name, declared))
+    return out
+
+
+def unstamp_plan(store: Path, name: str) -> List[str]:
+    """The collections of ``store`` whose ``index.md`` has ``bucket: <name>`` (``ant storage unstamp``, the
+    2.55.0 migration of a ``storage:`` site to ``s3:``). Lines naming another bucket are left alone: their data
+    are elsewhere and need a decision. Reads only."""
+    if not Path(store).is_dir():
+        return []
+    return [entry.name for entry in sorted(Path(store).iterdir())
+            if not entry.name.startswith(('_', '.')) and entry.is_dir() and declared_bucket(entry) == name]
+
+
+def unstamp_apply(store: Path, collections: Iterable[str]) -> List[Path]:
+    """Remove the top-level ``bucket:`` line from the ``index.md`` of each collection: a verified minimal edit
+    (lib/md_edit.py, never a YAML round trip) written through ``metadata.atomic_write_text``. Returns the files
+    changed."""
+    import md_edit  # noqa: PLC0415
+    from metadata import atomic_write_text  # noqa: PLC0415
+
+    changed: List[Path] = []
+    for collection in collections:
+        index = Path(store) / collection / 'index.md'
+        text = index.read_text(encoding='utf-8')
+        atomic_write_text(index, md_edit.apply_edits(text, [md_edit.delete_path([BUCKET_FIELD])]))
+        changed.append(index)
+    return changed
 
 
 def _rel_parts(store_rel_path: Any) -> Tuple[str, ...]:
@@ -301,32 +322,31 @@ def collection_of(store_rel_path: Any) -> str:
 
 def locate(store_rel_path: Any, store: Optional[Path] = None, cfg: Optional[Dict[str, Any]] = None,
            storage: Optional[Storage] = None) -> Optional[ObjectLocation]:
-    """Where a store path lives. None when the site has no buckets (no S3). Raises
-    :class:`BucketNotConfigured` for a collection whose ``bucket:`` this site does not name."""
+    """Where a store path lives: ``<prefix><path>`` in the site's bucket. None when the site has no bucket (no
+    S3). Raises :class:`BucketNotConfigured` for a collection whose ``index.md`` names another bucket."""
     storage = storage if storage is not None else from_config(cfg, store)
     if not storage.enabled:
         return None
     parts = _rel_parts(store_rel_path)
     rel = '/'.join(parts)
     collection = collection_of(rel)
+    name = storage.default_name
     if collection:
         root = store if store is not None else storage.store
         if root is None:
             raise StorageError('locate needs the store root')
-        name = bucket_of(Path(root) / collection, storage.default_name)
-    else:
-        name = storage.default_name
-    bucket = storage.buckets.get(name)
-    if bucket is None:
-        raise BucketNotConfigured(collection or rel, name)
-    return ObjectLocation(name=name, bucket=bucket.bucket, key=bucket.key(rel), rel=rel, mode=bucket.mode)
+        declared = declared_bucket(Path(root) / collection)
+        if declared and declared != name:
+            raise BucketNotConfigured(collection, declared)
+    bucket = storage.buckets[name]
+    return ObjectLocation(name=name, bucket=bucket.bucket, key=bucket.key(rel), rel=rel)
 
 
-# ── datasets: copies (``source:``) and ``share_with`` ─────────────────────────
+# ── datasets: 2.54 copies (``source:``), no longer served ───────────────────────
 
 
 class CopiedDatasetError(StorageError):
-    """A tool was asked to change the data of a dataset copied from another site (``code='copied_dataset'``)."""
+    """A tool was asked to change the data of a 2.54 copy (``code='copied_dataset'``)."""
 
     def __init__(self, message: str):
         super().__init__(message, code='copied_dataset')
@@ -367,59 +387,33 @@ def read_source(md_path: Any) -> Optional[Dict[str, Any]]:
 
 
 def is_copy(md_path: Path) -> bool:
-    """True when a dataset ``.md`` has a ``source:`` block (copied from another site). Its data are the
-    owner's; this site never writes them."""
+    """True when a dataset ``.md`` has a ``source:`` block: a 2.54 copy of another site's dataset, which this
+    site no longer serves and never writes."""
     return read_source(md_path) is not None
 
 
 def copy_refusal(path: Any) -> Optional[str]:
-    """``copied from site <x>; change it there`` when ``path`` (a dataset ``.md`` or any file of the dataset)
-    belongs to a copied dataset, else None. Reads only the ``.md``; call it before a file is opened."""
+    """A refusal when ``path`` (a dataset ``.md`` or any file of the dataset) belongs to a 2.54 copy, else None.
+    Reads only the ``.md``; call it before a file is opened."""
     md_path = dataset_md_of(path)
     source = read_source(md_path) if md_path is not None else None
     if source is None:
         return None
-    return f'copied from site {str(source.get("site") or "another site")}; change it there'
+    return f'its .md has a source: block (a copy from site {str(source.get("site") or "another site")}); ' \
+           f'{COPY_ADVICE}'
 
 
 def refuse_copied(path: Any) -> None:
-    """Raise :class:`CopiedDatasetError` when ``path`` belongs to a copied dataset (see :func:`copy_refusal`)."""
+    """Raise :class:`CopiedDatasetError` when ``path`` belongs to a 2.54 copy (see :func:`copy_refusal`)."""
     reason = copy_refusal(path)
     if reason:
         raise CopiedDatasetError(reason)
 
 
-SHARE_WITH_FIELD = 'share_with'
-
-
-def _site_list(value: Any) -> List[str]:
-    if isinstance(value, str):
-        value = [value]
-    if not isinstance(value, (list, tuple)):
-        return []
-    return [str(item).strip() for item in value if str(item).strip()]
-
-
-def share_with_of(md_path: Path) -> List[str]:
-    """The sites that may copy a dataset (``share_with:`` of its ``.md``, else of its collection's
-    ``index.md``; the dataset's own list wins, also when empty). [] when neither names any."""
-    from metadata import parse_md_file  # noqa: PLC0415
-
-    md_path = Path(md_path)
-    for candidate in (md_path, md_path.parent / 'index.md'):
-        try:
-            meta, _body = parse_md_file(candidate)
-        except Exception:  # noqa: BLE001 - missing or unreadable: look further up
-            continue
-        if isinstance(meta, dict) and SHARE_WITH_FIELD in meta:
-            return _site_list(meta.get(SHARE_WITH_FIELD))
-    return []
-
-
 def write_refusal(md_path: Path, cfg: Optional[Dict[str, Any]] = None,
                   storage: Optional[Storage] = None) -> Optional[str]:
     """Why this site may not change a dataset's data, or None. Local checks only (the marker is the gate's):
-    a copied dataset, a collection in a bucket the config does not name or names read-only."""
+    a 2.54 copy, or a collection whose ``index.md`` names another bucket."""
     md_path = Path(md_path)
     copied = copy_refusal(md_path)
     if copied:
@@ -432,12 +426,11 @@ def write_refusal(md_path: Path, cfg: Optional[Dict[str, Any]] = None,
     except ValueError:
         rel = None
     collection = rel.parts[0] if rel is not None and len(rel.parts) > 1 else md_path.parent.name
-    name = bucket_of(md_path.parent if rel is None else Path(storage.store) / collection, storage.default_name)
-    bucket = storage.buckets.get(name)
-    if bucket is None:
-        return f'its collection is in bucket {name!r}, which this site\'s config does not name'
-    if not bucket.writable:
-        return f'its collection is in bucket {name!r}, which this site reads only (mode ro)'
+    collection_dir = md_path.parent if rel is None else Path(storage.store) / collection
+    declared = declared_bucket(collection_dir)
+    if declared and declared != storage.default_name:
+        return (f'its collection names bucket {declared!r} in its index.md, which is not this site\'s bucket; '
+                f'remove the bucket: line')
     return None
 
 
@@ -463,7 +456,7 @@ class MarkerState:
 @dataclass(frozen=True)
 class Verdict:
     """The marker compared with this site: ``code`` is ``ok``, ``missing`` (allowed with a warning),
-    ``wrong_name``, ``other_writer``, ``invalid`` or ``unreadable``. ``allows_write`` decides."""
+    ``other_writer``, ``invalid`` or ``unreadable``. ``allows_write`` decides."""
 
     code: str
     message: str
@@ -475,7 +468,7 @@ class Verdict:
     @property
     def problem(self) -> bool:
         """True when the marker contradicts the config (a ``check`` failure)."""
-        return self.code in ('wrong_name', 'invalid')
+        return self.code == 'invalid'
 
 
 def marker_body(name: str, writer: str) -> bytes:
@@ -487,6 +480,20 @@ def marker_body(name: str, writer: str) -> bytes:
 def _error_code(exc: BaseException) -> str:
     response = getattr(exc, 'response', None) or {}
     return str((response.get('Error') or {}).get('Code') or type(exc).__name__)
+
+
+def classify_error(exc: BaseException) -> str:
+    """``missing``, ``forbidden`` or ``unreachable`` for an exception of a bucket read (the catalogue scan's
+    unavailable reasons)."""
+    code = _error_code(exc)
+    name = type(exc).__name__
+    if code in ('404', 'NoSuchKey', 'NotFound', 'NoSuchBucket') or isinstance(exc, (FileNotFoundError, KeyError)):
+        return 'missing'
+    if (code in ('403', '401', 'AccessDenied', 'Forbidden', 'InvalidAccessKeyId', 'SignatureDoesNotMatch',
+                 'ExpiredToken', 'InvalidToken', 'AllAccessDisabled', 'S3GateRefused')
+            or name in ('NoCredentialsError', 'PartialCredentialsError')):
+        return 'forbidden'
+    return 'unreachable'
 
 
 def _absent(exc: BaseException) -> bool:
@@ -520,7 +527,9 @@ def read_marker(client: Any, bucket: Bucket) -> MarkerState:
 
 
 def marker_verdict(state: MarkerState, bucket: Bucket, site: str) -> Verdict:
-    """Compare a marker with this site's name for the bucket and its own site name."""
+    """Compare a marker with this site's name. Only the writer counts: the marker's ``name`` is a label (the
+    bucket's name when the marker was written), so a site that rewrites its 2.54 ``storage:`` block as ``s3:``
+    keeps writing."""
     where = f'bucket {bucket.name!r} (s3://{bucket.bucket}/{bucket.marker_key})'
     if state.status == 'missing':
         return Verdict('missing', f'{where} has no marker yet; writes are allowed until `ant storage init-bucket '
@@ -529,9 +538,6 @@ def marker_verdict(state: MarkerState, bucket: Bucket, site: str) -> Verdict:
         return Verdict('unreadable', f'the marker of {where} cannot be read ({state.error})')
     if state.status == 'invalid':
         return Verdict('invalid', f'the marker of {where} is not usable ({state.error})')
-    if state.name != bucket.name:
-        return Verdict('wrong_name', f'{where} is marked as bucket {state.name!r}; this site calls it '
-                                     f'{bucket.name!r}: two names for one bucket, or one name for two buckets')
     if not site or state.writer != site:
         return Verdict('other_writer', f'{where} is written by site {state.writer!r}, not by this site '
                                        f'({site or "no site name"})')
@@ -591,21 +597,16 @@ def write_verdict(client: Any, bucket: Bucket, site: str) -> Verdict:
 
 
 def marker_report(storage: Storage, client: Any) -> List[Tuple[str, str, Verdict]]:
-    """Every bucket's marker compared with the config: ``(level, bucket name, verdict)`` with level ``info``,
-    ``warning`` or ``error``. A read-only bucket written by another site is the normal case (info); a
-    writable one written by another site refuses every write (error), as does a marker naming another bucket.
-    Start-up logs and ``ant storage check`` use it."""
+    """The site's bucket marker compared with the config: ``(level, bucket name, verdict)`` with level ``info``
+    (ok), ``warning`` (no marker yet, unreadable) or ``error`` (another writer, an unusable marker: every write is
+    refused). Start-up logs and ``ant storage check`` use it."""
     rows: List[Tuple[str, str, Verdict]] = []
     for name in sorted(storage.buckets):
         bucket = storage.buckets[name]
         verdict = marker_verdict(cached_marker(client, bucket), bucket, storage.site)
         if verdict.code == 'ok':
             level = 'info'
-        elif verdict.code == 'other_writer':
-            level = 'info' if not bucket.writable else 'error'
-        elif verdict.code == 'missing':
-            level = 'info' if not bucket.writable else 'warning'
-        elif verdict.code == 'unreadable':
+        elif verdict.code in ('missing', 'unreadable'):
             level = 'warning'
         else:
             level = 'error'
@@ -616,12 +617,9 @@ def marker_report(storage: Storage, client: Any) -> List[Tuple[str, str, Verdict
 def init_bucket(client: Any, bucket: Bucket, site: str, dry_run: bool = False) -> Dict[str, Any]:
     """Write the marker of ``bucket`` naming ``site`` as its writer (``ant storage init-bucket``).
 
-    Refuses a read-only bucket, a site without a name, and a bucket whose marker exists with another name or
-    writer (it is never overwritten; an admin removes a wrong marker by hand after checking it). An existing
-    marker that already says the same is left alone. Verified by a GET afterwards."""
-    if not bucket.writable:
-        raise StorageError(f'bucket {bucket.name!r} has mode ro on this site: init-bucket runs on its writer site',
-                           code='read_only_bucket')
+    Refuses a site without a name and a bucket whose marker names another writer (it is never overwritten; an
+    admin removes a wrong marker by hand after checking it). An existing marker that already names this site is
+    left alone. Verified by a GET afterwards."""
     if not site:
         raise StorageError('this site has no name (datasets_deposit_site_id, site.name in site.yaml)',
                            code='no_site_name')
@@ -677,8 +675,8 @@ PROBE_READ_TIMEOUT = 20
 
 
 def probe_client(bucket: Bucket) -> Any:
-    """A client for checks that must not hang on an unreachable endpoint (the catalogue scan, ``ant share``):
-    short timeouts and one attempt."""
+    """A client for checks that must not hang on an unreachable endpoint (the catalogue scan, ``ant storage
+    check``): short timeouts and one attempt."""
     from botocore.config import Config as BotoConfig  # noqa: PLC0415
 
     options: Dict[str, Any] = {'connect_timeout': PROBE_CONNECT_TIMEOUT, 'read_timeout': PROBE_READ_TIMEOUT,
@@ -688,145 +686,18 @@ def probe_client(bucket: Bucket) -> Any:
     return make_client(bucket, config=BotoConfig(**options))
 
 
-def _same_account(first: Bucket, second: Bucket) -> bool:
-    """Whether one client serves both buckets: same endpoint, region, key pair, addressing and CA."""
-    return (first.endpoint or '', first.region, first.access_key_id or '', first.secret_access_key or '',
-            first.use_path_style, first.ca_bundle or '') == (
-        second.endpoint or '', second.region, second.access_key_id or '', second.secret_access_key or '',
-        second.use_path_style, second.ca_bundle or '')
-
-
 def router(storage: Storage, client_factory: Any = None, extra_clients: Optional[Dict[str, Any]] = None,
            copy_mode: str = 'auto', default_client: Any = None) -> Any:
-    """A :class:`s3_router.BucketRouter` over every named bucket (one client per distinct key pair), plus
-    ``extra_clients`` by physical bucket (the ingestion bucket). Every write call on a read-only bucket is
-    refused before a request is sent."""
+    """A :class:`s3_router.BucketRouter` with the site bucket's client as its default, plus ``extra_clients`` by
+    physical bucket (the ingestion bucket of a watcher with its own key pair)."""
     import s3_router  # noqa: PLC0415
 
-    factory = client_factory or make_client
-    clients: List[Tuple[Bucket, Any]] = []
-    routes = []
-    for bucket in storage.buckets.values():
-        client = next((made for other, made in clients if _same_account(other, bucket)), None)
-        if client is None:
-            client = factory(bucket)
-            clients.append((bucket, client))
-        routes.append(s3_router.Route(name=bucket.name, bucket=bucket.bucket, prefix=bucket.prefix, client=client,
-                                      writable=bucket.writable))
     default = default_client
-    if default is None:
-        default_bucket = storage.default
-        default = next((made for other, made in clients if default_bucket is not None
-                        and _same_account(other, default_bucket)), clients[0][1] if clients else None)
-    return s3_router.BucketRouter(default, dict(extra_clients or {}), copy_mode=copy_mode, routes=routes)
+    if default is None and storage.default is not None:
+        default = (client_factory or make_client)(storage.default)
+    return s3_router.BucketRouter(default, dict(extra_clients or {}), copy_mode=copy_mode)
 
 
 def site_router(cfg: Optional[Dict[str, Any]] = None, store: Optional[Path] = None, **kwargs: Any) -> Any:
     """:func:`router` of the loaded config."""
     return router(from_config(cfg, store), **kwargs)
-
-
-#: The ids of :func:`physical_bucket_findings` (``ant-stack`` and ``ant storage check`` use the same ones).
-PREFIX_NOT_ALLOWED = 'bucket_prefix_not_allowed'
-SHARED_PHYSICAL = 'bucket_shared_physical'
-
-
-def physical_bucket_findings(entries: Dict[str, Any]) -> List[Tuple[str, str]]:
-    """The rule of one physical bucket per named bucket, used from its root (Mark, 2026-12-20;
-    doc/DESIGN_multi_bucket.md): ``(id, text)`` for every entry with a prefix (:data:`PREFIX_NOT_ALLOWED`) and every
-    entry that names an endpoint and physical bucket an earlier entry names (:data:`SHARED_PHYSICAL`), all of them,
-    in name order. ``entries`` are the raw ``storage.buckets`` mappings (site.yaml, a host config) or
-    :class:`Bucket` objects; a malformed entry is left to :func:`config.parse_storage_block`. The one definition:
-    ``ant-stack`` refuses a site.yaml with any of these when it loads it, and ``ant storage check`` reports them as
-    errors for a hand-written or host config (a keyless site's buckets live only there). ``parse_storage_block``
-    itself still accepts prefixes (the legacy ``s3.prefix`` of a site without ``storage:``, and tests)."""
-    findings: List[Tuple[str, str]] = []
-    places: Dict[Tuple[str, str], str] = {}
-    for name in sorted(entries):
-        entry = entries[name]
-        if isinstance(entry, Bucket):
-            entry = {'prefix': entry.prefix, 'bucket': entry.bucket, 'endpoint': entry.endpoint}
-        if not isinstance(entry, dict):
-            continue
-        prefix = str(entry.get('prefix') or '').strip().strip('/')
-        if prefix:
-            findings.append((PREFIX_NOT_ALLOWED, f"storage.buckets.{name}.prefix is {prefix!r}: a named bucket is a "
-                                                 f"physical bucket of its own, used from its root; leave prefix out"))
-        physical = str(entry.get('bucket') or '').strip()
-        place = (config_module.endpoint_host(entry.get('endpoint')), physical)
-        if physical and place in places:
-            findings.append((SHARED_PHYSICAL, f"storage.buckets.{places[place]} and storage.buckets.{name} name the "
-                                              f"same physical bucket {physical!r}: give every named bucket a physical "
-                                              f"bucket of its own"))
-        else:
-            places.setdefault(place, name)
-    return findings
-
-
-def storage_findings(storage: Storage) -> List[Tuple[str, str]]:
-    """:func:`physical_bucket_findings` of a parsed config; none for a site without ``storage:`` (its one bucket
-    ``home`` keeps its ``s3.prefix``)."""
-    return [] if storage.legacy else physical_bucket_findings(storage.buckets)
-
-
-def bucket_rows(storage: Storage) -> Iterable[Dict[str, Any]]:
-    """One public row per bucket (``ant storage status``)."""
-    for name in sorted(storage.buckets):
-        row = storage.buckets[name].public()
-        row['default'] = name == storage.default_name
-        yield row
-
-
-# ── ant storage stamp ───────────────────────────────────────────────────────────
-
-
-@dataclass(frozen=True)
-class StampItem:
-    """One collection of a stamp plan: ``action`` is ``stamp`` (the line is added), ``has`` (it names a bucket
-    already) or ``skip`` (no index.md, or it does not parse; ``reason`` says which)."""
-
-    collection: str
-    action: str
-    bucket: str = ''
-    reason: str = ''
-
-
-def stamp_plan(store: Path, name: str) -> List[StampItem]:
-    """Which collections of ``store`` lack ``bucket:`` in their index.md (they would get ``bucket: <name>``).
-    Reads only."""
-    from metadata import parse_md_file  # noqa: PLC0415
-
-    plan: List[StampItem] = []
-    for entry in sorted(Path(store).iterdir()):
-        if entry.name.startswith(('_', '.')) or not entry.is_dir():
-            continue
-        index = entry / 'index.md'
-        if not index.is_file():
-            plan.append(StampItem(entry.name, 'skip', reason='no index.md'))
-            continue
-        try:
-            meta, _body = parse_md_file(index)
-        except Exception as exc:  # noqa: BLE001
-            plan.append(StampItem(entry.name, 'skip', reason=f'index.md does not parse ({exc})'))
-            continue
-        declared = str((meta or {}).get(BUCKET_FIELD) or '').strip() if isinstance(meta, dict) else ''
-        plan.append(StampItem(entry.name, 'has', bucket=declared) if declared
-                    else StampItem(entry.name, 'stamp', bucket=name))
-    return plan
-
-
-def stamp_apply(store: Path, plan: Iterable[StampItem]) -> List[Path]:
-    """Add ``bucket: <name>`` to the index.md of every ``stamp`` item: a verified minimal edit (lib/md_edit.py,
-    never a YAML round trip) written through ``metadata.atomic_write_text``. Returns the files changed."""
-    import md_edit  # noqa: PLC0415
-    from metadata import atomic_write_text  # noqa: PLC0415
-
-    changed: List[Path] = []
-    for item in plan:
-        if item.action != 'stamp':
-            continue
-        index = Path(store) / item.collection / 'index.md'
-        text = index.read_text(encoding='utf-8')
-        atomic_write_text(index, md_edit.apply_edits(text, [md_edit.set_top(BUCKET_FIELD, item.bucket)]))
-        changed.append(index)
-    return changed

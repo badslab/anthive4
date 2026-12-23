@@ -647,11 +647,11 @@ def _lockdown_connection(
 
 
 def s3_secret_statements(s3_config: Any) -> List[Tuple[str, List[str]]]:
-    """The DuckDB S3 secrets for one bucket or for several named buckets.
+    """The DuckDB S3 secrets for one bucket or for several scoped blocks.
 
     ``s3_config`` is one ``s3`` block (dict) or a list of them. A block may carry
     ``scope`` (``s3://bucket/prefix/``): its secret then applies to that scope only,
-    so two named buckets with different key pairs each get their own (doc/DESIGN_multi_bucket.md).
+    so two blocks with different key pairs each get their own (a site has one bucket since 2.55.0).
     Returns ``(secret name, fields)`` pairs; the names are ``_s3`` for one unscoped block,
     ``_s3_<n>`` otherwise.
     """

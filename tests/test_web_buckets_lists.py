@@ -1,6 +1,7 @@
-"""Web UI of the multi-bucket design, second round: the "from <site>" and "unavailable" badges on every list of
-datasets (search, browse lists, collection cards, gene view dataset names), the closed "left out" note on pages that
-combine datasets, and the admin-only count on the about page. ant-serve is faked in process."""
+"""Web UI for datasets whose data cannot be read right now: the "unavailable" badge on every list of datasets
+(search, browse lists, collection cards), the closed "left out" note on pages that combine datasets, and the
+admin-only count on the about page. The "from <site>" badges of 2.54 copies were removed in 2.55.0 (one site, one
+bucket). ant-serve is faked in process."""
 from __future__ import annotations
 
 import copy
@@ -15,8 +16,7 @@ from tests.test_web_dataset_status import _make_client, _status_databases, _stat
 ADMIN = {'Remote-User': 'mf', 'Remote-Groups': 'admins'}
 USER = {'Remote-User': 'ann', 'Remote-Groups': 'users'}
 SKIPPED = ['GroupA/ds2', 'GroupB/ds3']
-COPY = {'served_from': {'site': 'intern'}}
-GONE = {'served_from': {'site': 'intern'}, 'available': False, 'unavailable_reason': 'unreachable'}
+GONE = {'available': False, 'unavailable_reason': 'unreachable'}
 
 
 def _client(monkeypatch, overrides=None, databases=None):
@@ -41,9 +41,8 @@ def _client(monkeypatch, overrides=None, databases=None):
     return TestClient(app)
 
 
-def _copied_databases():
+def _unavailable_databases():
     databases = _status_databases()
-    databases[0].update(COPY)
     databases[1].update(GONE)
     return databases
 
@@ -61,50 +60,44 @@ def test_skipped_ids_reads_only_a_list():
     assert browser.skipped_ids({}) == [] and browser.skipped_ids(None) == [] and browser.skipped_ids([1]) == []
 
 
-def test_collection_status_counts_copies_and_unavailable_datasets():
-    status = browser.collection_status(_copied_databases()[:2])
-    assert status['copied_sites'] == ['intern'] and status['n_unavailable'] == 1
-    own = browser.collection_status(_status_databases())
-    assert own['copied_sites'] == [] and own['n_unavailable'] == 0
+def test_collection_status_counts_unavailable_datasets():
+    status = browser.collection_status(_unavailable_databases()[:2])
+    assert status['n_unavailable'] == 1 and 'copied_sites' not in status
+    assert browser.collection_status(_status_databases())['n_unavailable'] == 0
 
 
-@pytest.mark.parametrize('sites, label', [([], ''), (['intern'], 'intern'), (['a', 'b'], '2 sites')])
-def test_collection_source_names_one_site_or_counts_them(sites, label):
-    source = browser.collection_source({'copied_sites': sites, 'n_unavailable': 2})
-    assert source['site'] == label and source['n_unavailable'] == 2
-    assert (not sites) == (source['site_tip'] == '')
+def test_collection_source_counts_the_unavailable_datasets():
+    source = browser.collection_source({'n_unavailable': 2})
+    assert source['n_unavailable'] == 2 and 'site' not in source and source['unavailable_tip']
 
 
-def test_view_db_map_marks_copied_datasets(monkeypatch):
-    monkeypatch.setattr(browser, '_all_databases', lambda api_url: _copied_databases())
+def test_view_db_map_has_no_from_site(monkeypatch):
+    monkeypatch.setattr(browser, '_all_databases', lambda api_url: _unavailable_databases())
     view = browser._view_db_map('http://testapi')
-    assert view['GroupA/ds1']['from_site'] == 'intern' and view['GroupB/ds3']['from_site'] == ''
+    assert all('from_site' not in entry for entry in view.values())
 
 
 # -- dataset rows -------------------------------------------------------------
 
 def test_search_dataset_rows_carry_the_badges(monkeypatch):
-    rows = [{'db_id': 'A/x', 'group_id': 'A', 'file_id': 'x', 'title': 'X', **COPY},
-            {'db_id': 'A/y', 'group_id': 'A', 'file_id': 'y', 'title': 'Y', **GONE},
+    rows = [{'db_id': 'A/y', 'group_id': 'A', 'file_id': 'y', 'title': 'Y', **GONE},
             {'db_id': 'A/z', 'group_id': 'A', 'file_id': 'z', 'title': 'Z', 'available': True}]
     shaped = browser._search_rows('datasets', {'datasets': rows})
-    assert shaped[0]['source']['site'] == 'intern' and shaped[0]['source']['available'] is True
-    assert shaped[1]['source']['available'] is False and shaped[1]['source']['unavailable_reason'] == 'unreachable'
-    assert shaped[2]['source']['site'] == '' and shaped[2]['source']['available'] is True
+    assert shaped[0]['source']['available'] is False and shaped[0]['source']['unavailable_reason'] == 'unreachable'
+    assert shaped[1]['source']['available'] is True and 'site' not in shaped[1]['source']
 
 
 def test_search_page_shows_the_badges_without_a_tier(monkeypatch):
-    result = {'words': ['microglia'], 'n_datasets': 3, 'n_collections': 0, 'datasets': [
-        {'db_id': 'A/x', 'group_id': 'A', 'file_id': 'x', 'title': 'Copied one', **COPY},
+    result = {'words': ['microglia'], 'n_datasets': 2, 'n_collections': 0, 'datasets': [
         {'db_id': 'A/y', 'group_id': 'A', 'file_id': 'y', 'title': 'Gone one', **GONE},
         {'db_id': 'A/z', 'group_id': 'A', 'file_id': 'z', 'title': 'Own one'}]}
     html = _client(monkeypatch, {'/search': result}).get('/search?q=microglia').text
     section = html[html.index('id="search-datasets"'):]
     items = section.split('<li>')[1:]
-    assert 'src-badge src-sm' in items[0] and '>from intern<' in items[0] and 'na-badge' not in items[0]
-    assert 'na-badge na-sm' in items[1] and '>unavailable<' in items[1]
-    assert 'src-badge' not in items[2] and 'na-badge' not in items[2] and 'fd-status' not in items[2]
-    assert 'data-help-topic="copied-datasets"' in items[0]
+    assert 'na-badge na-sm' in items[0] and '>unavailable<' in items[0]
+    assert 'data-help-topic="unavailable-datasets"' in items[0]
+    assert 'na-badge' not in items[1] and 'fd-status' not in items[1]
+    assert 'src-badge' not in section
 
 
 def test_browse_rows_render_the_badges():
@@ -113,7 +106,7 @@ def test_browse_rows_render_the_badges():
     base = {'id': 'A/x', 'title': 'X', 'collection': {'title': 'A'}}
     html = str(macro({**catalog_search.dataset_row({**base, **GONE}), 'href': '/browse/A/x',
                       'source': browser.copied_source({**base, **GONE})}))
-    assert '>from intern<' in html and '>unavailable<' in html
+    assert '>unavailable<' in html and 'src-badge' not in html
     plain = str(macro({**catalog_search.dataset_row(base), 'href': '/browse/A/x',
                        'source': browser.copied_source(base)}))
     assert 'src-badge' not in plain and 'na-badge' not in plain and 'fd-status' not in plain
@@ -129,19 +122,16 @@ def test_disease_list_page_badges_a_copied_dataset(monkeypatch):
 
 
 def test_collection_cards_show_one_quiet_badge_and_a_count(monkeypatch):
-    html = _client(monkeypatch, databases=_copied_databases()).get('/collections?all=1').text
+    html = _client(monkeypatch, databases=_unavailable_databases()).get('/collections?all=1').text
     cards = html[html.index('id="cat-list"'):html.index('id="cat-empty"')]
-    assert '>from intern<' in cards and '>1 unavailable<' in cards
+    assert '>1 unavailable<' in cards and 'src-badge' not in cards
     own = _client(monkeypatch).get('/collections?all=1').text
-    assert 'src-badge src-sm' not in own[own.index('id="cat-list"'):own.index('id="cat-empty"')]
     assert 'na-badge na-sm' not in own[own.index('id="cat-list"'):own.index('id="cat-empty"')]
 
 
-def test_gene_page_dataset_names_have_the_source_script():
+def test_gene_page_dataset_names_have_no_from_site_badge():
     text = open(browser.__file__.replace('browser.py', 'templates/_views.html'), encoding='utf-8').read()
-    ds_name = text[text.index('function dsName('):text.index('var cardsReady')]
-    assert 'window.antTier.source(db.from_site' in ds_name
-    assert 'from_site' in text[text.index('function cardHtml('):text.index('function dsName(')]
+    assert 'antTier.source' not in text and 'from_site' not in text
 
 
 # -- the left-out note --------------------------------------------------------
@@ -151,7 +141,7 @@ def test_skipped_note_macro_is_closed_and_plain():
     html = str(macros.skipped_note(['A/x', 'B/y']))
     assert '2 datasets were left out because their data cannot be read right now' in html
     assert '<details class="skip-note" id="skipped-note">' in html and 'open' not in html.split('>')[0]
-    assert 'href="/browse/A/x"' in html and 'href="/help#copied-datasets"' in html
+    assert 'href="/browse/A/x"' in html and 'href="/help#unavailable-datasets"' in html
     assert '—' not in html
     one = str(macros.skipped_note(['A/x']))
     assert '1 dataset was left out because its data cannot be read right now' in one
@@ -234,7 +224,7 @@ def client_default(monkeypatch):
 # -- stats and help -----------------------------------------------------------
 
 def test_about_page_shows_the_unavailable_count_to_admins_only(monkeypatch):
-    client = _client(monkeypatch, databases=_copied_databases())
+    client = _client(monkeypatch, databases=_unavailable_databases())
     admin = client.get('/about', headers=ADMIN).text
     assert 'id="about-unavailable"' in admin and '<div class="lbl">unavailable</div>' in admin
     for headers in (USER, {}):

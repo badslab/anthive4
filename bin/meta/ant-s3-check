@@ -33,7 +33,6 @@ sys.path.insert(0, str(lib_dir))
 from config import get_config
 from md_check import generate_file_id, generate_group_id
 from metadata import parse_md_file
-import storage as storage_lib
 
 
 def make_s3_client(s3_cfg: dict, where: str = 's3'):
@@ -178,10 +177,6 @@ def main():
             print(f"Error: subfolder not found: {scan_root}", file=sys.stderr)
             sys.exit(1)
 
-    # named buckets (doc/DESIGN_multi_bucket.md): each collection's duckdb is HEAD-ed in its own bucket
-    site_storage = storage_lib.from_config(config, data_folder)
-    named = site_storage.enabled and not site_storage.legacy
-
     if not bucket:
         print("No S3 bucket configured (s3.bucket is not set in anthive.yaml).")
         print("S3 check skipped — only local status will be shown.")
@@ -191,7 +186,7 @@ def main():
     s3_client = None
     if bucket:
         try:
-            s3_client = storage_lib.router(site_storage) if named else make_s3_client(s3_cfg)
+            s3_client = make_s3_client(s3_cfg)
             # Quick connectivity test
             s3_client.head_bucket(Bucket=bucket)
             endpoint_label = s3_cfg.get('endpoint') or 'AWS S3'
@@ -246,11 +241,7 @@ def main():
         s3_checked = False
         if s3_client and bucket:
             try:
-                if named:
-                    location = site_storage.locate(duckdb_rel.as_posix())
-                    s3_size = s3_head(s3_client, location.bucket, location.key)
-                else:
-                    s3_size = s3_head(s3_client, bucket, build_s3_key(prefix, duckdb_rel))
+                s3_size = s3_head(s3_client, bucket, build_s3_key(prefix, duckdb_rel))
                 s3_checked = True
             except Exception as error:
                 s3_size = None

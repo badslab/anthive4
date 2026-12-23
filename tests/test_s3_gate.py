@@ -1,9 +1,10 @@
-"""The S3 gate (lib/s3_gate.py, doc/DESIGN_multi_bucket.md "Who may write what").
+"""The S3 gate (lib/s3_gate.py).
 
 Every S3 delete in lib/ and bin/ goes through the gate (the source scans below fail on a raw call), and the
-dataset pushers check every write with it. The rules: a site writes and deletes only in its own collections,
-in named buckets with mode rw whose marker does not name another writer; site-level keys only in the default
-bucket; never a copied dataset (``source:``), never the bucket marker; the ingestion prefixes as before.
+dataset pushers check every write with it. The rules (one site, one bucket since 2.55.0): a site writes and
+deletes only in its own collections in its bucket, whose marker does not name another writer; never a collection
+whose index.md names another bucket, never a 2.54 copy (``source:``), never the bucket marker; the ingestion
+prefixes as before.
 """
 from __future__ import annotations
 
@@ -31,19 +32,17 @@ def _fresh_marker_cache():
     storage.forget_cached_markers()
 
 
-def _multi_cfg(site: str = SITE) -> dict:
-    """lab (default, rw) and part (ro) side by side in bucket phys, other (rw) at the root of phys2."""
+def _site_cfg(site: str = SITE) -> dict:
+    """The site's bucket ``lab``: phys below ``lab/``, from a deprecated 2.54 storage: block."""
     cfg = {'datasets_deposit_site_id': site, 'storage': {'default_bucket': 'lab', 'buckets': {
-        'lab': {'bucket': 'phys', 'prefix': 'lab'},
-        'part': {'bucket': 'phys', 'prefix': 'part', 'mode': 'ro'},
-        'other': {'bucket': 'phys2', 'prefix': ''}}}}
+        'lab': {'bucket': 'phys', 'prefix': 'lab'}}}}
     config.apply_storage(cfg)
     return cfg
 
 
 def _store(root: Path) -> Path:
-    """Collections G1 (default bucket), P1 (part), X1 (other), C1 (a copied dataset), Q1 (an unknown bucket)."""
-    for folder, bucket in (('G1', None), ('P1', 'part'), ('X1', 'other'), ('C1', None), ('Q1', 'nowhere')):
+    """Collections G1 (the site's bucket), L1 (names it: harmless), P1 (names another bucket), C1 (a 2.54 copy)."""
+    for folder, bucket in (('G1', None), ('L1', 'lab'), ('P1', 'part'), ('C1', None)):
         (root / folder).mkdir(parents=True)
         line = f'bucket: {bucket}\n' if bucket else ''
         (root / folder / 'index.md').write_text(f'---\ngroup: {folder}\n{line}---\n')
@@ -56,7 +55,7 @@ def _gate(s3, physical: str, tmp_path: Path, cfg=None, **kwargs) -> s3_gate.S3Ga
     store = tmp_path / 'store'
     if not store.exists():
         _store(store)
-    return s3_gate.S3Gate.for_config(s3, physical, cfg or _multi_cfg(), store=store, **kwargs)
+    return s3_gate.S3Gate.for_config(s3, physical, cfg or _site_cfg(), store=store, **kwargs)
 
 
 def _refused(gate: s3_gate.S3Gate, key: str, deleting: bool = False) -> str:
@@ -68,8 +67,8 @@ def _refused(gate: s3_gate.S3Gate, key: str, deleting: bool = False) -> str:
 # ── the source scan: no raw delete outside the gate ─────────────────────────────
 
 
-#: the gate itself, and the router that forwards its calls (it names the delete calls only to refuse them on a
-#: read-only bucket; it starts none: ``test_the_router_starts_no_delete``)
+#: the gate itself, and the router that forwards its calls (it starts no delete:
+#: ``test_the_router_starts_no_delete``)
 GATE_MODULES = {'lib/s3_gate.py', 'lib/s3_router.py'}
 
 
@@ -199,37 +198,26 @@ def test_syntax_tree_scan_allows_gate_calls(code):
 # ── the rules ───────────────────────────────────────────────────────────────────
 
 
-def test_own_collections_in_writable_buckets_pass(tmp_path):
+def test_own_collections_pass(tmp_path):
     s3 = FakeS3()
     _gate(s3, 'phys', tmp_path).check_write('lab/G1/ds.h5ad')
     _gate(s3, 'phys', tmp_path).check_delete('lab/G1/_versions/ds/1.0.0/ds.h5ad')
-    _gate(s3, 'phys2', tmp_path).check_write('X1/b.h5ad')
+    _gate(s3, 'phys', tmp_path).check_write('lab/L1/ds.h5ad')          # bucket: lab names the site's bucket
+    _gate(s3, 'phys', tmp_path).check_write('lab/_catalog/manifest.json')
+    _gate(s3, 'phys', tmp_path).check_write('lab/module_variability.parquet')
 
 
-def test_a_read_only_bucket_is_never_written_or_deleted(tmp_path):
+def test_a_collection_that_names_another_bucket_is_refused(tmp_path):
     gate = _gate(FakeS3(), 'phys', tmp_path)
-    assert _refused(gate, 'part/P1/a.h5ad') == 'read_only_bucket'
-    assert _refused(gate, 'part/P1/a.h5ad', deleting=True) == 'read_only_bucket'
-
-
-def test_a_collection_counts_only_in_the_bucket_it_declares(tmp_path):
-    gate = _gate(FakeS3(), 'phys', tmp_path)
-    assert _refused(gate, 'lab/X1/a.h5ad') == 'other_bucket'          # X1 lives in bucket other
-    assert _refused(gate, 'lab/Q1/a.h5ad') == 'other_bucket'          # Q1 names a bucket nobody configures
+    assert _refused(gate, 'lab/P1/a.h5ad') == 'other_bucket'
+    assert _refused(gate, 'lab/P1/a.h5ad', deleting=True) == 'other_bucket'
     assert _refused(gate, 'lab/Nope/a.h5ad') == 'no_collection'
 
 
-def test_keys_outside_every_named_bucket_of_a_data_bucket_are_refused(tmp_path):
+def test_keys_outside_the_sites_prefix_are_refused(tmp_path):
     gate = _gate(FakeS3(), 'phys', tmp_path)
     assert _refused(gate, 'elsewhere/G1/a.h5ad') == 'outside'
     assert _refused(gate, 'elsewhere/G1/a.h5ad', deleting=True) == 'outside'
-
-
-def test_site_level_keys_only_in_the_default_bucket(tmp_path):
-    s3 = FakeS3()
-    _gate(s3, 'phys', tmp_path).check_write('lab/_catalog/manifest.json')
-    _gate(s3, 'phys', tmp_path).check_write('lab/module_variability.parquet')
-    assert _refused(_gate(s3, 'phys2', tmp_path), '_catalog/manifest.json') == 'site_level_not_default'
 
 
 def test_the_marker_and_copied_datasets_are_refused(tmp_path):
@@ -239,12 +227,12 @@ def test_the_marker_and_copied_datasets_are_refused(tmp_path):
     assert _refused(gate, 'lab/C1/_versions/ds/1.0.0/ds.h5ad', deleting=True) == 'copied_dataset'
 
 
-@pytest.mark.parametrize('name, writer, code', [('lab', 'another-site', 'marker_other_writer'),
-                                                ('wrong', SITE, 'marker_wrong_name')])
-def test_a_marker_that_names_another_writer_or_bucket_refuses(tmp_path, name, writer, code):
+def test_a_marker_that_names_another_writer_refuses(tmp_path):
+    """The guard against a watcher configured with another site's bucket (several watchers run on one host)."""
     s3 = FakeS3()
-    s3.put('lab/_anthive_bucket.json', storage.marker_body(name, writer))
-    assert _refused(_gate(s3, 'phys', tmp_path), 'lab/G1/ds.h5ad') == code
+    s3.put('lab/_anthive_bucket.json', storage.marker_body('lab', 'another-site'))
+    assert _refused(_gate(s3, 'phys', tmp_path), 'lab/G1/ds.h5ad') == 'marker_other_writer'
+    assert _refused(_gate(s3, 'phys', tmp_path), 'lab/G1/ds.h5ad', deleting=True) == 'marker_other_writer'
 
 
 def test_a_marker_naming_this_site_or_no_marker_allows(tmp_path):
@@ -255,6 +243,15 @@ def test_a_marker_naming_this_site_or_no_marker_allows(tmp_path):
     _gate(s3, 'phys', tmp_path).check_write('lab/G1/ds.h5ad')
 
 
+def test_a_marker_written_under_the_old_name_still_allows_after_the_s3_rewrite(tmp_path):
+    """A storage: site rewritten as s3: (its bucket is then called home) keeps writing under its 2.54 marker."""
+    s3 = FakeS3()
+    s3.put('lab/_anthive_bucket.json', storage.marker_body('lab', SITE))
+    cfg = {'s3': {'bucket': 'phys', 'prefix': 'lab'}, 'datasets_deposit_site_id': SITE}
+    _gate(s3, 'phys', tmp_path, cfg=cfg).check_write('lab/G1/ds.h5ad')
+    assert _refused(_gate(s3, 'phys', tmp_path, cfg=cfg), 'lab/L1/ds.h5ad') == 'other_bucket'
+
+
 def test_the_ingestion_prefixes_stay_open(tmp_path):
     gate = _gate(FakeS3(), 'phys', tmp_path)
     gate.check_write('lab/__incoming/G9/x.h5ad')
@@ -262,7 +259,7 @@ def test_the_ingestion_prefixes_stay_open(tmp_path):
     gate.check_delete(f'lab/__deposits/{SITE}/d1/x.h5ad')
 
 
-def test_an_ingestion_bucket_outside_the_named_buckets_deletes_only_below_its_roots(tmp_path):
+def test_an_ingestion_bucket_deletes_only_below_its_roots(tmp_path):
     gate = _gate(FakeS3(), 'ingest', tmp_path, extra_roots=('central/',))
     gate.check_write('anything/at/all')
     gate.check_delete('central/x')
@@ -301,7 +298,7 @@ def test_batch_delete_refuses_before_deleting_anything(tmp_path):
     s3.put('lab/G1/a', b'1')
     gate = _gate(s3, 'phys', tmp_path)
     with pytest.raises(s3_gate.GateRefused):
-        gate.delete_objects(['lab/G1/a', 'part/P1/y'])
+        gate.delete_objects(['lab/G1/a', 'lab/P1/y'])
     assert 'lab/G1/a' in s3.objects
 
 
@@ -312,25 +309,25 @@ def test_delete_consumed_removes_incoming_keys():
     assert deleted == ['__incoming/G1/a.h5ad'] and skipped == []
 
 
-def test_version_purge_refuses_a_key_of_a_read_only_bucket(tmp_path, monkeypatch):
+def test_version_purge_refuses_a_key_of_another_buckets_collection(tmp_path, monkeypatch):
     store = _store(tmp_path / 'store')
-    monkeypatch.setattr(config, 'get_config', lambda: _multi_cfg())
+    monkeypatch.setattr(config, 'get_config', lambda: _site_cfg())
     s3 = FakeS3()
-    s3.put('part/P1/_versions/a/1.0.0/a.h5ad', b'x')
+    s3.put('lab/P1/_versions/a/1.0.0/a.h5ad', b'x')
     plan = ingest_versions.PurgePlan(db_id='P1/a', dataset_dir=store / 'P1', rel_dir='P1', basename='a',
                                      current_version='2.0.0', keep=1, remove_versions=['1.0.0'],
-                                     s3_keys=['part/P1/_versions/a/1.0.0/a.h5ad'], catalog_prefix='part/')
+                                     s3_keys=['lab/P1/_versions/a/1.0.0/a.h5ad'], catalog_prefix='lab/')
     with pytest.raises(s3_gate.GateRefused):
         ingest_versions.purge(plan, s3, 'phys')
-    assert 'part/P1/_versions/a/1.0.0/a.h5ad' in s3.objects
+    assert 'lab/P1/_versions/a/1.0.0/a.h5ad' in s3.objects
 
 
-def test_write_marker_refuses_a_read_only_bucket(tmp_path):
+def test_write_marker_writes_the_sites_marker_once(tmp_path):
     s3 = FakeS3()
     result = _gate(s3, 'phys', tmp_path).write_marker('lab')
     assert json.loads(s3.objects['lab/_anthive_bucket.json']['body'])['writer'] == SITE, result
     with pytest.raises(storage.StorageError):
-        _gate(s3, 'phys', tmp_path).write_marker('part')
+        _gate(s3, 'phys', tmp_path).write_marker('part')        # no such bucket on this site
 
 
 def test_no_code_builds_a_shared_key():

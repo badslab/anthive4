@@ -860,30 +860,35 @@ def config_file(site: dict, role: str) -> Path:
 
 
 REMOVED_SHARED_BLOCK_MESSAGE = (
-    "s3.shared in site.yaml is ignored: datasets stored once below _shared/ were retired with named buckets "
-    "(doc/DEPLOY_CONTAINERS.md, \"Buckets\"). Remove the block.")
+    "s3.shared in site.yaml is ignored: datasets stored once below _shared/ were retired in 2.54.0 "
+    "(one site, one bucket since 2.55.0). Remove the block.")
 
 
 def storage_settings(site: dict) -> dict | None:
-    """site.yaml ``storage:`` (named buckets, doc/DESIGN_multi_bucket.md) checked with the rule lib/config
-    applies, or None. The s3 block then takes the default bucket's location (every s3.prefix reader keeps
-    working); an s3.bucket, s3.prefix or s3.endpoint that says otherwise is refused, and so are keys in
-    site.yaml (they belong in <state_dir>/secrets/s3_<name>_*)."""
+    """A 2.54 site.yaml ``storage:`` block, deprecated since 2.55.0 (one site, one bucket), or None. A block with
+    exactly one bucket (mode rw, holds any) is read as the site's bucket: the s3 block takes its location and
+    ``check`` gives the advice ``storage_block_deprecated`` (:func:`storage_block_advice`). Anything more
+    (several buckets, a read-only bucket, holds) is refused with one ``storage_multi_bucket_removed`` problem
+    per offending entry, each naming the fix. Keys in site.yaml are refused (they belong in
+    <state_dir>/secrets/s3_<name>_*), and so is an s3 location that says otherwise."""
     block = site.get('storage')
     if not block:
         return None
     import config as config_module  # noqa: PLC0415
-    if isinstance(block, dict) and isinstance(block.get('buckets'), dict):
-        for name, entry in block['buckets'].items():
-            if isinstance(entry, dict) and (entry.get('access_key_id') or entry.get('secret_access_key')):
-                raise SiteError(f"storage.buckets.{name}: keys never go into site.yaml; put them in "
-                                f"<state_dir>/secrets/s3_{name}_access_key_id and s3_{name}_secret_access_key")
-        _one_physical_bucket_each(block['buckets'])
-        # ca_bundle is a host path like every path of site.yaml (~ and $VARS expanded, absolute)
-        block = {**block, 'buckets': {
-            name: ({**entry, 'ca_bundle': _ca_bundle_path(entry.get('ca_bundle'), f'storage.buckets.{name}.ca_bundle')}
-                   if isinstance(entry, dict) and 'ca_bundle' in entry else entry)
-            for name, entry in block['buckets'].items()}}
+    findings = config_module.storage_block_findings(block)
+    if findings:
+        # a literal id (tests/test_ant_stack_problem_scope.py reads them from the source)
+        raise SiteProblems([Problem(f"{finding} (rewrite storage: as s3:, doc/DEPLOY_CONTAINERS.md, \"Upgrading to "
+                                    f"2.55.0\")", id='storage_multi_bucket_removed') for finding in findings])
+    for name, entry in block['buckets'].items():
+        if isinstance(entry, dict) and (entry.get('access_key_id') or entry.get('secret_access_key')):
+            raise SiteError(f"storage.buckets.{name}: keys never go into site.yaml; put them in "
+                            f"<state_dir>/secrets/s3_{name}_access_key_id and s3_{name}_secret_access_key")
+    # ca_bundle is a host path like every path of site.yaml (~ and $VARS expanded, absolute)
+    block = {**block, 'buckets': {
+        name: ({**entry, 'ca_bundle': _ca_bundle_path(entry.get('ca_bundle'), f'storage.buckets.{name}.ca_bundle')}
+               if isinstance(entry, dict) and 'ca_bundle' in entry else entry)
+        for name, entry in block['buckets'].items()}}
     try:
         parsed = config_module.parse_storage_block(block)
     except config_module.ConfigError as exc:
@@ -892,17 +897,17 @@ def storage_settings(site: dict) -> dict | None:
     s3 = site['s3']
     given_prefix = str(s3.get('prefix') or '').strip().strip('/')
     if given_prefix and given_prefix + '/' != default['prefix']:
-        raise SiteError(f"s3.prefix {given_prefix!r} differs from the default bucket's prefix {default['prefix']!r}: "
+        raise SiteError(f"s3.prefix {given_prefix!r} differs from the storage bucket's prefix {default['prefix']!r}: "
                         f"with storage: set, leave the location out of s3 (storage_conflicts_s3)")
     if s3.get('bucket') and str(s3['bucket']) != default['bucket']:
-        raise SiteError(f"s3.bucket {s3['bucket']!r} differs from the default bucket {default['bucket']!r}: with "
+        raise SiteError(f"s3.bucket {s3['bucket']!r} differs from the storage bucket {default['bucket']!r}: with "
                         f"storage: set, leave the location out of s3 (storage_conflicts_s3)")
     if s3.get('endpoint') and (config_module.endpoint_host(s3['endpoint'])
                                != config_module.endpoint_host(default['endpoint'])):
-        raise SiteError("s3.endpoint differs from the default bucket's endpoint: with storage: set, leave the "
+        raise SiteError("s3.endpoint differs from the storage bucket's endpoint: with storage: set, leave the "
                         "location out of s3 (storage_conflicts_s3)")
     if s3.get('ca_bundle') and s3['ca_bundle'] != default['ca_bundle']:
-        raise SiteError(f"s3.ca_bundle differs from the default bucket's ca_bundle: with storage: set, name the CA "
+        raise SiteError(f"s3.ca_bundle differs from the storage bucket's ca_bundle: with storage: set, name the CA "
                         f"on the bucket (storage.buckets.{parsed['default_bucket']}.ca_bundle) and leave it out of s3 "
                         f"(storage_conflicts_s3)")
     if site.get('_s3_disabled_by_user'):
@@ -914,20 +919,24 @@ def storage_settings(site: dict) -> dict | None:
     return parsed
 
 
-def _one_physical_bucket_each(buckets: dict) -> None:
-    """A site's named buckets are physically different buckets, each used from its root (Mark, 2026-12-20;
-    doc/DESIGN_multi_bucket.md): a prefix is refused (``bucket_prefix_not_allowed``), and so are two names for one
-    endpoint and physical bucket (``bucket_shared_physical``). Checked on the raw ``storage.buckets`` before
-    lib/config parses it, which still accepts prefixes (tests, and the legacy ``s3.prefix`` of a site without
-    ``storage:``, which keeps working); this is the site rule. The rule is ``storage.physical_bucket_findings``
-    (``ant storage check`` reports the same ids on a host config); every offending entry is named in one
-    :class:`SiteProblems`."""
-    import storage as storage_lib  # noqa: PLC0415  (pure python, yaml only)
-    findings = storage_lib.physical_bucket_findings(buckets)
-    if findings:
-        # literal ids (tests/test_ant_stack_problem_scope.py reads them from the source)
-        raise SiteProblems([Problem(text, id='bucket_prefix_not_allowed') if problem_id == storage_lib.PREFIX_NOT_ALLOWED
-                            else Problem(text, id='bucket_shared_physical') for problem_id, text in findings])
+def storage_block_advice(site: dict) -> list[str]:
+    """Advice ``storage_block_deprecated`` for a site.yaml whose deprecated ``storage:`` block names one bucket:
+    it keeps working in 2.55, and this says how to rewrite it as ``s3:``."""
+    storage = site.get('_storage')
+    if storage is None:
+        return []
+    name = storage['default_bucket']
+    entry = storage['buckets'][name]
+    fields = ', '.join(f"{field}: {entry[field]}" for field in ('endpoint', 'region', 'bucket', 'use_path_style',
+                                                               'ca_bundle') if entry.get(field))
+    return [Problem(
+        f"storage: is deprecated since 2.55.0 (one site, one bucket). Rewrite it: (1) `ant-stack ingest -- ant "
+        f"storage unstamp {name}` removes `bucket: {name}` from the collection index.md files (commit and push the "
+        f"store); (2) in site.yaml replace the storage: block with `s3: {{enabled: true, {fields}}}`; (3) if the "
+        f"keys are in secrets/s3_{name}_access_key_id and s3_{name}_secret_access_key (and the _read_ pair), "
+        f"rename them to secrets/s3_access_key_id and s3_secret_access_key (s3_read_*); (4) `ant-stack check`, "
+        f"`ant-stack up` (doc/DEPLOY_CONTAINERS.md, \"Upgrading to 2.55.0\")",
+        id='storage_block_deprecated', scope=ADVICE_SCOPE)]
 
 
 def bucket_key_files(site: dict, name: str, access: str) -> list[tuple[str, str]]:
@@ -957,13 +966,9 @@ def _role_access(site: dict, role: str) -> str:
 
 
 def _bucket_access(site: dict, role: str, name: str) -> str:
-    """Which pair a role uses for one named bucket: ingest the read-write pair (a read-only bucket: the
-    read-write pair when there is one, else the read pair), the api its api_access pair."""
-    access = _role_access(site, role)
-    entry = site['_storage']['buckets'][name]
-    if access == 'write' and entry['mode'] == 'ro' and bucket_keys(site, name, 'write') == (None, None):
-        return 'read'
-    return access
+    """Which pair a role uses for the bucket of a ``storage:`` block: ingest the read-write pair, the api its
+    api_access pair."""
+    return _role_access(site, role)
 
 
 #: Where the containers find the CA certificates site.yaml names (``s3.ca_bundle``, ``storage.buckets.<name>.ca_bundle``,
@@ -974,7 +979,8 @@ C_CA_DIR = '/run/anthive/ca'
 
 def ca_bundle_sources(site: dict) -> list[tuple[str, str, str]]:
     """(block, label, host path) of every ca_bundle in site.yaml, in a fixed order: s3 (only without
-    storage:, where it is the default bucket's), every named bucket by name, the central watcher block."""
+    a deprecated storage: block, where it is that bucket's), the one bucket of a deprecated storage: block, the
+    central watcher block."""
     sources: list[tuple[str, str, str]] = []
     s3 = site.get('s3') or {}
     storage = site.get('_storage')
@@ -1064,8 +1070,9 @@ def _s3_block(site: dict, role: str) -> dict | None:
 
 
 def _storage_block(site: dict, role: str) -> dict | None:
-    """The ``storage:`` block of one role's config: every named bucket with the key pair that role uses for
-    it, or None (no storage: in site.yaml, or a role without S3 access)."""
+    """The deprecated ``storage:`` block of one role's config: its one bucket with the key pair that role uses,
+    or None (no storage: in site.yaml, or a role without S3 access). Rendered unchanged so the collections'
+    ``bucket: <name>`` lines still name the site's bucket until the operator rewrites it as s3:."""
     storage = site.get('_storage')
     if storage is None or _s3_block(site, role) is None:
         return None
@@ -1073,7 +1080,7 @@ def _storage_block(site: dict, role: str) -> dict | None:
     for name, entry in storage['buckets'].items():
         key_id, secret = bucket_keys(site, name, _bucket_access(site, role, name))
         buckets[name] = _with_ca({'endpoint': entry['endpoint'], 'region': entry['region'], 'bucket': entry['bucket'],
-                                  'prefix': entry['prefix'], 'mode': entry['mode'], 'holds': entry['holds'],
+                                  'prefix': entry['prefix'],
                                   'use_path_style': entry['use_path_style'], 'access_key_id': key_id,
                                   'secret_access_key': secret}, site, role, entry.get('ca_bundle'))
     return {'default_bucket': storage['default_bucket'], 'buckets': buckets}
@@ -2429,16 +2436,15 @@ def site_name_for_markers(site: dict) -> str:
 
 
 def bucket_marker_check(site: dict) -> list[str]:
-    """Compare every named bucket's marker (``<prefix>_anthive_bucket.json``) with site.yaml, on a site with
-    ``storage:`` (lib/storage.marker_report, the same verdicts ant-serve logs at start-up):
+    """Compare the marker of the site's bucket (``<prefix>_anthive_bucket.json``) with site.yaml, on a site with a
+    deprecated ``storage:`` block (lib/storage.marker_report, the same verdicts ant-serve logs at start-up):
 
-    - a marker that names another bucket (``bucket_marker_wrong_name``) or cannot be parsed
-      (``bucket_marker_invalid``): problems, the site refuses every write there;
-    - a bucket with mode rw whose marker names another writer: problem ``bucket_marker_other_writer``;
-    - a bucket with mode rw and no marker yet: advice ``bucket_marker_missing`` (writes are allowed until the
-      marker exists; `ant storage init-bucket <name>` writes it);
-    - a marker that cannot be read (network, rights, boto3): advice ``bucket_marker_unreadable``.
-    A read-only bucket written by another site is the normal case and says nothing."""
+    - a marker that cannot be parsed (``bucket_marker_invalid``): problem, the site refuses every write there;
+    - a marker that names another writer: problem ``bucket_marker_other_writer`` (the guard against a watcher
+      configured with another site's bucket);
+    - no marker yet: advice ``bucket_marker_missing`` (writes are allowed until the marker exists;
+      `ant storage init-bucket` writes it);
+    - a marker that cannot be read (network, rights, boto3): advice ``bucket_marker_unreadable``."""
     storage_block = _host_storage_block(site)
     if storage_block is None:
         return []
@@ -2459,22 +2465,22 @@ def bucket_marker_check(site: dict) -> list[str]:
         except Exception as exc:  # noqa: BLE001 - a client that cannot even be built
             state = storage_lib.MarkerState('unreadable', error=str(exc)[:200])
         verdict = storage_lib.marker_verdict(state, buckets[name], storage.site)
-        writable = buckets[name].writable
-        if verdict.code == 'ok' or (verdict.code in ('other_writer', 'missing') and not writable):
+        if verdict.code == 'ok':
             continue
-        hint = {'missing': f"; run `ant-stack ingest -- ant storage init-bucket {name}` once on this site",
-                'other_writer': f"; set mode: ro for {name!r} here, or give the site that writes it its own bucket",
-                'wrong_name': "; use the same bucket name on every site, or point this name at the right bucket",
+        hint = {'missing': "; run `ant-stack ingest -- ant storage init-bucket` once on this site",
+                'other_writer': "; each site has its own bucket: point this site at its own bucket",
                 }.get(verdict.code, '')
         scope = ADVICE_SCOPE if verdict.code in ('missing', 'unreadable') else 'site'
         problems.append(Problem(verdict.message + hint, id=f'bucket_marker_{verdict.code}', scope=scope))
     return problems
 
 
-def bucket_collection_advice(site: dict) -> list[str]:
-    """Advice ``bucket_not_configured``: a collection of the store whose index.md names a bucket site.yaml does
-    not configure (its datasets are not served and not synced). Silent with ``s3.enabled: false``: a keyless site
-    keeps its buckets in the host's own anthive.yaml (doc/DEPLOY_CONTAINERS.md, "Keyless containers")."""
+def collection_bucket_check(site: dict) -> list[str]:
+    """Problem ``collection_bucket_not_supported``: a collection of the store whose index.md names a bucket other
+    than the site's (a 2.54 named bucket). A site has one bucket since 2.55.0, so its datasets would be read from
+    and written to the wrong place; `check` and `up` refuse until the line is gone. A line naming the site's own
+    bucket is harmless. Silent with ``s3.enabled: false``: a keyless site keeps its bucket in the host's own
+    anthive.yaml, where `ant storage check` reports the same."""
     if not (site.get('s3') or {}).get('enabled'):
         return []
     store = site.get('_h5adstore')
@@ -2485,74 +2491,39 @@ def bucket_collection_advice(site: dict) -> list[str]:
     except ImportError:
         return []
     storage = site.get('_storage')
-    names = set(storage['buckets']) if storage is not None else {'home'}
     default = storage['default_bucket'] if storage is not None else 'home'
-    missing: dict[str, list[str]] = {}
+    named: dict[str, list[str]] = {}
     for entry in sorted(Path(store).iterdir()):
         if entry.name.startswith(('_', '.')) or not entry.is_dir():
             continue
-        name = storage_lib.bucket_of(entry, default)
-        if name not in names:
-            missing.setdefault(name, []).append(entry.name)
+        name = storage_lib.declared_bucket(entry)
+        if name and name != default:
+            named.setdefault(name, []).append(entry.name)
     return [Problem(f"collection(s) {', '.join(folders[:5])}{' ...' if len(folders) > 5 else ''} name bucket "
-                    f"{name!r}, which site.yaml does not configure (storage.buckets): their datasets are not served "
-                    f"or synced", id='bucket_not_configured', scope=ADVICE_SCOPE)
-            for name, folders in sorted(missing.items())]
-
-
-def bucket_holds_advice(site: dict) -> list[str]:
-    """Advice ``bucket_holds_mismatch``: a dataset whose agreement class or access does not fit the ``holds:`` of
-    its bucket (a restricted agreement in a bucket marked open or public, a public dataset in one marked
-    restricted; lib/storage_holds.py). A check only: the curator decides which bucket a collection is in."""
-    store = site.get('_h5adstore')
-    storage = site.get('_storage')
-    if storage is None or not store or not Path(store).is_dir():
-        return []
-    holds = {name: entry.get('holds', 'any') for name, entry in storage['buckets'].items()}
-    if not any(value != 'any' for value in holds.values()):
-        return []
-    if str(REPO / 'lib') not in sys.path:
-        sys.path.insert(0, str(REPO / 'lib'))
-    import dataset_status  # noqa: PLC0415
-    import storage_holds  # noqa: PLC0415
-    findings = storage_holds.holds_findings(Path(store), storage['default_bucket'], holds,
-                                            agreements=dataset_status.known_agreements(site.get('anthive') or {}))
-    return [Problem(finding.message + " (holds: is a check, not a placement rule; move the collection with "
-                    "`ant storage move`, or correct the agreement or access)", id='bucket_holds_mismatch',
-                    scope=ADVICE_SCOPE) for finding in findings]
+                    f"{name!r} in their index.md; a site has one bucket since 2.55.0. Copy their data into this "
+                    f"site's bucket and remove the bucket: line, or remove the collection",
+                    id='collection_bucket_not_supported')
+            for name, folders in sorted(named.items())]
 
 
 def missing_duckdb_advice(site: dict, mds: list) -> list[str]:
-    """``check``'s lines about datasets without a local .duckdb, split into copies and own datasets. With S3
-    off a copy can only come from the keyless host cron, so its advice names that job. An own dataset on such a
-    site is either built here with `ant convert` (a site without any bucket, the guide's "Without access") or
-    placed by the host cron (a keyless site), and ``check`` cannot tell the two apart, so the advice names both;
-    never `ant sync pull`, which needs S3."""
-    lines: list[str] = []
-    missing = [p for p in mds if not p.with_suffix('.duckdb').exists()]
-    remote = bool(site['s3'].get('enabled') and site['s3']['api_access'] != 'none')
-    # A copy is read from the owner's bucket and is never pulled: it needs the api's S3 read access.
+    """``check``'s lines about datasets without a local .duckdb. With S3 off a dataset is either built here with
+    `ant convert` (a site without any bucket, the guide's "Without access") or placed by the host cron (a keyless
+    site), and ``check`` cannot tell the two apart, so the advice names both; never `ant sync pull`, which needs
+    S3. A 2.54 copy (a ``source:`` block) is not served and not counted (:func:`copied_dataset_check`)."""
     import storage as storage_lib  # noqa: PLC0415
-    missing_copies = [p for p in missing if storage_lib.is_copy(p)]
-    missing_own = [p for p in missing if p not in missing_copies]
+    lines: list[str] = []
+    missing = [p for p in mds if not p.with_suffix('.duckdb').exists() and not storage_lib.is_copy(p)]
+    remote = bool(site['s3'].get('enabled') and site['s3']['api_access'] != 'none')
     keyless = not site['s3'].get('enabled')
-    host_pull = ("S3 is off (keyless): the hourly host cron line of \"Keyless containers\" in "
-                 "doc/DEPLOY_CONTAINERS.md places them (`ant sync pull --no-library --include-duckdb "
-                 "--include-copies --placed-marker ...` with the host config); they are unavailable until then")
-    if missing_copies and keyless:
-        lines.append(f"{len(missing_copies)} copied dataset(s) have no local .duckdb. {host_pull}")
-    elif missing_copies and not remote:
-        lines.append(f"{len(missing_copies)} copied dataset(s) are read from the owning site's bucket, which the "
-                     f"api cannot reach (s3.api_access: none): they are listed as unavailable. A site with "
-                     f"copies needs s3.api_access: read and a read key pair for every bucket of the site")
-    if missing_own and keyless:
-        lines.append(f"{len(missing_own)} of {len(mds)} datasets have no local .duckdb and S3 is off: they are not "
+    if missing and keyless:
+        lines.append(f"{len(missing)} of {len(mds)} datasets have no local .duckdb and S3 is off: they are not "
                      f"served until one is built with `ant-stack ingest -- ant convert ...` (\"Convert your own "
                      f".h5ad\" in doc/DEPLOY_CONTAINERS.md) or, on a keyless site, placed by the hourly host cron "
                      f"line of \"Keyless containers\" (`ant sync pull --no-library --include-duckdb "
-                     f"--include-copies --placed-marker ...` with the host config)")
-    elif missing_own:
-        lines.append(f"{len(missing_own)} of {len(mds)} datasets have no local .duckdb: they are "
+                     f"--placed-marker ...` with the host config)")
+    elif missing:
+        lines.append(f"{len(missing)} of {len(mds)} datasets have no local .duckdb: they are "
                      + ("served from S3 (slow)" if remote else
                         "not served (the api has no S3 access, s3.api_access: none)")
                      + "; pull them with `ant-stack ingest -- ant sync pull --include-duckdb` (on a site with "
@@ -2561,116 +2532,23 @@ def missing_duckdb_advice(site: dict, mds: list) -> list[str]:
 
 
 def copied_dataset_check(site: dict) -> list[str]:
-    """Datasets copied from another site (a ``source:`` block, ``ant share copy``), doc/DESIGN_multi_bucket.md:
-
-    - ``copy_access_more_open`` (problem): the copy's ``access`` is more open than ``source.access``, the owner's
-      at copy time; a copy may be stricter, never more open;
-    - ``source_incomplete`` (problem): the block lacks ``site``, ``bucket`` or ``db_id``;
-    - advice ``source_data_changed``, ``source_terms_changed``, ``source_annotation_differs``: the owner's data,
-      terms or annotation in the bucket differ from the copy (the owner pushed since; copy again with
-      ``ant share copy --update`` when wanted), and ``copied_dataset_unavailable`` when the bucket cannot be
-      read now (``missing``, ``unreachable``, ``forbidden``).
-    The bucket is read with a client of this site's keys (``MARKER_PROBE_CLIENT`` in tests); a client that cannot
-    be built leaves the comparison out with advice ``copied_dataset_unavailable``."""
+    """Advice ``copy_not_supported``: dataset .md files with a ``source:`` block, the copies of another site's
+    datasets that 2.54 served from the owner's bucket. Copies were removed in 2.55.0; such a dataset is not served
+    (ant-serve logs the same id once). One line names them all."""
     store = site.get('_h5adstore')
     if not store or not Path(store).is_dir():
         return []
     try:
-        import share as share_lib  # noqa: PLC0415
         import storage as storage_lib  # noqa: PLC0415
     except ImportError:
         return []
-    copies = share_lib.copied_datasets(Path(store))
+    copies = [rel.as_posix() for _item, resolved, rel in _catalog_dataset_mds(Path(store))
+              if storage_lib.is_copy(resolved)]
     if not copies:
         return []
-    problems: list[str] = []
-    for md_path, source in copies:
-        rel = md_path.relative_to(store).as_posix()
-        for text in share_lib.source_problems(source):
-            problems.append(Problem(f"{rel}: {text}", id='source_incomplete'))
-        issue = share_lib.access_problem(md_path, Path(store))
-        if issue:
-            problems.append(Problem(f"{rel}: {issue}", id='copy_access_more_open'))
-    if not (site.get('s3') or {}).get('enabled'):
-        return problems + _host_share_status_check(site, copies)
-    storage_block = _host_storage_block(site)
-    if storage_block is None:
-        return problems
-    named_bucket = storage_lib.Bucket
-    buckets = {name: named_bucket(name=name, **entry) for name, entry in storage_block['buckets'].items()}
-    site_storage = storage_lib.Storage(buckets=buckets, default_name=storage_block['default_bucket'], legacy=False,
-                                       site=site_name_for_markers(site), store=Path(store))
-    try:
-        client = storage_lib.router(site_storage, client_factory=lambda bucket: _probe_client(
-            site, storage_block['buckets'][bucket.name], f'storage.buckets.{bucket.name}'))
-    except Exception as exc:  # noqa: BLE001 - no client: the comparison is left out
-        problems.append(Problem(f"copied datasets not compared with their owners ({str(exc)[:150]})",
-                                id='copied_dataset_unavailable', scope=ADVICE_SCOPE))
-        return problems
-    for row in share_lib.copy_status(Path(store), site_storage, client):
-        for deviation in row.deviations:
-            problems.append(Problem(f"{row.rel_md} (from site {row.source.get('site')}): {deviation.message}",
-                                    id=f'{deviation.code}', scope=ADVICE_SCOPE))
-        if row.probe is not None and not row.probe.ok:
-            problems.append(Problem(f"{row.rel_md} (from site {row.source.get('site')}) cannot be read in its "
-                                    f"owner's bucket now ({row.probe.status}): {row.probe.detail}",
-                                    id='copied_dataset_unavailable', scope=ADVICE_SCOPE))
-    return problems
-
-
-def host_share_status_file(site: dict) -> Path:
-    """The share status file the api of this site reads: ``<state_dir>/share_status.json`` on the host (the api's
-    config leaves ``share_status_file`` at its default below its state_dir, which is this one)."""
-    import config as config_module  # noqa: PLC0415  (pure python, yaml only)
-    return Path(site['_state']) / config_module.SHARE_STATUS_FILE_NAME
-
-
-def _host_share_status_check(site: dict, copies: list) -> list[str]:
-    """A keyless site (``s3.enabled: false``) with copies: the deviations come from the host's
-    ``ant share status --write-status`` (doc/DEPLOY_CONTAINERS.md, "Keyless containers"), as the api shows them.
-    All advice: ``share_status_missing`` (no file, or a copy the last check did not see), ``share_status_stale``
-    (its ``checked_at``, not the file's mtime, older than the api's limit, ``share.STATUS_MAX_AGE``; its
-    deviations are not passed on),
-    ``share_status_unreadable``, and the file's deviations under their own ids (``source_data_changed`` and so on)
-    plus ``copied_dataset_unavailable`` for a probe that was not ok."""
-    import datetime as datetime_module  # noqa: PLC0415
-    import share as share_lib  # noqa: PLC0415
-    path = host_share_status_file(site)
-    fix = ("run `ant share status --write-status` on the host with the host config (the hourly cron of "
-           "\"Keyless containers\")")
-    try:
-        status = share_lib.read_status_file(path, max_age=datetime_module.timedelta(days=36500))
-    except FileNotFoundError:
-        return [Problem(f"{len(copies)} copied dataset(s), but no share status file at {path}: admins see no "
-                        f"deviations from the owners; {fix}", id='share_status_missing', scope=ADVICE_SCOPE)]
-    except share_lib.StatusFileError as exc:
-        return [Problem(f"the share status file {path} cannot be used ({exc}); the api ignores it; {fix}",
-                        id='share_status_unreadable', scope=ADVICE_SCOPE)]
-    if status.stale():
-        checked = status.checked_at.strftime('%Y-%m-%dT%H:%M:%SZ')
-        return [Problem(f"the share status file {path} has checked_at {checked}, more than "
-                        f"{share_lib.format_age(share_lib.STATUS_MAX_AGE)} ago: the api ignores it and shows no "
-                        f"deviations; {fix}",
-                        id='share_status_stale', scope=ADVICE_SCOPE)]
-    problems: list[str] = []
-    store = Path(site['_h5adstore'])
-    for md_path, source in copies:
-        rel = md_path.relative_to(store).as_posix()
-        entry = status.copies.get(rel)
-        owner = source.get('site')
-        if entry is None:
-            problems.append(Problem(f"{rel} (from site {owner}) is not in the share status file of "
-                                    f"{status.checked_at:%Y-%m-%dT%H:%M:%SZ}; {fix}", id='share_status_missing',
-                                    scope=ADVICE_SCOPE))
-            continue
-        for deviation in entry['deviations']:
-            problems.append(Problem(f"{rel} (from site {owner}): {deviation['message']} (host check of "
-                                    f"{entry['checked_at']})", id=f"{deviation['code']}", scope=ADVICE_SCOPE))
-        if entry['probe'] != 'ok':
-            problems.append(Problem(f"{rel} (from site {owner}) could not be read in its owner's bucket at the host "
-                                    f"check of {entry['checked_at']} ({entry['probe']})",
-                                    id='copied_dataset_unavailable', scope=ADVICE_SCOPE))
-    return problems
+    return [Problem(f"{len(copies)} dataset(s) have a source: block and are not served: "
+                    f"{', '.join(copies[:5])}{' ...' if len(copies) > 5 else ''}; {storage_lib.COPY_ADVICE}",
+                    id='copy_not_supported', scope=ADVICE_SCOPE)]
 
 
 def _check_s3(site: dict) -> list[str]:
@@ -2708,15 +2586,13 @@ def _check_s3(site: dict) -> list[str]:
 
 
 def _check_bucket_keys(site: dict, needed: set[str]) -> list[Problem]:
-    """Every named bucket needs a key pair for each access a role uses on it (ingest: the read-write pair, a
-    read-only bucket may make do with the read pair; the api: its s3.api_access pair). Missing: problem
-    ``bucket_key_missing`` naming the files that may hold it."""
+    """The bucket of a deprecated ``storage:`` block needs a key pair for each access a role uses on it (ingest:
+    the read-write pair; the api: its s3.api_access pair). Missing: problem ``bucket_key_missing`` naming the
+    files that may hold it."""
     problems: list[Problem] = []
-    for name, entry in site['_storage']['buckets'].items():
+    for name in site['_storage']['buckets']:
         for access in sorted(needed):
             if bucket_keys(site, name, access) != (None, None):
-                continue
-            if entry['mode'] == 'ro' and access == 'write' and bucket_keys(site, name, 'read') != (None, None):
                 continue
             files = ' or '.join(f"secrets/{key_file} + {secret_file}"
                                 for key_file, secret_file in bucket_key_files(site, name, access))
@@ -3268,9 +3144,9 @@ def check(site: dict, running: bool = False) -> list[str]:
     problems += _check_ca_bundles(site)
     if (site.get('s3') or {}).get('enabled'):
         problems += bucket_layout_advice(site)
+        problems += storage_block_advice(site)
         problems += bucket_marker_check(site)
-        problems += bucket_collection_advice(site)
-        problems += bucket_holds_advice(site)
+        problems += collection_bucket_check(site)
     problems += copied_dataset_check(site)
     problems += _check_datasets(site)
     problems += _check_artefacts(site)

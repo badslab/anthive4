@@ -414,12 +414,10 @@ def check_md_folder(
         for finding in facet_lint.lint_lineage(metadata, known_db_ids):
             report.add_finding(rel_path, finding)
         if isinstance(metadata.get('source'), dict):
-            import share  # noqa: PLC0415
-            for problem in share.source_problems(metadata['source']):
-                report.errors.append(f"{rel_path}: [source_incomplete] {problem}")
-            access_issue = share.access_problem(md_path, store_root if store_root is not None else folder)
-            if access_issue:
-                report.errors.append(f"{rel_path}: [copy_access_more_open] {access_issue}")
+            import storage as storage_module  # noqa: PLC0415
+            report.errors.append(f"{rel_path}: [{storage_module.COPY_NOT_SUPPORTED}] a source: block (a dataset "
+                                 f"copied from another site, removed in 2.55.0) is not served; "
+                                 f"{storage_module.COPY_ADVICE}")
         for finding in facet_lint.lint_replicate(metadata, api):
             report.add_finding(rel_path, finding)
         for finding in facet_lint.lint_disease_basis(metadata, api):

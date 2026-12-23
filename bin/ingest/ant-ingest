@@ -201,14 +201,7 @@ class DEResult:
 # ─────────────────────────────────────────────────────────────────────────
 
 def _s3_client(s3_cfg: dict):
-    """The S3 client of this run: one key pair, or on a site with named buckets (``storage:``) a router over
-    every named bucket with its own pair; a write to a read-only bucket is refused before it is sent."""
-    site_storage = storage_lib.from_config(get_config())
-    if not site_storage.legacy and site_storage.enabled:
-        extra = {}
-        if s3_cfg.get('bucket') and s3_cfg['bucket'] not in site_storage.physical_buckets():
-            extra[s3_cfg['bucket']] = _boto_client(s3_cfg)
-        return storage_lib.router(site_storage, lambda named: _boto_client(named.s3_block(), named.where), extra)
+    """The S3 client of this run: the site's one key pair."""
     return _boto_client(s3_cfg)
 
 
@@ -1269,14 +1262,6 @@ def cmd_purge(args: argparse.Namespace, s3_cfg: dict, data_folder: Path) -> int:
                                              catalog_prefix=args.catalog_prefix)
         if plan.blocked:
             kept.append(plan)
-        if plan.remove_versions and not args.local_only:
-            readers = storage_lib.share_with_of(entry['dataset_dir'] / f'{entry["basename"]}.md')
-            if readers and not args.force:
-                print(f'{plan.db_id}  kept: shared with {", ".join(readers)}, which read these versions from the '
-                      f'bucket; use --force to purge them anyway')
-                continue
-            if readers:
-                print(f'{plan.db_id}  --force over: shared with {", ".join(readers)}')
         if plan.remove_versions:
             plans.append(plan)
     for plan in kept:
@@ -1374,8 +1359,7 @@ def main() -> int:
                               help='remove archived versions (S3 and local) whose successor is a patch or minor '
                                    'version verified on S3; major predecessors stay')
     purge_parser.add_argument('--force', action='store_true',
-                              help="also versions an artefact's made_from or a facet result names (listed), and "
-                                   "datasets whose share_with lists sites that read them")
+                              help="also versions an artefact's made_from or a facet result names (listed)")
     purge_parser.add_argument('--catalog-prefix', default=None,
                               help="catalog prefix on S3 (default: the site's, ingest_watch.catalog_prefix else "
                                    "s3.prefix; '' = the bucket root)")

@@ -869,13 +869,9 @@ def _status_line(dataset: dict) -> str:
 
 
 def _held_by_line(dataset: dict) -> str:
-    """``data held by site <x>`` for a dataset copied from another site (its data are the owner's: no tool here
-    changes them), plus ``unavailable now (<reason>)`` when the data cannot be read at the moment. '' for a
-    dataset of this site that is available. Never names a bucket or an endpoint."""
+    """``unavailable now (<reason>)`` when the dataset's data cannot be read at the moment, else ''. Never names
+    a bucket or an endpoint."""
     parts = []
-    site = (dataset.get('served_from') or {}).get('site')
-    if site:
-        parts.append(f"data held by site {site} (copied metadata; changes to the data are made there)")
     if dataset.get('available') is False:
         parts.append(f"unavailable now ({dataset.get('unavailable_reason') or 'unknown'}); data tools answer 503 "
                      f"until the next catalogue scan finds it again")
@@ -1351,7 +1347,6 @@ def main() -> None:
                     ', '.join(row.get('diseases') or []),
                     f"{_count_text(row.get('n_cells'))} cells" if row.get('n_cells') else '',
                     'reanalysis' if row.get('designation') == 'reanalysis' else '',
-                    f"data held by site {row['served_from']['site']}" if (row.get('served_from') or {}).get('site') else '',
                     f"unavailable now ({row.get('unavailable_reason') or 'unknown'})" if row.get('available') is False else '') if part)
                 lines.append(f"  {row.get('db_id')}  {row.get('title')}  [{facts}]"
                              f"  found in: {', '.join(row.get('matched_in') or [])}")

@@ -240,8 +240,8 @@ class H5adMerger:
                  busy: Optional[Callable[[], Optional[str]]] = None, s3_endpoint: Optional[str] = None,
                  storage: Any = None):
         self.store_root = Path(store_root)
-        #: the site's named buckets (lib/storage.py); a collection in another bucket than the default one has
-        #: its keys there. None: every key in ``bucket`` below ``catalog_prefix`` (one bucket, as before)
+        #: the site's bucket (lib/storage.py), for the collection rule; every key is in ``bucket`` below
+        #: ``catalog_prefix`` (one site, one bucket since 2.55.0)
         self.storage = storage
         self.state_dir = Path(state_dir)
         self.journal_dir = self.state_dir / JOURNAL_DIR
@@ -273,18 +273,12 @@ class H5adMerger:
         return bool(self.window) and in_window(self.clock(), self.window)
 
     def _place(self, rel_dir: str) -> Tuple[str, str]:
-        """``(physical bucket, prefix)`` of the collection of ``rel_dir`` (store-relative): its named bucket, or
-        ``(bucket, catalog_prefix)`` for the default bucket and on a site with one bucket."""
-        if self.storage is not None and self.storage.enabled:
-            import storage as storage_module  # noqa: PLC0415
-            name = storage_module.bucket_of(self.store_root / rel_dir.split('/')[0], self.storage.default_name)
-            if name != self.storage.default_name:
-                bucket = self.storage.bucket(name)
-                return bucket.bucket, bucket.prefix
+        """``(bucket, catalog_prefix)``: every collection lives in the site's one bucket."""
         return self.bucket, self.catalog_prefix
 
     def _refusal(self, md: Path) -> Optional[str]:
-        """Why the merge may not change this dataset's data (a copy, or a collection in a read-only bucket)."""
+        """Why the merge may not change this dataset's data (a 2.54 copy, or a collection whose index.md names
+        another bucket)."""
         import storage as storage_module  # noqa: PLC0415
         if self.storage is None:
             return storage_module.copy_refusal(md)

@@ -1,167 +1,26 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["boto3", "pyyaml"]
+# dependencies = []
 # ///
-"""ant-share: copy a dataset's metadata from another site (doc/DESIGN_multi_bucket.md, doc/DEPLOY_CONTAINERS.md
-"Sharing a dataset with another site").
+"""ant-share: removed in 2.55.0.
 
-The owner site lists the sites that may copy a dataset in ``share_with`` (its ``.md``, or the collection's
-``index.md``). This site copies the dataset's ``.md`` and ``.h5ad.mus`` (and ``index.md`` for a new collection)
-from a checkout of the owner's repo into its own repo and adds a ``source:`` block. The data stay in the owner's
-bucket and are read with this site's read key. Nothing is refreshed automatically.
-
-Input: this site's config (``storage:`` with the owner's bucket, mode ro) and h5adstore, a checkout of the
-owner's store. Output: files in this site's store and one git commit by path (no caveat, no version bump).
-
-Usage::
-
-    ant share copy GROUP_ID/FILE_ID --from <owner store> [--site OWNER] [--dry-run] [--no-commit]
-    ant share copy --update GROUP_ID/FILE_ID --from <owner store> [--replace] [--dry-run] [--no-commit]
-    ant share status [--offline] [--write-status [PATH]]
-
-``copy --update`` shows the diff, keeps this site's presentation fields (title, description, caveats, api,
-top_cat, default layer) unless ``--replace`` is given, takes a new ``bucket:`` from the owner and keeps a
-stricter ``access``. ``status`` lists the copies with the reader's problems and the deviations from the owner's
-files in the bucket. ``--write-status`` also writes them as JSON (atomically) for ant-serve on a site whose
-containers hold no S3 key (default path ``share_status_file``, ``<state_dir>/share_status.json``; doc/
-DEPLOY_CONTAINERS.md "Keyless containers"). Exit 1 on a refused copy or a problem.
+Datasets copied between sites (a ``source:`` block in the reader's ``.md``, data read from the owner's bucket)
+were removed with the multi-bucket setup: a site has one bucket and serves only its own datasets. This stub
+says so and exits 2, so an old cron line fails loudly instead of doing nothing.
 """
 from __future__ import annotations
 
-import argparse
 import sys
-from pathlib import Path
-from typing import Any, List, Optional
 
-_SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(_SCRIPT_DIR.parent.parent / 'lib'))
-
-import config  # noqa: E402
-import share  # noqa: E402
-import storage  # noqa: E402
+REMOVED = ("ant share was removed in 2.55.0 (one site, one bucket): copies of another site's dataset are no "
+           "longer served; copy the data into this site's own bucket as an own dataset "
+           "(doc/DEPLOY_CONTAINERS.md, \"Upgrading to 2.55.0\")")
 
 
-def _site(args: argparse.Namespace) -> storage.Storage:
-    cfg = config.get_config()
-    store = Path(args.data_folder) if args.data_folder else config.get_data_folder(cfg)
-    return storage.from_config(cfg, store)
-
-
-def _client(site_storage: storage.Storage) -> Any:
-    """The read client over every named bucket, with short timeouts; a seam for tests."""
-    return storage.router(site_storage, client_factory=storage.probe_client)
-
-
-def cmd_copy(args: argparse.Namespace) -> int:
-    site_storage = _site(args)
-    reader_store = site_storage.store
-    if reader_store is None or not reader_store.is_dir():
-        print(f'ERROR: no store at {reader_store}', file=sys.stderr)
-        return 2
-    if not site_storage.site:
-        print('ERROR: this site has no name (site.name in site.yaml)', file=sys.stderr)
-        return 2
-    owner_store = Path(args.owner_store)
-    if not owner_store.is_dir():
-        print(f'ERROR: no owner store at {owner_store}', file=sys.stderr)
-        return 2
-    try:
-        plan = share.plan_copy(db_id=args.db_id, owner_store=owner_store, reader_store=reader_store,
-                               reader_site=site_storage.site, storage=site_storage, client=_client(site_storage),
-                               owner_site=args.site or '', update=args.update, replace=args.replace)
-    except share.ShareError as exc:
-        print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
-    for warning in plan.warnings:
-        print(f'WARNING: {warning}')
-    if not plan.ok:
-        for problem in plan.problems:
-            print(f'REFUSED: {problem}', file=sys.stderr)
-        return 1
-    verb = 'update' if plan.update else 'copy'
-    print(f'{verb} {plan.db_id} from site {plan.owner_site} (bucket {plan.bucket}): '
-          + ', '.join(sorted(plan.files)))
-    if plan.update:
-        print(plan.diff() or '(no change)')
-    if args.dry_run:
-        print('Dry run: nothing written.')
-        return 0
-    written = share.apply_plan(plan, reader_store)
-    if args.no_commit:
-        print(f'{len(written)} file(s) written, not committed')
-        return 0
-    message = (f'{"Update" if plan.update else "Copy"} {plan.db_id} from site {plan.owner_site} '
-               f'(bucket {plan.bucket})')
-    problem = share.commit_paths(reader_store, written, message)
-    if problem:
-        print(f'WARNING: {problem}', file=sys.stderr)
-        return 1
-    print(f'{len(written)} file(s) written and committed')
-    return 0
-
-
-def cmd_status(args: argparse.Namespace) -> int:
-    site_storage = _site(args)
-    store = site_storage.store
-    if store is None or not store.is_dir():
-        print(f'ERROR: no store at {store}', file=sys.stderr)
-        return 2
-    if args.write_status is not None and args.offline:
-        print('ERROR: --write-status needs the probe; leave out --offline', file=sys.stderr)
-        return 2
-    rows = share.copy_status(store, site_storage, None if args.offline else _client(site_storage))
-    if args.write_status is not None:
-        target = Path(args.write_status) if args.write_status else share.status_file_path()
-        try:
-            share.write_status_file(target, rows, site_storage.site)
-        except OSError as exc:
-            print(f'ERROR: cannot write {target}: {exc}', file=sys.stderr)
-            return 2
-        print(f'Status of {len(rows)} copied dataset(s) written to {target}')
-    if not rows:
-        print('No copied datasets.')
-        return 0
-    trouble = 0
-    for row in rows:
-        source = row.source
-        state = 'not checked' if row.probe is None else ('available' if row.probe.ok else f'UNAVAILABLE ({row.probe.status})')
-        print(f"{source.get('db_id', row.rel_md)}  from {source.get('site', '?')} (bucket {source.get('bucket', '?')}, "
-              f"copied {source.get('copied', '?')})  {state}")
-        for problem in row.problems:
-            print(f'  PROBLEM  {problem}')
-        for deviation in row.deviations:
-            print(f'  WARNING  [{deviation.code}] {deviation.message}')
-        if row.probe is not None and not row.probe.ok:
-            print(f'  WARNING  {row.probe.detail}')
-        trouble += bool(row.problems)
-    return 1 if trouble else 0
-
-
-def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog='ant-share', description=__doc__.split('\n\n')[0],
-                                     formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    parser.add_argument('--data-folder', default=None, help='this site\'s h5adstore (default: the configured one)')
-    commands = parser.add_subparsers(dest='command', required=True)
-    copy = commands.add_parser('copy', help='copy a dataset\'s metadata from the owner site (or update a copy)')
-    copy.add_argument('db_id', help='the dataset\'s db_id at the owner site (GROUP_ID/FILE_ID)')
-    copy.add_argument('--from', dest='owner_store', required=True, help='a checkout of the owner\'s h5adstore')
-    copy.add_argument('--site', default=None, help='the owner site\'s name (default: the writer in its bucket marker)')
-    copy.add_argument('--update', action='store_true', help='copy again over an earlier copy and show the diff')
-    copy.add_argument('--replace', action='store_true', help='with --update: also replace the presentation fields')
-    copy.add_argument('--dry-run', action='store_true', help='plan and print, write nothing')
-    copy.add_argument('--no-commit', action='store_true', help='write the files but do not commit them')
-    status = commands.add_parser('status', help='the copied datasets and their deviations')
-    status.add_argument('--offline', action='store_true', help='do not read the owner\'s bucket')
-    status.add_argument('--write-status', nargs='?', const='', default=None, metavar='PATH',
-                        help='also write the statuses as JSON for ant-serve (default: share_status_file, '
-                             '<state_dir>/share_status.json)')
-    args = parser.parse_args(argv)
-    try:
-        return {'copy': cmd_copy, 'status': cmd_status}[args.command](args)
-    except config.ConfigError as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
+def main(argv=None) -> int:
+    print(f'ERROR: {REMOVED}', file=sys.stderr)
+    return 2
 
 
 if __name__ == '__main__':

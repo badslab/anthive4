@@ -2,8 +2,8 @@
 
 A ``bin/<domain>/ant-*`` tool runs on a host through its own uv environment, built from its header. The test
 interpreter has every package of the image lock, so a lib module that a tool reaches lazily and that needs a
-package the header leaves out passes every in-process test and crashes on the host (2.54.1: ``ant share copy``
-reached ``dataset_deposit`` -> ``ingest_pipeline`` -> ``ingest_md_fill`` -> ``import numpy``).
+package the header leaves out passes every in-process test and crashes on the host (2.54.1: the removed
+``ant share copy`` reached ``dataset_deposit`` -> ``ingest_pipeline`` -> ``ingest_md_fill`` -> ``import numpy``).
 
 :func:`run_scenario` starts ``python -m script_import_closure <scenario> <world>`` with ``PYTHONPATH=lib:tests``.
 The child imports the header's packages (their own imports are allowed with them), then installs a meta path
@@ -224,24 +224,12 @@ def _main_exit(call) -> int:
     return int(result or 0)
 
 
-def scenario_ant_share(world: Path, finder: _HeaderOnly) -> Dict[str, Any]:
-    """``ant share copy --dry-run``, ``copy --no-commit``, ``status``, ``status --write-status``."""
-    tool = load_tool(REPO / 'bin/ops/ant-share', 'ant_share_closure')
-    client = DiskS3(world / 's3')
-    tool._client = lambda site_storage, probing=False: client
-    owner = str(world / 'owner')
-    return {'copy_dry_run': tool.main(['copy', 'PG/DS', '--from', owner, '--dry-run']),
-            'copy': tool.main(['copy', 'PG/DS', '--from', owner, '--no-commit']),
-            'status': tool.main(['status']),
-            'write_status': tool.main(['status', '--write-status', str(world / 'share_status.json')])}
-
-
 def scenario_ant_sync(world: Path, finder: _HeaderOnly) -> Dict[str, Any]:
-    """``ant sync pull --include-copies --include-duckdb --no-library --no-artefacts``, then the same again."""
+    """``ant sync pull --include-duckdb --no-library --no-artefacts``, then the same again."""
     tool = load_tool(REPO / 'bin/ops/ant-sync', 'ant_sync_closure')
     client = DiskS3(world / 's3')
     tool._s3_client = lambda s3_cfg: client
-    argv = ['ant-sync', 'pull', '--include-copies', '--include-duckdb', '--no-library', '--no-artefacts']
+    argv = ['ant-sync', 'pull', '--include-duckdb', '--no-library', '--no-artefacts']
     results = {}
     for name in ('pull', 'pull_again'):
         sys.argv = argv
@@ -250,24 +238,23 @@ def scenario_ant_sync(world: Path, finder: _HeaderOnly) -> Dict[str, Any]:
 
 
 def scenario_ant_storage(world: Path, finder: _HeaderOnly) -> Dict[str, Any]:
-    """``ant storage status`` and ``check``."""
+    """``ant storage check`` and ``unstamp --dry-run``."""
     tool = load_tool(REPO / 'bin/ops/ant-storage', 'ant_storage_closure')
     client = DiskS3(world / 's3')
-    tool._client = lambda site_storage, probing=False: client
-    return {'status': tool.main(['status']), 'check': tool.main(['check'])}
+    tool._client = lambda site_storage: client
+    return {'check': tool.main(['check']), 'unstamp': tool.main(['unstamp', '--dry-run'])}
 
 
 def scenario_ant_stack(world: Path, finder: _HeaderOnly) -> Dict[str, Any]:
-    """``copied_dataset_check`` of a keyless site (reads the host's share status file)."""
+    """``copied_dataset_check`` of a keyless site (a 2.54 copy in the store)."""
     tool = load_tool(REPO / 'bin/ops/ant-stack', 'ant_stack_closure')
-    site = {'_h5adstore': world / 'reader', '_state': world / 'state', '_storage': None,
+    site = {'_h5adstore': world / 'store', '_state': world / 'state', '_storage': None,
             's3': {'enabled': False, 'api_access': 'none'}}
     problems = tool.copied_dataset_check(site)
     return {'ids': sorted({getattr(problem, 'id', '') for problem in problems})}
 
 
-SCENARIOS = {'ant-share': ('bin/ops/ant-share', scenario_ant_share),
-             'ant-sync': ('bin/ops/ant-sync', scenario_ant_sync),
+SCENARIOS = {'ant-sync': ('bin/ops/ant-sync', scenario_ant_sync),
              'ant-storage': ('bin/ops/ant-storage', scenario_ant_storage),
              'ant-stack': ('bin/ops/ant-stack', scenario_ant_stack)}
 
@@ -276,7 +263,7 @@ def run_scenario(name: str, world: Path, config_path: Path, timeout: float = 300
     """Run one scenario in a child interpreter (the test interpreter, with only the header's packages allowed)."""
     env = {**os.environ, 'ANTHIVE_CONFIG': str(config_path), 'PYTHONPATH': f'{REPO / "lib"}:{REPO / "tests"}',
            'PYTHONUNBUFFERED': '1'}
-    for key in ('ANTHIVE_H5ADSTORE', 'ANTHIVE_STATE_DIR', 'ANTHIVE_SHARE_STATUS_FILE', 'ANTHIVE_API_URL'):
+    for key in ('ANTHIVE_H5ADSTORE', 'ANTHIVE_STATE_DIR', 'ANTHIVE_API_URL'):
         env.pop(key, None)
     proc = subprocess.run([sys.executable, '-m', 'script_import_closure', name, str(world)], env=env,
                           cwd=str(world), capture_output=True, text=True, timeout=timeout)

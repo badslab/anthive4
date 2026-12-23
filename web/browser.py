@@ -1263,66 +1263,29 @@ TIER_TIPS = {
 PI_TIP = 'The PI whose lab owns this data and answers for it on this site.'
 PI_UNKNOWN_TIP = ('No PI is recorded for this data yet. Ask the site admin before you use it outside this site.')
 
-# Multi-bucket sites (doc/DESIGN_multi_bucket.md): `served_from` ({'site': ...}) is present only on a dataset copied
-# from another site; `available` is absent for true; `unavailable_reason` is missing, unreachable or forbidden.
+# A dataset whose data files cannot be read: `available` is absent for true; `unavailable_reason` is missing,
+# unreachable or forbidden.
 UNAVAILABLE_TEXT = {
     'missing': 'The data files of this dataset were not found where they should be.',
     'unreachable': 'The storage that holds the data files of this dataset cannot be reached right now.',
     'forbidden': 'This site is not allowed to read the data files of this dataset.',
 }
 UNAVAILABLE_FALLBACK = 'The data files of this dataset cannot be read right now.'
-DEVIATION_TEXT = {code: Markup(text) for code, text in {
-    'source_data_changed': 'The owning site changed the data after this copy was made, so you may be looking at '
-                           'older data. Copy again with <code>ant share copy --update</code> if you want the current data.',
-    'source_terms_changed': 'The owning site changed the terms this dataset is held under (agreement, owner, licence '
-                            'or access). Check them, and copy again with <code>ant share copy --update</code> if you want its terms.',
-    'source_annotation_differs': 'The annotation here (organism, tissue, cell type and so on) differs from the '
-                                 "owning site's, possibly because it was edited here. For information only; copy "
-                                 "again with <code>ant share copy --update</code> if you want the owner's annotation.",
-}.items()}
-
-
-COPIED_SITE_TIP = ('The data of this dataset are held and maintained by site {site}. This site shows a copy of '
-                   'its description, so the dataset cannot be annotated or changed here.')
-
-
-def copied_from_site(db: Dict[str, Any]) -> str:
-    """The site that holds a copied dataset's data (`served_from.site`), '' for a dataset of this site."""
-    served_from = db.get('served_from')
-    return _status_text(served_from.get('site')) if isinstance(served_from, dict) else ''
-
-
 def copied_source(db: Dict[str, Any]) -> Dict[str, Any]:
-    """What the badges of one dataset need: the owning site, availability and the admin-only data location."""
-    site = copied_from_site(db)
+    """What the "unavailable" badge of one dataset needs: availability, the reason and its plain words."""
     available = db.get('available') is not False
     reason = _status_text(db.get('unavailable_reason')).lower() if not available else ''
-    location = db.get('data_location') if isinstance(db.get('data_location'), dict) else None
     return {
-        'site': site,
-        'site_tip': COPIED_SITE_TIP.format(site=site) if site else '',
         'available': available,
         'unavailable_reason': reason,
         'unavailable_tip': UNAVAILABLE_TEXT.get(reason, UNAVAILABLE_FALLBACK) if not available else '',
-        'location': ({
-            'bucket': _status_text(location.get('bucket')),
-            'mode': _status_text(location.get('mode')),
-            'deviations': [{'code': code, 'text': DEVIATION_TEXT.get(code) or str(code)}
-                           for code in (location.get('source_deviations') or [])],
-        } if location else None),
     }
 
 
 def collection_source(status: Dict[str, Any]) -> Dict[str, Any]:
-    """What the quiet badges of a collection card need, from ``collection_status``: one "from <site>" badge (several
-    owning sites read "from 2 sites") when any dataset is a copy, and the number of unreadable datasets."""
-    sites = status.get('copied_sites') or []
-    label = sites[0] if len(sites) == 1 else (f'{len(sites)} sites' if sites else '')
+    """What the quiet badge of a collection card needs, from ``collection_status``: the number of unreadable
+    datasets."""
     return {
-        'site': label,
-        'site_tip': ('Some datasets of this collection are held and maintained by ' + (
-            f'site {sites[0]}' if len(sites) == 1 else 'other sites') + '. This site shows a copy of their description, '
-            'so those datasets cannot be annotated or changed here.') if sites else '',
         'n_unavailable': int(status.get('n_unavailable') or 0),
         'unavailable_tip': ('The data files of some datasets in this collection cannot be read at the moment. '
                             'They stay listed, with their description and caveats.'),
@@ -1443,13 +1406,11 @@ def collection_status(dbs: List[Dict[str, Any]]) -> Dict[str, Any]:
         'owners': owners,
         'pis': [{'label': '' if item['label'] == STATUS_NOT_SET else item['label'], 'n': item['n']}
                 for item in owners],
-        'copied_sites': sorted({site for site in (copied_from_site(db) for db in dbs) if site}),
         'n_unavailable': sum(1 for db in dbs if db.get('available') is False),
     }
 
 
 templates.env.globals['collection_source'] = collection_source
-templates.env.globals['copied_site_tip'] = COPIED_SITE_TIP
 templates.env.filters['agreement_label'] = agreement_label
 templates.env.filters['owner_label'] = owner_label
 templates.env.filters['visibility_word'] = visibility_word
@@ -5656,8 +5617,6 @@ def _view_db_map(api_url: str) -> Dict[str, Dict[str, Any]]:
             # access tier badge and PI of the dataset rows (antViews.dsName, window.antTier)
             'tier': dataset_tier(db),
             'pi': owner_label(db.get('owner')),
-            # "from <site>" badge for a copied dataset ('' on this site's own datasets)
-            'from_site': copied_from_site(db),
         }
     return result
 

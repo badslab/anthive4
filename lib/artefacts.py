@@ -1078,14 +1078,10 @@ class ArtefactService:
     """
 
     def __init__(self, store_root: Path, settings: Mapping[str, Any],
-                 s3_factory: Optional[Callable[[], Any]] = None, clock: Callable[[], float] = time.time,
-                 locate: Optional[Callable[[str], Tuple[str, str]]] = None):
+                 s3_factory: Optional[Callable[[], Any]] = None, clock: Callable[[], float] = time.time):
         self.store_root = Path(store_root)
         self.settings = dict(settings)
         self.s3_factory = s3_factory
-        #: store path -> (physical bucket, key) on a site with named buckets (lib/storage.py); None: every file
-        #: is ``<catalog_prefix><path>`` in ``settings['bucket']``
-        self.locate = locate
         self._s3 = None
         self._s3_lock = threading.Lock()
         self.verifier = LocalVerifier()
@@ -1106,10 +1102,7 @@ class ArtefactService:
         return self.object_place(rel)[1]
 
     def object_place(self, rel: PurePosixPath) -> Tuple[str, str]:
-        """``(physical bucket, key)`` of a store path: its collection's named bucket, or the configured bucket
-        below ``catalog_prefix``."""
-        if self.locate is not None:
-            return self.locate(str(rel))
+        """``(bucket, key)`` of a store path: the site's bucket, below ``catalog_prefix``."""
         return str(self.settings.get('bucket') or ''), s3_key(str(self.settings.get('catalog_prefix') or ''), rel)
 
     # lookups ---------------------------------------------------------------

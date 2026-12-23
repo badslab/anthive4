@@ -369,8 +369,8 @@ def search_datasets(databases: Sequence[Mapping[str, Any]], words: Sequence[str]
 
 
 def dataset_row(db: Mapping[str, Any]) -> Dict[str, Any]:
-    """The few fields a result list shows for a dataset, with ``served_from`` (copied datasets), ``available`` and
-    ``unavailable_reason`` (unreadable ones) so a list can badge them. Public fields only."""
+    """The few fields a result list shows for a dataset, with ``available`` and ``unavailable_reason`` (unreadable
+    ones) so a list can badge them. Public fields only."""
     collection = db.get('collection') or {}
     db_id = str(db.get('id') or '')
     group_id = str(db.get('group_id') or db_id.split('/')[0])
@@ -391,8 +391,6 @@ def dataset_row(db: Mapping[str, Any]) -> Dict[str, Any]:
         'access_tier': db.get('access_tier'),
         'owner': db.get('owner'),
     }
-    if db.get('served_from'):
-        row['served_from'] = db['served_from']
     row['available'] = db.get('available', True) is not False
     if not row['available']:
         row['unavailable_reason'] = db.get('unavailable_reason')

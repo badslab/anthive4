@@ -1,5 +1,5 @@
 """ant-stack and the CA certificates of S3 servers with their own CA (``s3.ca_bundle``,
-``storage.buckets.<name>.ca_bundle``, ``datasets.central_watcher.ca_bundle`` in site.yaml; host paths).
+the deprecated ``storage.buckets.<name>.ca_bundle``, ``datasets.central_watcher.ca_bundle`` in site.yaml; host paths).
 
 Each distinct file is bound read-only at ``/run/anthive/ca/<block>.crt`` into exactly the services whose rendered
 config names that block, the rendered configs carry that container path (the host-side watcher keeps the host
@@ -33,8 +33,7 @@ def _site(ant_stack, tmp_path, **overrides):
     ant_stack.ensure_secrets(site)
     _keys(site['_state'], s3_access_key_id='RW', s3_secret_access_key='RW-SECRET',
           s3_read_access_key_id='RO', s3_read_secret_access_key='RO-SECRET',
-          s3_hetzner_access_key_id='H', s3_hetzner_secret_access_key='H-SECRET',
-          s3_hetzner_read_access_key_id='HR', s3_hetzner_read_secret_access_key='HR-SECRET',
+          s3_foam_access_key_id='F', s3_foam_secret_access_key='F-SECRET',
           s3_foam_read_access_key_id='FR', s3_foam_read_secret_access_key='FR-SECRET')
     return site
 
@@ -83,9 +82,9 @@ def test_without_a_ca_nothing_changes(ant_stack, tmp_path):
     assert ant_stack._check_ca_bundles(site) == []
 
 
-STORAGE = {'default_bucket': 'hetzner', 'buckets': {
-    'hetzner': {'endpoint': 'fsn1.example.com', 'bucket': 'anthive-public', 'region': 'fsn1'},
-    'foam': {'endpoint': 'https://foam.example.org:3900', 'bucket': 'lab', 'mode': 'ro', 'use_path_style': True},
+# A deprecated 2.54 storage: block with its one bucket (read as the site's bucket since 2.55.0).
+STORAGE = {'default_bucket': 'foam', 'buckets': {
+    'foam': {'endpoint': 'https://foam.example.org:3900', 'bucket': 'lab', 'use_path_style': True},
 }}
 
 
@@ -95,29 +94,17 @@ def _storage(pem, **foam):
     return block
 
 
-def test_a_bucket_ca_reaches_only_that_bucket(ant_stack, tmp_path, pem):
+def test_the_ca_of_a_deprecated_storage_bucket_is_the_site_ca_and_bound_once(ant_stack, tmp_path, pem):
     site = _site(ant_stack, tmp_path, storage=_storage(pem), s3={'api_access': 'read'})
     stack, configs = _configs(ant_stack, site)
+    target = '/run/anthive/ca/bucket-foam.crt'
     for role in ('api', 'ingest'):
-        buckets = configs[role]['storage']['buckets']
-        assert buckets['foam']['ca_bundle'] == '/run/anthive/ca/bucket-foam.crt'
-        assert 'ca_bundle' not in buckets['hetzner']
-        assert 'ca_bundle' not in configs[role]['s3']                # the default bucket names none
+        assert configs[role]['storage']['buckets']['foam']['ca_bundle'] == target
+        assert configs[role]['s3']['ca_bundle'] == target
     services = _compose(stack)
-    assert list(_ca_binds(services['api'])) == ['/run/anthive/ca/bucket-foam.crt']
-    assert list(_ca_binds(services['ingest'])) == ['/run/anthive/ca/bucket-foam.crt']
+    assert list(_ca_binds(services['api'])) == [target]
+    assert list(_ca_binds(services['ingest'])) == [target]
     assert _ca_binds(services['web']) == {} and _ca_binds(services['mcp']) == {}
-
-
-def test_one_file_for_two_blocks_is_bound_once(ant_stack, tmp_path, pem):
-    block = _storage(pem)
-    block['buckets']['hetzner']['ca_bundle'] = str(pem)
-    site = _site(ant_stack, tmp_path, storage=block)
-    stack, configs = _configs(ant_stack, site)
-    buckets = configs['ingest']['storage']['buckets']
-    assert buckets['foam']['ca_bundle'] == buckets['hetzner']['ca_bundle'] == '/run/anthive/ca/bucket-foam.crt'
-    assert configs['ingest']['s3']['ca_bundle'] == '/run/anthive/ca/bucket-foam.crt'
-    assert len(_ca_binds(_compose(stack)['ingest'])) == 1
 
 
 def test_a_new_certificate_changes_the_config_digest_of_the_services_that_read_it(ant_stack, tmp_path, pem):
@@ -157,7 +144,7 @@ def test_a_relative_ca_path_is_refused(ant_stack, tmp_path):
 
 def test_an_s3_ca_that_disagrees_with_the_default_bucket_is_refused(ant_stack, tmp_path, pem):
     with pytest.raises(ant_stack.SiteError, match='storage_conflicts_s3'):
-        ant_stack.load_site(_write_site(tmp_path, storage=_storage(pem), s3={'ca_bundle': str(pem)}))
+        ant_stack.load_site(_write_site(tmp_path, storage=_storage(pem), s3={'ca_bundle': str(pem) + '.other'}))
 
 
 def test_verify_is_not_a_site_yaml_key(ant_stack, tmp_path):
@@ -223,7 +210,7 @@ def test_the_marker_probe_uses_the_host_path(ant_stack, tmp_path, pem, monkeypat
         return Client()
     monkeypatch.setattr(ant_stack, 'MARKER_PROBE_CLIENT', factory)
     ant_stack.bucket_marker_check(site)
-    assert seen == {'anthive-public': None, 'lab': str(pem)}
+    assert seen == {'lab': str(pem)}
 
 
 def test_the_real_probe_client_gets_verify(ant_stack, tmp_path, pem, monkeypatch):

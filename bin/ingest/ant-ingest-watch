@@ -171,11 +171,8 @@ INGESTION_BLOCKS = 'ingest_watch.incoming_s3 (or datasets_deposit_s3, or s3)'
 def s3_clients(cfg: dict, settings: dict, s3_cfg: dict, store_root: Optional[Path] = None):
     """``(client, listing client, incoming bucket)``: one key pair, or a router over the data bucket's and the
     ingestion bucket's pairs (copies between them streamed, ``copy_mode``). The ingestion bucket and its pair
-    come from ``datasets_deposit_s3`` (``ingest_watch.incoming_s3`` overrides; ``config.get_ingestion_s3``).
-    On a site with named buckets (``storage:``) the router covers every named bucket with its own key pair,
-    and a write to a read-only one is refused before it is sent (lib/storage.py)."""
+    come from ``datasets_deposit_s3`` (``ingest_watch.incoming_s3`` overrides; ``config.get_ingestion_s3``)."""
     from s3_router import BucketRouter  # noqa: PLC0415
-    import storage as storage_lib  # noqa: PLC0415
 
     try:
         ingestion = config.get_ingestion_s3(cfg)
@@ -183,24 +180,6 @@ def s3_clients(cfg: dict, settings: dict, s3_cfg: dict, store_root: Optional[Pat
         sys.exit(str(exc))
     incoming = ({field: ingestion[field] for field in config.INCOMING_S3_FIELDS}
                 if ingestion['own_pair'] else None)
-    site_storage = storage_lib.from_config(cfg, store_root)
-    if not site_storage.legacy:
-        bucket = (incoming or {}).get('bucket') or ingestion['bucket'] or s3_cfg['bucket']
-        extra = {}
-        extra_list = {}
-        if bucket not in site_storage.physical_buckets():
-            pair, where = (incoming, INGESTION_BLOCKS) if incoming else (s3_cfg, 's3')
-            extra[bucket] = s3_client(pair, where=where)
-            extra_list[bucket] = s3_client(pair, LIST_RETRIES, LIST_TIMEOUTS, where=where)
-        log(f'named buckets {", ".join(sorted(site_storage.buckets))}; ingestion bucket {bucket}; '
-            f'copies: {settings["copy_mode"]}')
-        return (storage_lib.router(site_storage, lambda named: s3_client(named.s3_block(), where=named.where),
-                                   extra, settings['copy_mode']),
-                storage_lib.router(site_storage,
-                                   lambda named: s3_client(named.s3_block(), LIST_RETRIES, LIST_TIMEOUTS,
-                                                           where=named.where),
-                                   extra_list, settings['copy_mode']),
-                bucket)
     main, lister = s3_client(s3_cfg), s3_client(s3_cfg, LIST_RETRIES, LIST_TIMEOUTS)
     if incoming is None:
         bucket = ingestion['bucket'] or s3_cfg['bucket']

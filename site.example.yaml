@@ -297,17 +297,15 @@ s3:
   endpoint: null     # e.g. s3.example.org (https:// is assumed; a full URL such as http://127.0.0.1:9000 works too)
   region: null       # e.g. example-region
   bucket: null       # e.g. example-bucket
-  # Leave "": a site uses its bucket from the root, and every site has a physical bucket of its own
-  # (decided 2026-12-20). A non-empty prefix still works on a site without storage: (everything the site
-  # writes then goes below it), but such a site cannot add a storage: block before its objects move to the
-  # root of a bucket of its own. doc/DEPLOY_CONTAINERS.md, "Buckets".
+  # Leave "": a site uses its bucket from the root, and every site has a physical bucket of its own.
+  # A non-empty prefix still works (everything the site writes then goes below it).
+  # doc/DEPLOY_CONTAINERS.md, "Buckets".
   prefix: ""
   use_path_style: false
   # A server whose certificate is signed by its own CA (a lab's S3 server): the absolute host path of that CA
   # certificate (PEM). ant-stack binds it read-only into the containers whose config uses this block
   # (/run/anthive/ca/s3.crt) and only those clients verify against it; every other block keeps the system
   # trust store. null: the system trust store. There is no setting that turns verification off.
-  # With storage: set, name it on the bucket instead (storage.buckets.<name>.ca_bundle).
   ca_bundle: null
   # Keys: <state_dir>/secrets/s3_access_key_id and s3_secret_access_key.
   # Only the ingest container and host-side sync (publish-library) get them.
@@ -320,46 +318,10 @@ s3:
   #   write  the api gets the read-write keys (only for library.s3_autopush)
   api_access: none
 
-# Named buckets (doc/DEPLOY_CONTAINERS.md "Buckets", doc/DESIGN_multi_bucket.md). Leave this out for one
-# bucket: the s3 block above is then the site's one bucket (named "home"). With storage: set, the s3 block
-# keeps only enabled and api_access; the default bucket gives the location. Each collection says in its
-# index.md which bucket holds its data (bucket: <name>, else the default bucket). Keys per bucket go in
-# <state_dir>/secrets/s3_<name>_access_key_id and s3_<name>_secret_access_key (the read-only pair for
-# api_access read: s3_<name>_read_access_key_id and s3_<name>_read_secret_access_key); the default bucket
-# falls back to the s3_* files above. mode ro: this site never writes there. Before a site writes to a
-# bucket, run `ant-stack ingest -- ant storage init-bucket <name>` once on the site that writes it.
-# To show a dataset another site holds, name that site's bucket with mode: ro (a read pair in the secrets)
-# and copy the dataset's metadata with `ant share copy` (doc/DEPLOY_CONTAINERS.md "Sharing a dataset with
-# another site"); the owner lists this site in share_with in the dataset's .md. A site with copies needs
-# s3.api_access: read and a read pair for every bucket of the site (its own default bucket too); without
-# api_access read a copy is listed as unavailable. A bucket entry may set use_path_style: true (MinIO and
-# similar), an http:// endpoint and ca_bundle: the absolute host path of the CA certificate (PEM) of a server
-# with its own CA (bound read-only at /run/anthive/ca/bucket-<name>.crt into the containers that use the
-# bucket; only that bucket's clients verify against it, so it can sit next to a bucket with a public CA). Every named bucket is a physical bucket of its own, used from its root:
-# `check` and `up` refuse a prefix (bucket_prefix_not_allowed) and two names for one physical bucket at one
-# endpoint (bucket_shared_physical). A site whose containers hold no S3 key leaves storage: out, sets
-# s3.enabled: false and names its buckets in a host-side anthive.yaml (doc/DEPLOY_CONTAINERS.md "Keyless
-# containers (host-side sync)"); it runs `ant storage` and `ant share` on the host with that config, never
-# through `ant-stack ingest`.
-# storage:
-#   default_bucket: lab
-#   buckets:
-#     lab:
-#       endpoint: s3.example.org
-#       region: example-region
-#       bucket: example-lab-bucket
-#       mode: rw
-#       holds: any          # optional: any (default), open, restricted or public; `check` warns when a
-#                           # dataset's agreement or access does not fit (a check, never a placement rule)
-#     partner:
-#       endpoint: s3.example.org
-#       bucket: example-partner-bucket
-#       mode: ro
-#     inhouse:
-#       endpoint: https://s3.lab.example.org:3900
-#       bucket: example-inhouse-bucket
-#       use_path_style: true
-#       ca_bundle: /etc/anthive/lab-ca.crt   # the CA of that server; the other buckets keep the system store
+# storage: (named buckets) was removed in 2.55.0: a site has one bucket, the s3 block above. A 2.54 site.yaml
+# whose storage: block names exactly one bucket still works and `check` prints the advice
+# storage_block_deprecated with the rewrite; several buckets, a read-only bucket or holds make `check` and `up`
+# refuse (storage_multi_bucket_removed). doc/DEPLOY_CONTAINERS.md, "Upgrading to 2.55.0".
 
 resources:
   server_threads: 8           # DuckDB threads per open dataset (ant-serve)

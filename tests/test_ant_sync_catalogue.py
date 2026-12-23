@@ -300,7 +300,7 @@ def test_pull_skips_a_copied_dataset_and_says_so(ant_sync, monkeypatch, tmp_path
     assert not {rel for rel in pulled if rel.startswith('G2/c.')}
     assert pulled & {'G1/a.duckdb', 'G1/a.h5ad'}
     out = capsys.readouterr().out
-    assert "SKIP G2/c: copied from another site; read from the owner's bucket, not pulled" in out
+    assert 'SKIP G2/c: a source: block (a 2.54 copy, not served since 2.55.0); not pulled.' in out
     assert 'not catalogued' not in out.split('SKIP G2/c')[1].split('\n')[0]
 
 

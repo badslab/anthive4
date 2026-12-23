@@ -480,8 +480,8 @@ class ArtefactPublisher:
         self.work_root = Path(work_root)
         self.s3 = s3
         self.bucket = bucket                       # the catalog (published artefacts)
-        #: the site's named buckets (lib/storage.py): the files of a dataset or collection go to the bucket of
-        #: its collection. None or a legacy config: every key in ``bucket`` (as before named buckets)
+        #: the site's bucket (lib/storage.py), for the collection rule; every key is in ``bucket`` (one site,
+        #: one bucket since 2.55.0)
         self.storage = storage
         #: where deposits arrive (the ingestion bucket of a central watcher, section 24); default the catalog's
         self.incoming_bucket = incoming_bucket or bucket
@@ -1301,39 +1301,18 @@ class ArtefactPublisher:
             if source_now is None or str(source_now.get('ETag', '')).strip('"') != obj.etag:
                 raise Stop('needs_decision', f'{name} changed in incoming during the copy')
 
-    # named buckets (doc/DESIGN_multi_bucket.md) ---------------------------------------------------------
-
-    def _multi(self) -> bool:
-        return self.storage is not None and self.storage.enabled and not self.storage.legacy
+    # the site's bucket ----------------------------------------------------------------------------------
 
     def _key(self, rel: PurePosixPath) -> str:
-        """The object key of a store-relative path: in its collection's bucket on a site with named buckets,
-        else below the catalog prefix."""
-        if self._multi():
-            location = self.storage.locate(str(rel))
-            if location is not None:
-                return location.key
+        """The object key of a store-relative path: below the catalog prefix of the site's bucket."""
         return artefacts.s3_key(self.catalog_prefix, rel)
 
     def _dataset_key(self, rel: str) -> str:
-        """The key of a dataset file (duckdb, DE sidecar): ``dataset_catalog_prefix`` on a site with one bucket."""
-        if self._multi():
-            return self._key(PurePosixPath(rel))
+        """The key of a dataset file (duckdb, DE sidecar): below ``dataset_catalog_prefix``."""
         return f'{self.dataset_catalog_prefix}{rel}'
 
     def _bucket_for(self, key: str) -> str:
-        """The physical bucket of a key this publisher built (the named bucket whose prefix it starts with and
-        whose collection it names); the catalog bucket otherwise (incoming keys, a legacy site)."""
-        if not self._multi():
-            return self.bucket
-        import storage as storage_module  # noqa: PLC0415
-        for bucket in sorted(self.storage.buckets.values(), key=lambda entry: -len(entry.prefix)):
-            if not key.startswith(bucket.prefix):
-                continue
-            collection = storage_module.collection_of(key[len(bucket.prefix):])
-            if collection and storage_module.bucket_of(self.store_root / collection,
-                                                       self.storage.default_name) == bucket.name:
-                return bucket.bucket
+        """The bucket of a key this publisher built: always the site's one bucket."""
         return self.bucket
 
     def _refuse_copied(self, db_id: str, md: Path) -> None:
