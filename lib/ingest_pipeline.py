@@ -2454,16 +2454,49 @@ class Pipeline:
             return
         code, head = self.runner.run('git rev-parse', ['git', '-C', store, 'rev-parse', 'HEAD'])
         outcome.git_commit = head.strip().splitlines()[-1] if code == 0 and head.strip() else None
-        if self.config.store_git_push:
-            self._push_store(outcome.warnings)
+        if self.config.store_git_push and self._push_store(outcome.warnings):
+            code, head = self.runner.run('git rev-parse', ['git', '-C', store, 'rev-parse', 'HEAD'])
+            if code == 0 and head.strip():                     # a rebase before the push gives it a new id
+                outcome.git_commit = head.strip().splitlines()[-1]
 
     def _push_store(self, warnings: List[str]) -> bool:
-        """``git push`` the store branch when the route's commit is the only unpushed one. True when pushed."""
+        """Bring the store branch up to its remote and ``git push`` it. True when pushed.
+
+        A commit made elsewhere (another curator, ``ant md`` on the site host) would make a plain push
+        non-fast-forward and block every later push, so the branch is fetched and, when behind, rebased onto
+        its upstream first. A rebase that fails (a dirty working tree, a conflict) is aborted and reported.
+        Only the watcher's own commits are pushed: when an unpushed commit of someone else is on the branch,
+        nothing is pushed (an admin decides). Earlier watcher commits whose push failed go along.
+        """
         store = self.config.store_root
-        code, ahead = self.runner.run('git rev-list', ['git', '-C', store, 'rev-list', '--count', '@{u}..HEAD'])
-        if code != 0 or ahead.strip().splitlines()[-1:] != ['1']:
-            warnings.append(f'store_git_push: not pushed, the store branch has other unpushed commits '
-                            f'or no upstream ({ahead.strip()[:80]})')
+        code, tail = self.runner.run('git fetch', ['git', '-C', store, 'fetch', '-q'])
+        if code != 0:
+            warnings.append(f'store_git_push: not pushed, git fetch failed ({tail.strip()[-200:]})')
+            return False
+        code, behind = self.runner.run('git rev-list', ['git', '-C', store, 'rev-list', '--count', 'HEAD..@{u}'])
+        if code != 0:
+            warnings.append(f'store_git_push: not pushed, the store branch has no upstream ({behind.strip()[:80]})')
+            return False
+        if (behind.strip().splitlines() or ['0'])[-1] not in ('', '0'):
+            name, _, email = self.config.git_identity.partition('<')
+            code, tail = self.runner.run('git rebase', ['git', '-C', store, '-c', f'user.name={name.strip()}',
+                                                        '-c', f'user.email={email.rstrip(">").strip()}',
+                                                        'rebase', '-q', '@{u}'])
+            if code != 0:
+                self.runner.run('git rebase --abort', ['git', '-C', store, 'rebase', '--abort'])
+                warnings.append(f'store_git_push: not pushed, the store branch is behind its remote and rebasing '
+                                f'onto it failed (a dirty working tree or a conflict); pull the store repository '
+                                f'by hand ({tail.strip()[-200:]})')
+                return False
+        code, authors = self.runner.run('git log', ['git', '-C', store, 'log', '--format=%ae', '@{u}..HEAD'])
+        if code != 0:
+            warnings.append(f'store_git_push: not pushed, git log failed ({authors.strip()[-200:]})')
+            return False
+        own = self.config.git_identity.partition('<')[2].rstrip('>').strip()
+        others = [email for email in authors.strip().splitlines() if email.strip() and email.strip() != own]
+        if others:
+            warnings.append(f'store_git_push: not pushed, the store branch has {len(others)} unpushed commit(s) '
+                            f'by someone else; push the store repository by hand')
             return False
         code, tail = self.runner.run('git push', ['git', '-C', store, 'push'])
         if code != 0:
@@ -2484,8 +2517,7 @@ class Pipeline:
 
         That is what a site on another host sees after its ``git pull`` (``served_elsewhere``). Returns
         ``(True, '')`` or ``(False, why)``. With ``commit`` (the route's own commit, on a later poll) and
-        ``store_git_push``, a push that failed before is tried once more, under the rule of the first push
-        (the route's commit is HEAD and the only unpushed commit).
+        ``store_git_push``, a push that failed before is tried once more, under the rules of ``_push_store``.
         """
         store = self.config.store_root
         if not (store / '.git').exists():
@@ -2506,10 +2538,8 @@ class Pipeline:
             return False, f'the store branch has no upstream ({ahead.strip()[:80]})'
         if ahead.strip().splitlines()[-1:] == ['0']:
             return True, ''
-        if commit and self.config.store_git_push:
-            code, head = self.runner.run('git rev-parse', ['git', '-C', store, 'rev-parse', 'HEAD'])
-            if code == 0 and head.strip().splitlines()[-1:] == [commit] and self._push_store([]):
-                return self.store_on_remote(paths)
+        if commit and self.config.store_git_push and self._push_store([]):
+            return self.store_on_remote(paths)
         return False, ("the store commit is not on the store repository's remote yet (store_git_push failed or "
                        "was refused); push the store repository and the next poll checks again")
 

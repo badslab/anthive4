@@ -60,7 +60,7 @@ class GitRunner(FakeRunner):
             return self.push_code, 'push output'
         if 'rev-list' in parts:
             self.commands.append(parts)
-            return 0, str(self.unpushed)
+            return 0, ('0' if 'HEAD..@{u}' in parts else str(self.unpushed))
         if 'diff' in parts and '--quiet' in parts:
             self.commands.append(parts)
             return (1 if self.dirty else 0), ''
@@ -377,13 +377,28 @@ def test_store_on_remote_with_a_real_repository(tmp_path):
     on_remote, why = pipeline.store_on_remote([md, mus])
     assert not on_remote and 'not committed' in why                     # untracked
     _git('add', 'G', cwd=store)
-    _git('commit', '-q', '-m', 'ingest', cwd=store)
+    _git('commit', '-q', '-m', 'by a curator', cwd=store)
     on_remote, why = pipeline.store_on_remote([md, mus])
     assert not on_remote and 'remote' in why                             # committed, not pushed
-    assert pipeline.store_on_remote([md, mus], commit='0' * 40)[0] is False   # not the route's commit: no push
     commit = _git('rev-parse', 'HEAD', cwd=store)
-    assert pipeline.store_on_remote([md, mus], commit=commit) == (True, '')   # the retry pushes its own commit
-    assert _git('rev-parse', 'HEAD', cwd=remote) == commit
+    assert pipeline.store_on_remote([md, mus], commit=commit)[0] is False     # someone else's commit: no push
+    _git('push', '-q', cwd=store)
+    other = tmp_path / 'other'                                           # a commit pushed from another clone
+    _git('clone', '-q', str(remote), str(other), cwd=tmp_path)
+    (other / 'NOTE').write_text('elsewhere\n')
+    _git('add', 'NOTE', cwd=other)
+    _git('commit', '-q', '-m', 'elsewhere', cwd=other)
+    _git('push', '-q', cwd=other)
+    mus.write_text('sha256=y\n')
+    _git('add', 'G', cwd=store)
+    subprocess.run(['git', 'commit', '-q', '-m', 'ingest'], cwd=store, check=True, capture_output=True,
+                   env={**os.environ, 'GIT_AUTHOR_NAME': 'anthive ingest-watch',
+                        'GIT_AUTHOR_EMAIL': 'noreply@anthive.local', 'GIT_COMMITTER_NAME': 't',
+                        'GIT_COMMITTER_EMAIL': 't@t'})
+    commit = _git('rev-parse', 'HEAD', cwd=store)
+    assert pipeline.store_on_remote([md, mus], commit=commit) == (True, '')   # rebased onto the remote, pushed
+    assert _git('rev-parse', 'HEAD', cwd=remote) == _git('rev-parse', 'HEAD', cwd=store)
+    assert (store / 'NOTE').exists()
     md.write_text('---\nid: MIC\nversion: 2\n---\n')
     on_remote, why = pipeline.store_on_remote([md, mus])
     assert not on_remote and 'changes not committed' in why

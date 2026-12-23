@@ -606,17 +606,58 @@ def test_ci_unchanged_deposit_commits_only_when_files_changed(tmp_path):
     assert sum('commit' in cmd for cmd in env.runner.commands) == commits      # nothing to commit: no commit
 
 
-def test_ci_push_only_when_nothing_else_is_unpushed(tmp_path):
+def _git_answers(answers):
+    """A runner wrapper: (code, output) for the git labels in ``answers``, the FakeRunner for the rest."""
+    def wrap(original):
+        return lambda label, cmd, cwd=None, timeout=None: answers[label] if label in answers \
+            else original(label, cmd, cwd, timeout)
+    return wrap
+
+
+def test_ci_no_push_while_someone_else_has_unpushed_commits(tmp_path):
     env = Env(tmp_path)
     (env.store / '.git').mkdir()
     env.pipeline.config.store_git_push = True
-    original = env.runner.run
-    env.runner.run = lambda label, cmd, cwd=None, timeout=None: (0, '3') if label == 'git rev-list' \
-        else original(label, cmd, cwd, timeout)
+    env.runner.run = _git_answers({'git log': (0, 'curator@example.org\nnoreply@anthive.local\n')})(env.runner.run)
     keys = env.deposit()
     env.poll_twice()
     assert not any('push' in cmd for cmd in env.runner.commands)
-    assert any('not pushed' in warning for warning in json.loads(env.row(keys['h5ad'])['warnings']))
+    assert any('by someone else' in warning for warning in json.loads(env.row(keys['h5ad'])['warnings']))
+
+
+def test_ci_earlier_watcher_commits_go_along_with_the_push(tmp_path):
+    env = Env(tmp_path)
+    (env.store / '.git').mkdir()
+    env.pipeline.config.store_git_push = True
+    env.runner.run = _git_answers({'git log': (0, 'noreply@anthive.local\nnoreply@anthive.local\n')})(env.runner.run)
+    env.deposit()
+    env.poll_twice()
+    assert any('push' in cmd for cmd in env.runner.commands)
+
+
+def test_ci_a_branch_behind_its_remote_is_rebased_before_the_push(tmp_path):
+    env = Env(tmp_path)
+    (env.store / '.git').mkdir()
+    env.pipeline.config.store_git_push = True
+    env.runner.run = _git_answers({'git rev-list': (0, '2')})(env.runner.run)
+    env.deposit()
+    env.poll_twice()
+    rebase = next(i for i, cmd in enumerate(env.runner.commands) if 'rebase' in cmd)
+    push = next(i for i, cmd in enumerate(env.runner.commands) if 'push' in cmd)
+    assert rebase < push
+
+
+def test_ci_a_failed_rebase_is_aborted_and_nothing_is_pushed(tmp_path):
+    env = Env(tmp_path)
+    (env.store / '.git').mkdir()
+    env.pipeline.config.store_git_push = True
+    env.runner.run = _git_answers({'git rev-list': (0, '2'),
+                                   'git rebase': (1, 'cannot rebase: You have unstaged changes.')})(env.runner.run)
+    keys = env.deposit()
+    env.poll_twice()
+    assert not any('push' in cmd for cmd in env.runner.commands)
+    assert any(cmd[-2:] == ['rebase', '--abort'] for cmd in env.runner.commands)
+    assert any('rebasing onto it failed' in warning for warning in json.loads(env.row(keys['h5ad'])['warnings']))
 
 
 def test_cj_approve_publishes_a_held_item_with_a_caveat(tmp_path):
