@@ -558,6 +558,7 @@ Run these from `/srv/anthive/anthive4`.
 | see what runs | `bin/ops/ant-stack ps` |
 | read logs | `bin/ops/ant-stack logs api` (or `web`, `mcp`, `caddy`, `authelia`, `accounts`) |
 | restart one part | `bin/ops/ant-stack restart api` (several: `restart api web mcp`) |
+| make the api list new or changed datasets | `bin/ops/ant-stack rescan` (a catalogue scan without a restart) |
 | change a setting | edit `site.yaml`, then `bin/ops/ant-stack check` and `bin/ops/ant-stack up` (see "After editing site.yaml") |
 | stop everything | `bin/ops/ant-stack down` (keeps data, users and settings) |
 | start again | `bin/ops/ant-stack up` |
@@ -1356,7 +1357,7 @@ timer"):
 PATH=<HOME>/.local/bin:/usr/local/bin:/usr/bin:/bin
 ANTHIVE_CONFIG=/etc/anthive-host/anthive.yaml
 
-17 * * * *  flock -n /tmp/anthive-sync.lock sh -c 'git -C /srv/anthive/h5adstore pull --ff-only -q; /srv/anthive/anthive4/bin/ops/ant-sync pull --no-library --include-duckdb --placed-marker /srv/anthive/state/sync-placed; if [ -e /srv/anthive/state/sync-placed ]; then /srv/anthive/anthive4/bin/ops/ant-stack --site /srv/anthive/site.yaml restart api && rm -f /srv/anthive/state/sync-placed; fi' >> /srv/anthive/logs/sync-pull.log 2>&1
+17 * * * *  flock -n /srv/anthive/state/sync.lock sh -c 'git -C /srv/anthive/h5adstore pull --ff-only -q && /srv/anthive/anthive4/bin/ops/ant-sync pull --no-library --include-duckdb --placed-marker /srv/anthive/state/sync-placed; if [ -e /srv/anthive/state/sync-placed ]; then /srv/anthive/anthive4/bin/ops/ant-stack --site /srv/anthive/site.yaml rescan && rm -f /srv/anthive/state/sync-placed; fi' >> /srv/anthive/logs/sync-pull.log 2>&1
 ```
 
 - **The rescan.** The pull cannot ask the api to rescan on a keyless site, and it prints
@@ -1365,15 +1366,20 @@ ANTHIVE_CONFIG=/etc/anthive-host/anthive.yaml
   which is a different problem from `skipped (ant-serve not reachable at <url>)`. The host could reach the api
   only through Caddy's tools listener, and a keyless site has none: `up` publishes it only for dataset deposits
   and artefacts, and both need S3 (`check` refuses them with S3 off, `deposits_need_s3` and
-  `artefacts_need_s3`). New and updated files are served only after a catalogue scan. So the job restarts the
-  api, which scans at start, but only when the pull placed something: `--placed-marker FILE` makes
-  `ant sync pull` write FILE when it placed, replaced or removed a served file and the api did not confirm a
-  rescan. The job restarts the api when the file is there and removes it after a successful restart, so a
-  failed restart is tried again next hour. Restarting every hour would also restart the api's cache warm-up
-  every hour. `ant-stack` needs `--site` here (or `ANTHIVE_SITE=/srv/anthive/site.yaml` in the crontab), because
-  cron starts in the home folder, and the run_as user needs access to Docker (membership of the `docker` group,
-  or a rootless Docker of that user), like every `ant-stack` command. Instead of a restart an admin can ask for
-  a catalogue scan by hand with `POST /api/admin/rescan` (signed in as an admin).
+  `artefacts_need_s3`). New and updated files are served only after a catalogue scan. So the job runs
+  `ant-stack rescan`, which asks the api for a scan from inside its container (the api trusts a host-local
+  caller there; no listener, no login, no key), but only when the pull placed something: `--placed-marker FILE`
+  makes `ant sync pull` write FILE when it placed, replaced or removed a served file and the api did not confirm
+  a rescan. The job removes the file after a successful rescan, so a failed one is tried again next hour. A
+  rescan takes about a minute for 150 datasets and keeps the caches; `ant-stack restart api` also scans (at
+  start) but restarts the cache warm-up, so keep it as the fallback. `ant-stack` needs `--site` here (or
+  `ANTHIVE_SITE=/srv/anthive/site.yaml` in the crontab), because cron starts in the home folder, and the run_as
+  user needs access to Docker (membership of the `docker` group, or a rootless Docker of that user), like every
+  `ant-stack` command.
+- **One lock and one log per site.** The lock file lives in the site's `state_dir`. Two sites on one host that
+  share a lock path (for example `/tmp/anthive-sync.lock`) block each other: `flock -n` skips the second job, so
+  one site may never sync. The sync only runs after a successful `git pull` (`&&`): a pull that fails (a dirty
+  store, no network) is in the log, and the data is not changed under an old `.md`.
 
 ### Upgrading to 2.55.0
 

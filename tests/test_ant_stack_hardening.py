@@ -629,6 +629,38 @@ def test_restart_takes_several_services(tmp_path, ant_stack, monkeypatch):
     assert seen[-1] == ('restart',)
 
 
+def test_rescan_asks_the_api_from_inside_its_container(tmp_path, ant_stack, monkeypatch):
+    path = _write_site(tmp_path)
+    ant_stack.ensure_secrets(ant_stack.load_site(path))
+    seen = []
+    monkeypatch.setattr(ant_stack, '_site_is_up', lambda site: True)
+    monkeypatch.setattr(ant_stack, 'run_compose', lambda site, *args, check=True: seen.append(args) or 0)
+    monkeypatch.setattr('sys.argv', ['ant-stack', '--site', str(path), 'rescan'])
+    assert ant_stack.main() == 0
+    assert seen[-1][:5] == ('exec', '-T', 'api', 'python3', '-c')
+    assert 'http://127.0.0.1:8080/admin/rescan' in seen[-1][5] and 'method="POST"' in seen[-1][5]
+    compile(seen[-1][5], 'rescan', 'exec')                              # the script runs as written
+
+
+def test_rescan_of_a_site_that_is_down_says_so(tmp_path, ant_stack, monkeypatch, capsys):
+    path = _write_site(tmp_path)
+    ant_stack.ensure_secrets(ant_stack.load_site(path))
+    monkeypatch.setattr(ant_stack, '_site_is_up', lambda site: False)
+    monkeypatch.setattr('sys.argv', ['ant-stack', '--site', str(path), 'rescan'])
+    assert ant_stack.main() != 0
+    assert 'not running' in capsys.readouterr().err
+
+
+def test_a_failed_rescan_names_the_restart_fallback(tmp_path, ant_stack, monkeypatch, capsys):
+    path = _write_site(tmp_path)
+    ant_stack.ensure_secrets(ant_stack.load_site(path))
+    monkeypatch.setattr(ant_stack, '_site_is_up', lambda site: True)
+    monkeypatch.setattr(ant_stack, 'run_compose', lambda site, *args, check=True: 1)
+    monkeypatch.setattr('sys.argv', ['ant-stack', '--site', str(path), 'rescan'])
+    assert ant_stack.main() == 1
+    assert 'restart api' in capsys.readouterr().err
+
+
 def test_passwd_without_a_terminal_points_to_the_options(tmp_path, ant_stack, monkeypatch, capsys):
     path = _write_site(tmp_path)
     ant_stack.ensure_secrets(ant_stack.load_site(path))

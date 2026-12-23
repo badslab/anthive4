@@ -4,7 +4,9 @@
 # `ant-stack ingest -- ant sync pull` (datasets, the paper library PDFs,
 # _facet_tests/). The pull asks the api to rescan, so new datasets appear
 # without a restart. An hour with nothing new costs one S3 listing; flock
-# keeps two runs from overlapping when a large new dataset takes longer. Install with `crontab -e` as the user that
+# keeps two runs from overlapping when a large new dataset takes longer; the
+# lock lives in the site's state_dir, so two sites on one host never block each
+# other. The sync runs only after a successful git pull (&&). Install with `crontab -e` as the user that
 # owns the stores (the run_as uid of site.yaml) and may run docker. Fill the
 # <PLACEHOLDERS>.
 #
@@ -19,4 +21,4 @@
 PATH=<HOME>/.local/bin:/usr/local/bin:/usr/bin:/bin
 ANTHIVE_SITE=<REPO_PATH>/site.yaml
 
-17 * * * *  flock -n /tmp/anthive-sync.lock sh -c 'git -C <H5ADSTORE_PATH> pull --ff-only -q; <REPO_PATH>/bin/ops/ant-stack ingest -- ant sync pull' >> <LOG_DIR>/sync-pull.log 2>&1
+17 * * * *  flock -n <STATE_DIR>/sync.lock sh -c 'git -C <H5ADSTORE_PATH> pull --ff-only -q && <REPO_PATH>/bin/ops/ant-stack ingest -- ant sync pull' >> <LOG_DIR>/sync-pull.log 2>&1

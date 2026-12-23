@@ -3771,6 +3771,31 @@ def cmd_simple(args: argparse.Namespace) -> int:
     return run_compose(site, *compose_args, check=False)
 
 
+# Run inside the api container: the api trusts a host-local caller for its rescan route, so this needs no
+# listener on the host, no login and no key (it is how a keyless site rescans after its hourly pull).
+RESCAN_SCRIPT = (
+    'import sys, urllib.request\n'
+    'request = urllib.request.Request("http://127.0.0.1:8080/admin/rescan", method="POST")\n'
+    'try:\n'
+    '    print(urllib.request.urlopen(request, timeout=900).read()[:300].decode("utf-8", "replace"))\n'
+    'except Exception as error:\n'
+    '    print(f"rescan failed: {error}", file=sys.stderr)\n'
+    '    sys.exit(1)\n'
+)
+
+
+def cmd_rescan(args: argparse.Namespace) -> int:
+    """Ask the running api for a catalogue scan (new and changed datasets), without a restart or its warm-up."""
+    site = load_site(site_path(args))
+    if not _site_is_up(site):
+        raise SiteError("the site is not running: `ant-stack up` first")
+    code = run_compose(site, 'exec', '-T', 'api', 'python3', '-c', RESCAN_SCRIPT, check=False)
+    if code != 0:
+        _warn("the rescan failed; `ant-stack restart api` also scans the catalogue (at start, with the "
+              "cache warm-up)")
+    return code
+
+
 def _rendered_images(site: dict, env_file: Path | None = None) -> dict[str, str]:
     """Image refs <state_dir>/stack/.env (what the running stack uses) or ``env_file`` names."""
     env_file = env_file or stack_dir(site) / '.env'
@@ -4233,6 +4258,8 @@ def main() -> int:
     p_logs.add_argument('service', nargs='?')
     p_logs.add_argument('-f', '--follow', action='store_true')
     p_logs.add_argument('--tail', type=int, default=200)
+    sub.add_parser('rescan', help='ask the running api for a catalogue scan (new and changed datasets), '
+                                  'without a restart')
     p_restart = sub.add_parser('restart')
     p_restart.add_argument('services', nargs='*', help='services to restart (default: all), e.g. api web mcp')
     p_build = sub.add_parser('build')
@@ -4255,7 +4282,7 @@ def main() -> int:
         'init': cmd_init, 'check': cmd_check, 'render': cmd_render, 'up': cmd_up,
         'down': cmd_simple, 'ps': cmd_simple, 'pull': cmd_pull, 'logs': cmd_simple,
         'publish-library': cmd_publish_library,
-        'restart': cmd_simple, 'build': cmd_build, 'passwd': cmd_passwd,
+        'restart': cmd_simple, 'rescan': cmd_rescan, 'build': cmd_build, 'passwd': cmd_passwd,
         'ingest': cmd_ingest, 'config-path': cmd_config_path, 'watch': cmd_watch,
     }
     try:
