@@ -33,7 +33,14 @@ Sister docs:
 
 ---
 
-## Upgrading a host install to 2.54 (named buckets)
+## Upgrading a host install to 2.55 (one site, one bucket)
+
+2.55.0 drops named buckets and copies between sites. A host `anthive.yaml` with a `storage:` block of one
+read-write bucket keeps working with a deprecation warning; rewrite it as an `s3:` block after `bin/ant storage
+unstamp <name>`, as described in [DEPLOY_CONTAINERS.md](DEPLOY_CONTAINERS.md), "Upgrading to 2.55.0". A block with
+more buckets, a `mode: ro` bucket or `holds:` stops every tool until it is rewritten.
+
+## Upgrading a host install to 2.54 (named buckets, removed in 2.55)
 
 Pull the code and restart api, web and mcp together, and the ingest watcher if this host runs one. A host
 without `storage:` in `anthive.yaml` keeps one bucket, `home`, made from its `s3` block; every key stays the

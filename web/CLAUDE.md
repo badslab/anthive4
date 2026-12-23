@@ -663,22 +663,17 @@ user can claim any identity, which is only acceptable on a single-user host.
   "lab-generated" (`_SOURCE_WORDS`). Labels: `agreement_label` (`_AGREEMENT_LABELS`), `owner_label`. Help: topic
   `dataset-status` with child `dataset-status-agreement`, glossary `access-tier`, `tier-public`, `tier-internal`,
   `tier-private`, `pi`, `dataset-status`. Tests: `tests/test_web_dataset_status.py`.
-- **Copied and unavailable datasets (multi-bucket, doc/DESIGN_multi_bucket.md).** `dataset_status(db)['source']`
-  (`copied_source` in browser.py) reads the API fields `served_from` (`{site}`, absent on a site's own datasets),
-  `available` (absent = true), `unavailable_reason` (`missing`, `unreachable`, `forbidden`) and, for admins only,
-  `data_location` (`bucket`, `mode` rw/ro, `source_deviations`). Macros `source_badge` ("from <site>", `.src-badge`)
-  and `unavailable_badge` (`.na-badge`) in `_macros.html`; both are click/Enter bubbles that link to the help topic
-  `copied-datasets` (`data-help-topic`, link text from `data-help-label`). Places: dataset `#ds-source` /
-  `#ds-unavailable-badge` next to the tier badge and PI chip, collection table name cell (small). An unavailable dataset
-  page shows `#ds-unavailable`, drops the visualize menu and notebook button and hides the data tabs and panels by CSS
-  (description, caveats, papers, journal stay). Admins get the collapsed `#ds-location` block with bucket, mode and one
-  plain sentence per deviation code (`DEVIATION_TEXT`). The web UI has no annotate, rescore or obs-column controls on
-  the dataset page (the admin editor only edits the `.md` and `.h5ad.mus`, which a copy may edit), so nothing else is
-  hidden on copies; keep it that way or hide on `status.source.site`. Tests: `tests/test_web_copied_datasets.py`.
-  Lists (round 2): search dataset rows and `fd_dataset_row` (browse lists) get `row.source = copied_source(row)` and draw
-  the same two macros; collection cards and the collection table draw `collection_badges(collection_source(status))`
-  (one "from <site>" badge, "N unavailable"), counts from `collection_status` (`copied_sites`, `n_unavailable`);
-  gene and gene set dataset names get the badge through `_view_db_map` `from_site` and `window.antTier.source`.
+- **Unavailable datasets.** `dataset_status(db)['source']` (`copied_source` in browser.py, name kept) reads the
+  API fields `available` (absent = true) and `unavailable_reason` (`missing`, `unreachable`, `forbidden`). Macro
+  `unavailable_badge` (`.na-badge`) in `_macros.html` is a click/Enter bubble that links to the help topic
+  `unavailable-datasets` (`data-help-topic`, link text from `data-help-label`; the old id `copied-datasets` is an
+  alias). Places: dataset `#ds-unavailable-badge` next to the tier badge and PI chip, collection table name cell
+  (small). An unavailable dataset page shows `#ds-unavailable`, drops the visualize menu and notebook button and
+  hides the data tabs and panels by CSS (description, caveats, papers, journal stay). The "from <site>" badges,
+  `#ds-location` and `from_site` of 2.54 copies were removed in 2.55.0 (one site, one bucket; copies are not
+  served). Lists: search dataset rows and `fd_dataset_row` (browse lists) get `row.source = copied_source(row)`;
+  collection cards and the collection table draw `collection_badges(collection_source(status))` ("N unavailable",
+  from `collection_status` `n_unavailable`).
   About page: `#about-unavailable` tile, admins only. "Left out" note: the API field `skipped_unavailable` of a
   cross-dataset answer is drawn as one closed `details.skip-note` (macro `skipped_note`, JS twin `window.antSkipped`
   in base.html, which merges ids from every answer of the page into the first `[data-skip-slot]`; `skip_slot` seeds it

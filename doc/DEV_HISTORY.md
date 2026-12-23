@@ -510,6 +510,15 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
   mode it still pushes only the `.de.parquet`, so a keyless reader of the dev box's own bucket keeps an older
   duckdb after a DE-only deposit; not changed here).
 
+### 2.55.0 (unreleased): one site, one bucket
+
+Mark decided on 2026-12-23 to drop the multi-bucket setup of 2.54. Removed: `storage:` named buckets, collection
+`bucket:` routing, read-only buckets, copies between sites (`lib/share.py`, `ant share`, `--include-copies`,
+`copy_pulls.json`, `share_status.json`), `lib/storage_ops.py`, `lib/storage_holds.py` and the `ant storage` move
+commands, about 8,600 lines with their tests. Kept: the marker (writer only), signed links, `served_elsewhere`, the
+keyless host sync, `ca_bundle`. Migration ids `storage_block_deprecated`, `storage_multi_bucket_removed`,
+`collection_bucket_not_supported`, `copy_not_supported`; new `ant storage unstamp`.
+
 ## ant-serve (from bin/api/CLAUDE.md)
 
 Measured timings and release notes that explained a rule in bin/api/CLAUDE.md; the rules stay there.

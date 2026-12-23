@@ -1,5 +1,7 @@
 # Several sites on one bucket, sharing datasets safely
 
+> **Superseded 2026-12-23 (2.55.0).** Mark decided to drop the multi-bucket setup: one site has one local h5adstore backed by its own single bucket (the `s3:` block, `ca_bundle` kept), files that live only in the bucket are still served through signed links, and each site has its own ingestion with its own ingest bucket and watcher. Named buckets (`storage:`), collection `bucket:` routing, read-only buckets of other sites, copies between sites (`source:`, `ant share`, `--include-copies`) and the `ant storage` move commands were removed; the `_anthive_bucket.json` marker stays as the guard against a watcher writing into the wrong site's bucket. The upgrade path is in `doc/DEPLOY_CONTAINERS.md`, "Upgrading to 2.55.0". The text below is kept as the record of what 2.52 to 2.54 did.
+
 Status: released in 2.52.0 (2026-12-18). Operator guide: `doc/DEPLOY_CONTAINERS.md`, "Two sites, one bucket",
 "Sharing a dataset between sites", "Cleaning up shared folders" and "Bucket versioning and lifecycle".
 Retired 2026-12-19 with phase 0 of named buckets (`doc/DESIGN_multi_bucket.md`): the shared folders, the

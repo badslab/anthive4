@@ -497,38 +497,24 @@ def pick(endpoints, auth=None):
 - **Ring buffer is per-process and in-memory.** Not persisted across
   restarts; not aggregated across replicas.
 
-## Catalogue scan, copies and unavailable datasets (multi-bucket phase 1)
+## Catalogue scan and unavailable datasets
 
-- `_scan_databases` reads the `.md` files; keys come from `storage.locate`, no bucket is listed. `_probe_remote`
-  HEADs the duckdb of every dataset not held locally (`SCAN_PROBE_THREADS`), and for a copy (a `source:` block)
-  also reads the owner's `.h5ad.mus` (cached by ETag) and compares it with the copy (`share.deviations`). A bucket
-  whose endpoint did not answer is not asked again in one scan. A copy is decided by the `.md` `source:` block
-  alone, also when its `.duckdb` is local (a pulled file never makes it an own dataset: `served_from`, deviation
-  checks and the 409 refusals still apply; it is served from the local file).
-- Own dataset with no duckdb anywhere: dropped, as before. A copy with a missing object, or any dataset with an
-  unreachable endpoint or a refused key: listed with `available: false` and `unavailable_reason` (`missing`,
-  `unreachable`, `forbidden`); an unconfigured bucket counts as `forbidden`, and so does a copy on a site whose api has no S3
-  access (`s3.api_access: none`). They come back at the next scan.
-  `ConnectionPool.unavailable` (by db url) makes `get_connection` raise `UnavailableDatabaseError`, and
-  `_UnavailableDatasetGuard` (registered inside `_DatasetAccessGuard`, so a hidden dataset still answers 404)
-  answers data routes with 503; `''`, `info`, `source`, `source.mus` and the journal stay open.
-- `served_from`, `available`, `unavailable_reason` are public; `data_location` (bucket, mode, deviations) only for
-  admins (`_with_data_location` through `_caller_is_admin`). Never add an endpoint, physical bucket or prefix to a
-  non-admin answer. `_METADATA_CACHE_VERSION` is 12.
-- **Keyless site (S3 off, 2.54.1).** The api probes nothing; a copy without a local duckdb is `forbidden` until
-  the host's `ant sync pull --include-copies` places it. Deviations come from the host's status file
-  (`share.read_status_file`, path `config.get_share_status_file`): `_read_host_status` at the scan (one log line
-  per unusable file version, stale after two days), `_apply_host_entry` sets `deviations` and
-  `check = {from: host, checked_at, probe}`, shown as `data_location.source_check`. `_refresh_host_status`
-  re-reads a changed file from `data_location()` at most every `HOST_STATUS_RECHECK_SECONDS` and swaps a new
-  `_source_info` dict. With S3 on the file is ignored. Nothing of it is cached, so no cache-version bump.
+- One site, one bucket (2.55.0). `_scan_databases` reads the `.md` files; no bucket is listed. `_probe_remote`
+  HEADs the duckdb of every dataset not held locally (`SCAN_PROBE_THREADS`); an endpoint that did not answer is
+  not asked again in one scan. A `.md` with a `source:` block (a 2.54 copy of another site's dataset) is not
+  served, also with a local `.duckdb`; the scan logs it once per process with `copy_not_supported` and
+  `storage.COPY_ADVICE` (`_copies_logged`).
+- Own dataset with no duckdb anywhere: dropped, as before. A dataset with a missing object, an unreachable
+  endpoint or a refused key: listed with `available: false` and `unavailable_reason` (`missing`, `unreachable`,
+  `forbidden`); it comes back at the next scan. `ConnectionPool.unavailable` (by db url) makes `get_connection`
+  raise `UnavailableDatabaseError`, and `_UnavailableDatasetGuard` (registered inside `_DatasetAccessGuard`, so a
+  hidden dataset still answers 404) answers data routes with 503; `''`, `info`, `source`, `source.mus` and the
+  journal stay open. `available` and `unavailable_reason` are public; never add an endpoint, physical bucket or
+  prefix to an answer. `_METADATA_CACHE_VERSION` is 13 (2.55.0 dropped `served_from` and `data_location`).
 - **A route or job that iterates datasets skips unavailable ones and reports them** (`skipped_unavailable`, from
   `registry.unavailable_visible()`, which respects the hidden set; inputs from `registry.available_metadata()` or
   `_facet_test_datasets()`, never raw `registry.databases` / `metadata_cache` when the data are read). One dataset
   must not fail a cross-dataset answer: contain its exception, and never count it as "no layer" or "no donor".
   ant-mcp collects the field in `_get` and appends one sentence (`AnthiveMCP.call_tool`); a per-dataset 503
   `unavailable` becomes `DatasetUnavailable`. Tests: `tests/test_unavailable_aggregate_routes.py`.
-- Write routes of a copy answer 409 `copied_dataset` (`_refuse_copied_dataset`); `put_dataset_source` and
-  `put_dataset_mus_source` refuse the owner's terms. ant-mcp: `_held_by_line` (no MCP tool changes dataset data).
-- Tests that lift ant-serve definitions by AST need new global names added to their harness; see
-  `tests/test_ant_serve_copies.py` for the registry harness.
+- Tests that lift ant-serve definitions by AST need new global names added to their harness.

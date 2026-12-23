@@ -9,6 +9,9 @@ the curator skill is written against them, so an id is never renamed.
 The first part of this page is the how-to for depositors and operators (through the API, or with mus and S3
 keys). The second part describes `ant ingest-check` and every check.
 
+
+> 2.55.0: a site has one bucket (the `s3` block) and its own ingestion: its own ingest bucket and watcher. A deposit's `bucket:` line in `index.md` is dropped with a curation note; a collection always lives in the site's bucket. See `doc/DEPLOY_CONTAINERS.md`, "Upgrading to 2.55.0".
+
 ## Depositing through the API (signed in, no S3 keys)
 
 <details>
@@ -430,7 +433,7 @@ What changes:
 - A live item records `served` as not checked (null in `ant ingest-watch status --json`, with the note
   "served by the site's own api after its pull"), never as true.
 - Everything else of the publication is as before. The files go into the store, the h5ad, sidecar, duckdb and
-  layer files are pushed to the collection's bucket and the catalog copy is verified (size, sha256 and an ETag
+  layer files are pushed to the site's bucket and the catalog copy is verified (size, sha256 and an ETag
   computed from the store file), the post steps run, and the `.md`, `.h5ad.mus` and `index.md` are committed and pushed.
 - The incoming objects are deleted only when the catalog copy is verified and the item's `.md`, `.h5ad.mus`
   and `index.md` are committed with every commit that changed them on the store branch's upstream (what the

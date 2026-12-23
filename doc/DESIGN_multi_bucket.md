@@ -1,5 +1,7 @@
 # Several buckets, datasets shared by copying their metadata
 
+> **Superseded 2026-12-23 (2.55.0).** Mark decided to drop the multi-bucket setup: one site has one local h5adstore backed by its own single bucket (the `s3:` block, `ca_bundle` kept), files that live only in the bucket are still served through signed links, and each site has its own ingestion with its own ingest bucket and watcher. Named buckets (`storage:`), collection `bucket:` routing, read-only buckets of other sites, copies between sites (`source:`, `ant share`, `--include-copies`) and the `ant storage` move commands were removed; the `_anthive_bucket.json` marker stays as the guard against a watcher writing into the wrong site's bucket. The upgrade path is in `doc/DEPLOY_CONTAINERS.md`, "Upgrading to 2.55.0". The text below is kept as the record of what 2.52 to 2.54 did.
+
 Phases 0 (2026-12-19), 1 and 2 (2026-12-20) are built and released in 2.54.0 (see "Deviations in phase 0", "Deviations in phase 1"
 and "Deviations in phase 2" at the end). Phase 3 (a log of dataset use) is not built. 2.54.1 adds one physical
 bucket per named bucket (decided 2026-12-20, item 9 of "Answered") and keyless containers (see "Keyless
