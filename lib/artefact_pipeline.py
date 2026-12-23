@@ -2079,7 +2079,7 @@ class ArtefactPublisher:
         warnings: List[str] = []
         commit_paths = [path.head_rel, path.manifest_rel(number)]
         if path.kind == 'de_table' and scope_md is not None:
-            self._push_de_sidecar(scope_md, warnings)
+            self._push_de_sidecar(scope_md, warnings, delete_when_gone=True)       # the admin's purge
             commit_paths.append(PurePosixPath(scope_md.relative_to(self.store_root)))
             self._full_rescan(warnings)
         self._rescan_and_check(f'/artefacts/{row["ref"]}/versions', warnings)
@@ -2343,8 +2343,13 @@ class ArtefactPublisher:
                 self.log(f'artefacts: copy {key} of an abandoned version kept ({exc})')
         self.drop_marker(marker['deposit_id'])
 
-    def _push_de_sidecar(self, scope_md: Path, warnings: List[str]) -> None:
-        """Push the dataset's ``.de.parquet`` to the catalog (or delete its catalog copy when it is gone)."""
+    def _push_de_sidecar(self, scope_md: Path, warnings: List[str], delete_when_gone: bool = False) -> None:
+        """Push the dataset's ``.de.parquet`` to the catalog.
+
+        When the local file is gone, its catalog copy is deleted only with ``delete_when_gone`` (an admin's
+        purge of the last DE version, an explicit decision). Anywhere else a missing local file may be a disk
+        problem, so the catalog copy stays and a warning names it: deletes from the bucket are always explicit.
+        """
         sidecar = scope_md.with_name(f'{scope_md.stem}.de.parquet')
         rel = scope_md.parent.relative_to(self.store_root)
         key = self._dataset_key(f'{rel.as_posix()}/{sidecar.name}')
@@ -2356,6 +2361,10 @@ class ArtefactPublisher:
                 self.s3.put_object(Bucket=bucket, Key=key, Body=data,
                                    Metadata={'sha256': hashlib.sha256(data).hexdigest()})
             elif self._head_or_none(key) is not None:
+                if not delete_when_gone:
+                    warnings.append(f'{sidecar.name} is not in the store but its catalog copy {key} is: the copy '
+                                    f'stays (no automatic deletes); an admin deletes it once the store is right')
+                    return
                 s3_gate.delete_object(self.s3, bucket, key, store=self.store_root,
                                       extra_roots=(self.catalog_prefix, self.dataset_catalog_prefix))
         except Exception as exc:  # noqa: BLE001
