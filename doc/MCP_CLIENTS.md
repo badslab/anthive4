@@ -52,9 +52,21 @@ link yourself. This guide is the manual route.
    distinct name per site keeps the results apart; the skills work with any
    name. The examples below use `anthive`.
 
-Anthive does not use OAuth. When a client asks which sign-in method to use,
-pick "none", "No sign in" or "No authentication". If a client starts an
-OAuth flow anyway, cancel it or use the header form.
+With a personal link, no sign-in is needed: when a client asks which
+sign-in method to use, pick "none", "No sign in" or "No authentication". If
+a client starts an OAuth flow anyway, cancel it or use the header form.
+
+**Sign-in instead of a link (OAuth, since 2.56.0).** A site with
+`mcp.oauth` switched on also lets Claude Code, claude.ai and Claude Desktop
+sign in with your normal Anthive login. You then give the client the plain
+address `https://<your-anthive-site>/mcp`, a client id (and for claude.ai a
+client secret from the site's administrators), and sign in on the site's
+login page when the client asks; there is no link to keep. Your site's MCP
+page and help page show the client ids when the site has this; the
+recipes are under [Claude Code](#claude-code-sign-in-instead-of-a-link) and
+[claude.ai](#claudeai-and-claude-desktop-sign-in-instead-of-a-link). Other
+clients keep using a link. Details for administrators:
+[MCP_OAUTH.md](MCP_OAUTH.md).
 
 ### Cloud connectors need a public site
 
@@ -134,6 +146,25 @@ In a shared `.mcp.json`, keep the token in an environment variable:
 Check with `claude mcp list`, or `/mcp` inside a session. The anthive prompts
 appear as `/mcp__anthive__investigate_dataset` and friends.
 
+### Claude Code: sign in instead of a link
+
+Only on a site with OAuth switched on (its MCP page says so and shows the
+port). Add the server without a token, with the site's client id and
+callback port:
+
+```bash
+claude mcp add --transport http --scope user \
+  --client-id anthive-claude-code --callback-port 33418 \
+  anthive https://<your-anthive-site>/mcp
+```
+
+Then type `/mcp` in a Claude Code session, pick `anthive` and choose
+**Authenticate**. Your browser opens the site's login page; sign in and
+agree. Claude Code keeps the token and renews it. The client id needs no
+secret (Claude Code is a public client with PKCE). The port is fixed by the
+site: the site only accepts the sign-in on that loopback port, so if
+another program uses it, sign-in fails and a personal link is the way out.
+
 ## claude.ai and Claude Desktop
 
 Source: <https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp>
@@ -151,6 +182,25 @@ from the internet** (see [above](#cloud-connectors-need-a-public-site)).
   own token.
 
 Then enable the connector in a chat from the tools menu.
+
+### claude.ai and Claude Desktop: sign in instead of a link
+
+Only on a site with OAuth switched on and a claude.ai client registered
+(its MCP page shows the client id `anthive-claude`).
+
+- On **Team and Enterprise** an owner adds the connector once under
+  Organization settings > Connectors, with the URL `https://<your-anthive-site>/mcp`,
+  and under **Advanced settings** the client id `anthive-claude` and the
+  client secret from the site's administrators. Each member then presses
+  **Connect** and signs in on the site's login page with their own
+  account, so one connector serves everyone, each as themselves.
+- On **Free, Pro and Max** open Customize > Connectors > **+** Add > Add
+  custom connector, enter the URL `https://<your-anthive-site>/mcp`, fill
+  in the client id and the secret under **Advanced settings**, then press
+  **Connect**.
+
+Claude asks you to sign in again when its renewal stops working. The site
+must be reachable from the internet, including its login page.
 
 `claude_desktop_config.json` only takes local (stdio) servers. To use a
 remote anthive from that file, or to reach a site that is not public, use
@@ -540,7 +590,8 @@ and Pi; a settings panel elsewhere).
 | Symptom | Likely cause |
 | --- | --- |
 | 401 or "unauthorized" | The link was rotated, revoked or has expired. Check the MCP links page and copy the current link. |
-| Client asks you to sign in or opens a browser | It tried OAuth. Choose "no sign-in", set the client's OAuth option off (OpenCode `"oauth": false`), or use the header form. |
+| Client asks you to sign in or opens a browser | It tried OAuth. With a link: choose "no sign-in", set the client's OAuth option off (OpenCode `"oauth": false`), or use the header form. On a site with OAuth on, a client given the plain `/mcp` address without a link is asked to sign in; only Claude clients can, the others need a link. |
+| Claude sign-in fails at the site with "invalid_request" | Claude Code: the callback port is not the site's (`--callback-port`). claude.ai: the client id or secret is wrong, or the site has no claude.ai client yet. |
 | claude.ai or ChatGPT cannot connect, Claude Code can | Your site is not reachable from the internet. Use a local client or the mcp-remote bridge. |
 | Connects, but no tools appear | The client fell back to SSE. Set the HTTP type explicitly (`httpUrl` in Gemini CLI, `streamableHttp` in Cline, `--transport http-only` for mcp-remote). |
 | Upload tools missing | `check_paper` and `upload_paper` only appear for members of the library upload groups. |

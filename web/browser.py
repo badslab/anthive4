@@ -3350,6 +3350,23 @@ def _user_admin_settings() -> Dict[str, Any]:
     return _user_admin_cfg[0]
 
 
+_mcp_oauth_cfg: list = []
+
+
+def _mcp_oauth_facts() -> Optional[Dict[str, Any]]:
+    """OAuth sign-in for MCP clients (mcp.oauth, 2.56.0): the non-secret connection facts from
+    ``config.get_mcp_oauth_client_facts``, or None when it is off. Read once per process, like the
+    other site switches (a config change comes with a restart)."""
+    if not _mcp_oauth_cfg:
+        try:
+            from config import get_mcp_oauth_client_facts  # noqa: PLC0415
+            _mcp_oauth_cfg.append(get_mcp_oauth_client_facts())
+        except Exception as error:  # noqa: BLE001
+            print(f"WARNING: mcp.oauth settings unreadable, the pages describe links only: {error}", file=sys.stderr)
+            _mcp_oauth_cfg.append(None)
+    return _mcp_oauth_cfg[0]
+
+
 def _user_admin_on() -> bool:
     """Whether this site has the Users page at all (independent of who asks)."""
     return bool(_user_admin_settings().get('enabled')) and _auth_settings()['mode'] in ('authelia', None)
@@ -4760,6 +4777,8 @@ def help_view(request: Request):
         "skills_repo": ANTHIVE_SKILLS_REPO,
         "skills_install_guide": ANTHIVE_SKILLS_INSTALL_GUIDE,
         "skills_check_prompt": ANTHIVE_SKILLS_CHECK_PROMPT,
+        # OAuth sign-in next to the personal links (mcp.oauth): the #mcp sections describe both
+        "mcp_oauth": _mcp_oauth_facts() if _ui().get("mcp") else None,
     })
 
 
@@ -4947,6 +4966,8 @@ def account_mcp_view(request: Request):
          "mcp_api_url": api_url,
          "mcp_server_url": mcp_url,
          "mcp_skill_prompt": _mcp_skill_prompt(connection_name, site_url, api_url, mcp_url, user),
+         # OAuth sign-in next to the links (mcp.oauth): MCP URL without a token, client ids, port
+         "mcp_oauth": _mcp_oauth_facts(),
          "skills_repo": ANTHIVE_SKILLS_REPO,
          "skills_install_guide": ANTHIVE_SKILLS_INSTALL_GUIDE,
          "skills_check_prompt": ANTHIVE_SKILLS_CHECK_PROMPT})

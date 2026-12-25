@@ -820,6 +820,56 @@ Since 2.45.1 this covers changes that only touch the rendered config, such as
 setting stays in force). `restart` alone is not enough after a change of
 mounts, ports or images: use `up`.
 
+### Let Claude sign in to MCP (OAuth, since 2.56.0)
+
+Personal MCP links work on every site. With `auth.mode: authelia`, Claude can
+also sign in with the site's own login instead: Claude Code, claude.ai,
+Claude Desktop and Cowork then need only the address `https://<site>/mcp`,
+open the site's login page and get one-hour access tokens from the site's
+Authelia. The links keep working next to it. Off by default; background,
+security checks and limits are in [MCP_OAUTH.md](MCP_OAUTH.md).
+
+```yaml
+# site.yaml
+mcp:
+  oauth:
+    enabled: true
+    claude_code_port: 33418           # optional: Claude Code's fixed loopback port
+    token_auth: client_secret_basic   # optional: or client_secret_post
+```
+
+```sh
+bin/ops/ant-stack mcp-oauth-secret   # the claude.ai client's secret, printed once
+bin/ops/ant-stack check
+bin/ops/ant-stack up
+```
+
+- `up` (or `init`) creates the token signing key
+  `<state_dir>/authelia/secrets/oidc_jwks_rsa.pem` and the HMAC secret
+  `authelia/secrets/oidc_hmac` (0600, only the authelia container mounts
+  them; neither is ever rotated by a later run). Back them up with the rest
+  of `state_dir`. A new signing key makes every issued token invalid at once.
+- `mcp-oauth-secret` prints the client id `anthive-claude`, its secret and the
+  callback `https://claude.ai/api/mcp/auth_callback`. Only the digest is
+  stored (`authelia/secrets/oidc_claude_client_digest`), so write the secret
+  down now and hand it to whoever adds the connector (on Claude Team or
+  Enterprise an owner adds it once for the organisation). `--rotate` replaces
+  it; the old one stops working at the next `up`. Without it only the Claude
+  Code client (`anthive-claude-code`, no secret) is registered.
+- `check` warns with `mcp_oauth_client_secret_missing`,
+  `mcp_oauth_key_missing`, `mcp_oauth_key_unreadable` and `mcp_oauth_mcp_off`
+  (none of them stops `up`); it refuses `mcp.oauth.enabled` with any other
+  `auth.mode`.
+- `/mcp` leaves Authelia's cookie gate (ant-mcp itself refuses every request
+  without a valid link or token, with the 401 OAuth clients need), and Caddy
+  routes `/.well-known/oauth-protected-resource[/mcp]` to ant-mcp and
+  `/.well-known/oauth-authorization-server/authelia` to Authelia.
+- claude.ai connects from Anthropic's cloud, so the whole site, including
+  `/authelia/` and `/.well-known/`, must be reachable from the internet.
+  Claude Code signs in from the user's computer.
+- A disabled account keeps a token it already has until the token expires,
+  at most an hour (links are revoked at once).
+
 ### Let people add papers
 
 Off by default. To let users add papers to the library through the API and
@@ -1694,6 +1744,7 @@ Read every entry between your current version (top-right of the site, or
 | **2.54.1** | Keyless containers with named buckets and copies (see "Keyless containers (host-side sync)"). (1) `ant sync pull --include-copies` pulls the datasets copied from another site from the owner's bucket named in `source.bucket`, checks the duckdb against `source.duckdb_sha256` or `source.duckdb_etag` and the h5ad against `source.sha256`, and never places a file the owner changed since the copy (`[REFUSED]`, exit 1); a file the site already holds stays, and an owner change of it is reported as `[CHANGED]` (advice, exit 0). Without the flag nothing changes. It keeps what it placed in `<state_dir>/copy_pulls.json`. New `--placed-marker FILE` writes FILE when the pull placed a served file and the api did not rescan, so a cron job restarts the api only then. A bucket the pull cannot list (a refused read key, an endpoint that does not answer) is skipped with one `[ERROR] bucket <name>` line and exit 1, and the other buckets are still pulled. (2) `ant share status --write-status [PATH]` writes the copies' probe outcome and deviations to `<state_dir>/share_status.json` (new key `share_status_file`, env `ANTHIVE_SHARE_STATUS_FILE`); an api with S3 off shows them to admins in `data_location`, with `source_check`. (3) One physical bucket per named bucket, used from its root (decided 2026-12-20): `check` and `up` refuse a `storage:` bucket with a `prefix` (`bucket_prefix_not_allowed`) and two named buckets on one endpoint and physical bucket (`bucket_shared_physical`). `check` names every offending entry in one refusal. `ant storage check` applies the same rule, with the same ids, to the config it reads (the host config of a keyless site) and exits 1; `ant storage status` shows it. A site without `storage:` keeps its `s3.prefix`. The advice `s3_prefix_empty` is gone, and `bucket_not_configured` is not checked with `s3.enabled: false`. (4) On a keyless site with copies, `ant-stack check` reads the host status file: advice `share_status_missing`, `share_status_stale`, `share_status_unreadable`, and the deviations under their usual ids. (5) `ant share copy` runs on a host again (it needed numpy, which its script header does not list). (6) New `api_url: off` (also `none`, or `ANTHIVE_API_URL=off`) for a host with no api: no tool calls ant-serve or sends the internal secret, each says so once, and `ant ingest` and `ant ingest-watch` refuse to start. Before, a host config without `api_url` sent the secret to http://localhost:8080. A tool that sends the secret to that default now warns once. `ant sync pull` tells an api that is not reachable from one that refused the secret (a WARNING), and counts unlistable buckets and unplaced files apart in its `Error:` line. (7) `check` on a keyless site points datasets without a local .duckdb at the host cron, judges `share_status_stale` on the file's `checked_at`, and reports a YAML syntax error in site.yaml as one line with file, line and column (exit 2). | A site with a `prefix` in a `storage:` bucket: move its objects to a physical bucket of its own first (see "Naming the buckets of a running site"); `check` names the entry. A keyless site that serves copies: write the host's `anthive.yaml` (with `api_url: off`) and the cron job of "Keyless containers (host-side sync)", run `ant storage` and `ant share` on the host, and run `ant storage check` there once. Then `ant-stack pull`, `ant-stack up`. |
 | **2.54.2** | The MCP server runs on the python mcp SDK 2.x (2.4.1 in the image) and speaks MCP protocol 2026-07-28: newer Claude clients (claude.ai, Cowork, Claude Code, Claude Desktop) first send `server/discover` at that version, which 2.54.1 answered with 400, so the ones that do not fall back to `initialize` never connected. Older clients keep using the initialize handshake on the same endpoint. Tools, personal links and Caddy are unchanged; no new key, secret or service. | `git checkout v2.54.2`, set `images.tag: 2.54.2`, then `ant-stack pull`, `ant-stack check`, `ant-stack up`. |
 | **2.55.0** | One site, one bucket (see "The bucket" and "Upgrading to 2.55.0"). The multi-bucket setup of 2.54 is gone: named buckets (`storage:`), collection `bucket:` routing, read-only buckets of other sites, datasets copied between sites (`source:`, `served_from`, `ant share`, `ant sync pull --include-copies`, `copy_pulls.json`, `share_status.json`, key `share_status_file`), `ant storage status`, `stamp`, `move`, `drop-old`, `drop-collection`, the `holds:` check, the web "from <site>" badges, and the check ids `bucket_prefix_not_allowed`, `bucket_shared_physical`, `bucket_marker_wrong_name`, `bucket_not_configured`, `bucket_holds_mismatch`, `share_status_*`, `source_*`, `copy_access_more_open`, `copied_dataset_unavailable`. Kept: the `s3` block with `ca_bundle`, signed links for files that live only in the bucket, each site's own ingestion and watcher, `ingest_watch.served_elsewhere`, the keyless host sync (`--placed-marker`) and the bucket marker (it now compares only the writer). A `storage:` block with one rw bucket still works with a deprecation warning (`storage_block_deprecated`); anything more is refused (`storage_multi_bucket_removed`). New `ant storage unstamp`. A collection `bucket:` naming another bucket blocks `check` and `up` (`collection_bucket_not_supported`); a `.md` with `source:` is not served (`copy_not_supported`). The help topic `copied-datasets` is now `unavailable-datasets`. Also: a bucket on a server with its own CA (see "Configuring buckets"). New optional key `ca_bundle` (absolute host path of the CA certificate, PEM) in `s3` and in `datasets.central_watcher`. ant-stack binds each file read-only at `/run/anthive/ca/<block>.crt` into the containers whose config uses that block; only that block's S3 clients (boto3, and DuckDB for a remote `.duckdb`) verify against it, every other block keeps the system trust store. New `check` ids `s3_ca_bundle_missing`, `s3_ca_bundle_unreadable` (problems) and `s3_ca_bundle_not_pem` (warning). A hand-written `anthive.yaml` takes the same key in `s3`, `datasets_deposit_s3`, `artefacts_s3` and `ingest_watch.incoming_s3`. Also: `check` on a site with `s3.enabled: false` now names `ant-stack ingest -- ant convert` for own datasets without a `.duckdb` (a site without any bucket builds them that way), next to the host cron line of a keyless site. Also: a deposit watcher for a site whose api runs on another host, new key `ingest_watch.served_elsewhere` in the watcher's `anthive.yaml` (default false, env `ANTHIVE_INGEST_WATCH_SERVED_ELSEWHERE`; it needs `api_url: off` and `store_git_push: true`). The watcher then calls no api and deletes incoming objects only once the catalog copy is verified and the store commit is on the repository's remote; `ant ingest-watch status` shows the mode (see "The S3 ingest watcher"). | A site that never used `storage:` or copies: none. Otherwise follow "Upgrading to 2.55.0" before `ant-stack pull`, `ant-stack up`. A bucket on a lab-CA server: add its `ca_bundle` (never `AWS_CA_BUNDLE`), run `ant-stack check`, then `ant-stack pull`, `ant-stack up`. Users who open presigned links to such a server need the lab's CA in their browser or system store. A watcher that publishes for a site on another host: set the three keys above in its own `anthive.yaml` and check that its store checkout has an upstream (`git -C <store> rev-parse @{u}`). |
+| **2.56.0** (unreleased) | Optional OAuth sign-in for MCP next to the personal links (see "Let Claude sign in to MCP", doc/MCP_OAUTH.md). New `site.yaml` block `mcp.oauth` (`enabled`, default false; `claude_code_port`; `token_auth`), new command `ant-stack mcp-oauth-secret [--rotate]`, new secrets `authelia/secrets/oidc_hmac`, `oidc_jwks_rsa.pem` and `oidc_claude_client_digest` (all 0600, authelia container only), new `check` ids `mcp_oauth_client_secret_missing`, `mcp_oauth_key_missing`, `mcp_oauth_key_unreadable`, `mcp_oauth_mcp_off`. Caddy gets a rendered `stack/caddy/wellknown.caddy` on every site (JSON 404s as before when OAuth is off). With OAuth off nothing else changes. | None for a site that leaves OAuth off: `git checkout v2.56.0`, set `images.tag: 2.56.0`, then `ant-stack pull`, `ant-stack check`, `ant-stack up`. To switch it on: set `mcp.oauth.enabled: true`, run `ant-stack mcp-oauth-secret`, `check`, `up`, and hand the client id and secret to whoever adds the Claude connector. |
 
 #### Upgrading to 2.41.0
 
@@ -2068,6 +2119,7 @@ resolve inside the containers.
 | `ui.facets`, `ui.caveats`, `ui.api`, `ui.mcp` | which parts of the web UI the site shows (all `true` by default; `ui.mcp: false` also stops the mcp service). Caveats carry data-quality warnings: switching them off hides those warnings from visitors. See "A public mirror: switch off facets, caveats, API pages and MCP" |
 | `mcp.token_ttl_days`, `mcp.max_links_per_user` | how long a link lives (0 = forever) and how many links one user may hold (default 5) |
 | `mcp.groups_max_age_hours` | a link acts with a copy of its owner's groups, refreshed whenever the owner uses the site signed in; an older copy than this gives public rights only (default 24, 0 = no limit) |
+| `mcp.oauth.enabled`, `mcp.oauth.claude_code_port`, `mcp.oauth.token_auth` | since 2.56.0, auth.mode authelia only: Claude signs in to MCP with the site's login next to the links (default off; port 33418; `client_secret_basic`); see "Let Claude sign in to MCP" |
 | `services.paper_upload` | let `library.upload_groups` add papers through the API and MCP (mounts the library read-write) |
 | `services.dataset_deposit` | since 2.46.0: let `datasets.upload_groups` deposit datasets through presigned S3 uploads (needs `s3.enabled`; see "Let depositors add datasets") |
 | `datasets.*` | since 2.46.0: who may deposit (`upload_groups`, default admins and curators), `max_gb`, `url_ttl_hours`, `max_open_days` (an open deposit not completed within this many days expires, default 7), `max_open_per_user`, `max_pending_gb_per_user`, `update_policy`, `site_id` (default `site.name`) |

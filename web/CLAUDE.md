@@ -289,7 +289,7 @@ in a terminal or a settings file (Claude Code tab: `claude_code_user` only,
 `data-copy-static`; each card's tab set switches only its own panels
 (remembered as `mcp.skills_tab` and `mcp.client_tab`). Only non-secret facts
 are rendered server-side; tokens still come only from `/api/me/mcp`.
-`#mcp-connect` and `#mcp-steps` hide when MCP is not enabled. Connection
+`#mcp-connect` and `#mcp-steps` hide when MCP is not enabled. With MCP OAuth on (`mcp.oauth`, 2.56.0, `doc/MCP_OAUTH.md`), `_mcp_oauth_facts()` (from `config.get_mcp_oauth_client_facts`, cached per process) feeds `mcp_oauth` to `account_mcp.html` and `help.html`: the card `#mcp-oauth` (after `#mcp-connect`; MCP URL without a token, client ids, the Claude Code command `#mcp-oauth-claude-code` with `--client-id` and `--callback-port`, the claude.ai steps only when `claude_ai_client`) and, on /help, the subsection `#mcp-oauth` plus the OAuth lines `#mcp-oauth-claude-code` / `#mcp-oauth-claude-ai` in `#mcp-clients`. Without it the pages render exactly as before. The client secret is never on a page (only where to get it). Connection
 name per site from `_mcp_connection_name()` (`anthive-<first host label>`,
 kept equal to `mcp_tokens.connection_name`); site URL from
 `_site_base_url()` (`mcp.public_base_url` or request host).

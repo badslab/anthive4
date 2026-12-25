@@ -54,6 +54,8 @@ def _all_facets_visible(monkeypatch):
     # the Users page off unless a test turns it on (a local anthive.yaml must not change the results)
     monkeypatch.setattr(browser, "_user_admin_cfg", [{"enabled": False, "accounts_url": "", "mode": "two_factor",
                                                       "reset_by_mail": False}])
+    # MCP OAuth off unless a test turns it on
+    monkeypatch.setattr(browser, "_mcp_oauth_cfg", [None])
 
 
 # ── unit tests: _as_list ───────────────────────────────────────────────────────
@@ -6762,6 +6764,66 @@ def test_account_mcp_setup_cards_absent_when_signed_out(client):
 def test_mcp_templates_have_no_em_dashes():
     templates_dir = Path(__file__).resolve().parent.parent / "web" / "templates"
     assert "—" not in (templates_dir / "account_mcp.html").read_text()
+
+
+# ── MCP OAuth sign-in on the MCP and help pages (2.56.0) ──────────────────────
+
+_OAUTH_FACTS = {"mcp_url": "https://anthive.example.org/mcp", "issuer": "https://anthive.example.org/authelia",
+                "claude_client_id": "anthive-claude", "claude_code_client_id": "anthive-claude-code",
+                "claude_code_port": 33418, "claude_ai_client": True}
+
+
+def test_mcp_pages_without_oauth_describe_links_only(client):
+    account = client.get("/account/mcp", headers={"Remote-User": "mf"}).text
+    help_page = client.get("/help").text
+    for text in (account, help_page):
+        assert 'id="mcp-oauth' not in text
+        assert "--client-id" not in text and "anthive-claude" not in text
+    assert "choose no sign-in" in help_page
+
+
+@pytest.mark.parametrize("claude_ai", [True, False])
+def test_mcp_pages_with_oauth(client, monkeypatch, claude_ai):
+    monkeypatch.setattr(browser, "_mcp_oauth_cfg", [{**_OAUTH_FACTS, "claude_ai_client": claude_ai}])
+    account = client.get("/account/mcp", headers={"Remote-User": "mf"}).text
+    assert 'id="mcp-oauth"' in account and 'id="mcp-oauth-facts"' in account
+    assert "<dd>https://anthive.example.org/mcp</dd>" in account          # the MCP URL without a token
+    command = re.search(r'id="mcp-oauth-claude-code">([^<]*)</pre>', account).group(1)
+    assert command.startswith("claude mcp add --transport http --scope user --client-id anthive-claude-code "
+                              "--callback-port 33418 anthive-")
+    assert command.endswith(" https://anthive.example.org/mcp")
+    assert "mcp-oauth-about" in account                                  # the doc_block help device
+    assert ("Client id for claude.ai" in account) is claude_ai
+    assert ("Advanced settings" in account) is claude_ai
+    # the personal links stay on the page
+    assert 'id="mcp-mine"' in account and 'id="mcp-add-form"' in account
+    help_page = client.get("/help").text
+    assert 'id="mcp-oauth"' in help_page and 'id="mcp-oauth-claude-code"' in help_page
+    assert "--client-id anthive-claude-code --callback-port 33418 anthive https://anthive.example.org/mcp" in help_page
+    assert ('id="mcp-oauth-claude-ai"' in help_page) is claude_ai
+    assert ("choose no sign-in" in help_page) is (not claude_ai)
+    assert "at most an hour" in help_page
+    for text in (account, help_page):
+        assert "—" not in text and "client_secret" not in text
+
+
+def test_mcp_oauth_facts_from_config():
+    import config as anthive_config
+    cfg = {"mcp": {"enabled": True, "oauth": {
+        "enabled": True, "issuer": "https://h.example.org/authelia", "resource": "https://h.example.org/mcp",
+        "jwks_url": "http://authelia:9091/authelia/jwks.json", "client_ids": ["anthive-claude", "anthive-claude-code"],
+        "claude_code_port": 40000, "claude_ai_client": True}}}
+    facts = anthive_config.get_mcp_oauth_client_facts(cfg)
+    assert facts == {"mcp_url": "https://h.example.org/mcp", "issuer": "https://h.example.org/authelia",
+                     "claude_client_id": "anthive-claude", "claude_code_client_id": "anthive-claude-code",
+                     "claude_code_port": 40000, "claude_ai_client": True}
+    assert anthive_config.get_mcp_oauth_client_facts({"mcp": {"oauth": {"enabled": False}}}) is None
+    off = {"mcp": {**cfg["mcp"], "enabled": False}}
+    assert anthive_config.get_mcp_oauth_client_facts(off) is None
+    plain_http = {"mcp": {"oauth": {**cfg["mcp"]["oauth"], "resource": "http://h.example.org/mcp"}}}
+    assert anthive_config.get_mcp_oauth_client_facts(plain_http) is None
+    no_claude = {"mcp": {"oauth": {**cfg["mcp"]["oauth"], "client_ids": ["anthive-claude-code"]}}}
+    assert anthive_config.get_mcp_oauth_client_facts(no_claude)["claude_ai_client"] is False
 
 
 def test_admin_mcp_links_redirects_to_account_page(client):

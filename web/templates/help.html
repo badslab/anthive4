@@ -258,9 +258,17 @@
     </ol>
     <div class="warn"><strong>Treat a link like a password.</strong> Anyone who has it can query the data as you. Do not paste it into chats, tickets or shared files.</div>
     <p class="note">More on links, expiry and what each tool may do: <a href="{{ _docs }}/MCP_LINKS.md" target="_blank" rel="noopener">MCP links</a>.</p>
+    {% if mcp_oauth %}
+    <h3 class="subsection-head" id="mcp-oauth">Signing in instead of a link</h3>
+    <p id="mcp-oauth-line">On this site Claude can also sign in with your normal Anthive login (OAuth), with no link to copy. The MCP address is then <code>{{ mcp_oauth.mcp_url }}</code>, without a secret part.</p>
+    <p>When you add the server, your app opens this site's login page. After you sign in and agree, the app gets an access key that is valid for one hour and renews it in the background; when that no longer works, it asks you to sign in again. The key carries your user name and groups, so the app sees exactly what you see, as with a link.</p>
+    <p>Each app identifies itself with a client id that this site knows:{% if mcp_oauth.claude_ai_client %} <code>{{ mcp_oauth.claude_client_id }}</code> for claude.ai, Claude Desktop and the Claude mobile apps, which also needs a client secret from the site's administrators (organisations on Claude Team or Enterprise usually add the connector once for everyone),{% endif %} <code>{{ mcp_oauth.claude_code_client_id }}</code> for Claude Code. Other apps keep using a personal link.</p>
+    <p>Signing out of Anthive does not stop an app at once: an access key stays valid until it expires, at most an hour. Revoking a link, by contrast, works immediately. An administrator who disables your account stops new keys.</p>
+    <p class="note">Links keep working next to sign-in; use whichever suits your app. More in <a href="{{ _docs }}/MCP_OAUTH.md" target="_blank" rel="noopener">MCP sign-in (OAuth)</a>.</p>
+    {% endif %}
 
     <h3 class="subsection-head" id="mcp-clients">Setting up each client</h3>
-    <p>Almost every AI tool that speaks MCP can use anthive: it is a remote server over HTTP ("streamable HTTP") that needs no sign-in beyond your link. Your <a href="/account/mcp">MCP page</a> has copy-ready snippets with your own link filled in for the common clients. <strong>Step-by-step instructions for each client</strong>, kept up to date on GitLab, are in <a href="{{ _docs }}/MCP_CLIENTS.md" target="_blank" rel="noopener" id="help-mcp-clients-doc">Connecting an AI client to anthive</a>. It covers:</p>
+    <p>Almost every AI tool that speaks MCP can use anthive: it is a remote server over HTTP ("streamable HTTP") that needs no sign-in beyond your link{% if mcp_oauth %} (Claude can also sign in instead, see <a href="#mcp-oauth">above</a>){% endif %}. Your <a href="/account/mcp">MCP page</a> has copy-ready snippets with your own link filled in for the common clients. <strong>Step-by-step instructions for each client</strong>, kept up to date on GitLab, are in <a href="{{ _docs }}/MCP_CLIENTS.md" target="_blank" rel="noopener" id="help-mcp-clients-doc">Connecting an AI client to anthive</a>. It covers:</p>
     <ul class="client-list">
       <li><strong>Claude</strong>: Claude Code, claude.ai, Claude Desktop and mobile</li>
       <li><strong>OpenAI</strong>: Codex (CLI, app, IDE) and ChatGPT developer mode</li>
@@ -272,9 +280,12 @@
     <p>The short version for the most common ones (replace <code>&lt;your link&gt;</code> with your link, <code>https://&lt;this site&gt;/mcp/u/amcp_...</code>):</p>
     <p><strong>Claude Code</strong>, once in your own terminal (<code>--scope user</code> makes it work in every project and keeps the link out of project folders):</p>
     <div class="cmd"><pre>claude mcp add --transport http --scope user anthive &lt;your link&gt;</pre><button type="button" data-copy-help>Copy</button></div>
+    {% if mcp_oauth and mcp_oauth.claude_code_client_id %}<p id="mcp-oauth-claude-code">Or sign in instead of using a link: add the server without a token, then type <code>/mcp</code> in Claude Code, pick <em>anthive</em> and choose <em>Authenticate</em>; your browser opens this site's login page.</p>
+    <div class="cmd"><pre>claude mcp add --transport http --scope user --client-id {{ mcp_oauth.claude_code_client_id }} --callback-port {{ mcp_oauth.claude_code_port }} anthive {{ mcp_oauth.mcp_url }}</pre><button type="button" data-copy-help>Copy</button></div>{% endif %}
     <p><strong>Codex</strong>:</p>
     <div class="cmd"><pre>codex mcp add anthive --url &lt;your link&gt;</pre><button type="button" data-copy-help>Copy</button></div>
-    <p><strong>claude.ai and Claude Desktop</strong>: Customize, then Connectors, <em>Add custom connector</em>. Name it <em>anthive</em>, paste your link as the URL and choose no sign-in.</p>
+    {% if mcp_oauth and mcp_oauth.claude_ai_client %}<p id="mcp-oauth-claude-ai">In <strong>claude.ai and Claude Desktop</strong>, if your organisation already added anthive as a connector, open Customize, then Connectors, choose it and press <em>Connect</em>; you sign in on this site's login page. Otherwise choose <em>Add custom connector</em>, name it <em>anthive</em>, enter <code>{{ mcp_oauth.mcp_url }}</code> as the URL, open <em>Advanced settings</em> and enter the client id <code>{{ mcp_oauth.claude_client_id }}</code> and the client secret you got from the site's administrators. A personal link as the URL, with nothing under Advanced settings, works too.</p>
+    {% else %}    <p><strong>claude.ai and Claude Desktop</strong>: Customize, then Connectors, <em>Add custom connector</em>. Name it <em>anthive</em>, paste your link as the URL and choose no sign-in.</p>{% endif %}
     <p><strong>Clients with a JSON configuration</strong> (Cursor <code>~/.cursor/mcp.json</code>, Kiro, LM Studio, Junie and others) mostly take:</p>
     <div class="cmd"><pre>{ "mcpServers": { "anthive": { "url": "&lt;your link&gt;" } } }</pre><button type="button" data-copy-help>Copy</button></div>
     <p class="note">Small differences trip people up: VS Code uses <code>servers</code> instead of <code>mcpServers</code> and needs <code>"type": "http"</code>, Gemini CLI wants <code>httpUrl</code>, Windsurf <code>serverUrl</code>, Zed <code>context_servers</code>, Goose <code>uri</code>. The <a href="{{ _docs }}/MCP_CLIENTS.md" target="_blank" rel="noopener">client guide</a> has the exact form for each.</p>
@@ -375,7 +386,7 @@
     <ol>
       <li>Download <a href="{{ _skills_plugin_zip }}" id="help-plugin-zip">anthive-plugin.zip</a> and do not unpack it.</li>
       <li>Open Customize &gt; Plugins, press <em>Upload plugin</em> and choose the zip. Skills need code execution, so check under Customize (in older versions Settings &gt; Capabilities) that it is switched on.</li>
-      {% if ui.mcp %}<li>Add your MCP link as a custom connector (Customize &gt; Connectors &gt; <em>Add custom connector</em>, no sign-in) so the skills have something to talk to.</li>{% endif %}
+      {% if ui.mcp %}<li>Add your MCP link as a custom connector (Customize &gt; Connectors &gt; <em>Add custom connector</em>, no sign-in{% if mcp_oauth and mcp_oauth.claude_ai_client %}; or sign in, see <a href="#mcp-oauth">signing in</a>{% endif %}) so the skills have something to talk to.</li>{% endif %}
     </ol>
     <p>In a Claude Team or Enterprise organization you install nothing yourself: an owner adds the plugin once for everybody under Organization settings &gt; Plugins &amp; skills &gt; Upload plugin. Look under Customize &gt; Plugins for <code>anthive</code>, provided by your organization. To update, upload the new <code>anthive-plugin.zip</code>; one with the same name replaces the old version.</p>
     <p>If your app has no Plugins page, upload the skills one by one under Customize &gt; Skills &gt; <em>Upload skill</em>, <code>anthive-basics</code> and <code>anthive-setup</code> first. Use either the plugin or the single skills, not both.</p>

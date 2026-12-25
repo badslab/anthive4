@@ -12,6 +12,13 @@ client uses it. A link looks like
 
     https://anthive.example.org/mcp/u/amcp_Xy12...._Ab34....
 
+On a site with `mcp.oauth` switched on (since 2.56.0), Claude Code,
+claude.ai and Claude Desktop can also sign in with your normal Anthive login
+instead of a link: you give them `https://anthive.example.org/mcp` without a
+token and sign in on the site's login page when they ask. The MCP page and
+the help page show the client ids when a site has it; the details are in
+[MCP_OAUTH.md](MCP_OAUTH.md). Links work the same with or without it.
+
 ## Treat it like a password
 
 Anyone holding the link acts as you: they see what you can see and their

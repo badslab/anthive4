@@ -125,7 +125,9 @@
   <p class="mcp-steps" id="mcp-steps">Three steps, in this order. Check whether your AI app already has the
     Anthive skills and install them if it does not. Then ask the anthive-setup skill to connect the app; it tells
     you where to put your link.
-    Make the link itself under <a href="#mcp-mine">Your links</a>. Your link never goes into a chat.</p>
+    Make the link itself under <a href="#mcp-mine">Your links</a>. Your link never goes into a chat.{% if mcp_oauth %}
+    Claude Code{% if mcp_oauth.claude_ai_client %}, claude.ai and Claude Desktop{% endif %} can also
+    <a href="#mcp-oauth">sign in with your Anthive login</a> instead of using a link.{% endif %}</p>
 
   <div class="mcp-card" id="mcp-skills">
     <h2>Check for the Anthive skills, then install them {{ doc_toggle('mcp-skills-about', 'About skills') }}</h2>
@@ -225,6 +227,47 @@ claude plugin install anthive@anthive-skills --scope user</pre><button type="but
       Your links below and paste it only where the skill tells you.</p>
   </div>
 
+  {% if mcp_oauth %}
+  <div class="mcp-card" id="mcp-oauth">
+    <h2>Or let Claude sign in with your Anthive login {{ doc_toggle('mcp-oauth-about', 'About signing in') }}</h2>
+    {% call doc_block('About signing in', id='mcp-oauth-about') %}
+      <p>This site lets Claude sign in with OAuth, the usual "sign in with" step: your app opens this site's login
+        page, you sign in and agree, and the app gets an access key valid for one hour, which it renews in the
+        background. When that no longer works it asks you to sign in again. The key carries your user name and
+        groups, so the app sees exactly what you see, as with a link. There is no secret for you to keep.</p>
+      <p>Signing out of Anthive does not stop the app at once: a key stays valid until it expires, at most an hour.
+        An administrator who disables your account stops new keys. Personal links keep working next to sign-in;
+        other apps (Codex, Gemini CLI, Cursor, VS Code, ...) use a link.</p>
+    {% endcall %}
+    <p>No link needed for Claude Code{% if mcp_oauth.claude_ai_client %}, claude.ai and Claude Desktop{% endif %}:
+      use the MCP address below and sign in when the app asks.</p>
+    <dl class="mcp-facts" id="mcp-oauth-facts">
+      <dt>MCP server address</dt><dd>{{ mcp_oauth.mcp_url }}</dd>
+      {% if mcp_oauth.claude_ai_client %}<dt>Client id for claude.ai and Claude Desktop</dt><dd>{{ mcp_oauth.claude_client_id }}</dd>
+      <dt>Client secret for claude.ai</dt><dd>from the site's administrators, if your organisation has not added the connector for you</dd>{% endif %}
+      {% if mcp_oauth.claude_code_client_id %}<dt>Client id for Claude Code</dt><dd>{{ mcp_oauth.claude_code_client_id }} (no secret)</dd>{% endif %}
+    </dl>
+    {% if mcp_oauth.claude_code_client_id %}
+    <h3 class="subsection-head" id="mcp-oauth-code-head">Claude Code</h3>
+    <p>Run this once in your own terminal, then type <code>/mcp</code> in Claude Code, pick
+      <em>{{ mcp_connection_name }}</em> and choose <em>Authenticate</em>. Your browser opens this site's login page.</p>
+    <div class="mcp-snippet"><pre data-static-snippet id="mcp-oauth-claude-code">claude mcp add --transport http --scope user --client-id {{ mcp_oauth.claude_code_client_id }} --callback-port {{ mcp_oauth.claude_code_port }} {{ mcp_connection_name }} {{ mcp_oauth.mcp_url }}</pre><button type="button" class="mcp-btn" data-copy-static="mcp-oauth-claude-code">Copy</button></div>
+    <p class="mcp-netnote">The callback port is fixed by this site; if port {{ mcp_oauth.claude_code_port }} is
+      busy on your computer, sign-in fails and a personal link is the way out.</p>
+    {% endif %}
+    {% if mcp_oauth.claude_ai_client %}
+    <h3 class="subsection-head" id="mcp-oauth-claude-ai-head">claude.ai and Claude Desktop</h3>
+    <p>If your organisation added Anthive as a connector, open Customize, then Connectors, choose it and press
+      <em>Connect</em>. Otherwise choose <em>Add custom connector</em>, name it <em>{{ mcp_connection_name }}</em>,
+      enter the MCP server address above as the URL, open <em>Advanced settings</em> and fill in the client id
+      <em>{{ mcp_oauth.claude_client_id }}</em> and the client secret from the site's administrators. The connector
+      then also appears in Claude Desktop and the mobile apps.</p>
+    <p class="mcp-netnote">claude.ai connects from Anthropic's servers, so this only works if this site is reachable
+      from the internet.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <div class="mcp-card" id="mcp-mine" style="display:none">
     <h2>Your links</h2>
     <div id="mcp-links-list"></div>
@@ -263,7 +306,8 @@ claude plugin install anthive@anthive-skills --scope user</pre><button type="but
     <div class="mcp-panel" data-panel="claude-desktop" hidden>
       <p>In claude.ai open Customize, then Connectors, and choose <em>Add custom connector</em>. Name it
         <em>{{ mcp_connection_name }}</em>, paste the link as the URL and choose <em>No sign in</em>. The connector then also
-        appears in Claude Desktop and the mobile apps.</p>
+        appears in Claude Desktop and the mobile apps.{% if mcp_oauth and mcp_oauth.claude_ai_client %} You can also
+        sign in with your Anthive login instead of using a link: see <a href="#mcp-oauth">sign in</a> above.{% endif %}</p>
       <div class="mcp-snippet"><pre data-snippet="url"></pre><button type="button" class="mcp-btn" data-copy="url">Copy</button></div>
       <p class="mcp-netnote">claude.ai connects from Anthropic's servers, so this only works if this site is reachable
         from the internet. If it is only reachable on a campus network or VPN, use Claude Code or the

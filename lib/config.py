@@ -1620,6 +1620,36 @@ def get_authelia_users_file(cfg: Optional[Dict[str, Any]] = None) -> Optional[Pa
     return resolve_path(value) if value else None
 
 
+def get_mcp_oauth_client_facts(cfg: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """What a person needs to connect an MCP client by OAuth sign-in (``mcp.oauth``, 2.56.0,
+    doc/MCP_OAUTH.md), for the web UI's help and MCP pages; None when OAuth is off or incomplete.
+
+    Returns ``{mcp_url, issuer, claude_client_id, claude_code_client_id, claude_code_port,
+    claude_ai_client}``: the MCP URL without a token (the tokens' audience), the client ids of the
+    pre-registered Authelia clients, Claude Code's loopback port and whether the claude.ai client is
+    registered. Nothing secret: the claude.ai client's secret is never in the config. ant-mcp reads the
+    block through ``mcp_oauth.settings_from_config`` (with its own checks); this helper only reads it.
+    """
+    cfg = cfg if cfg is not None else load_config()
+    mcp = cfg.get('mcp') or {}
+    block = mcp.get('oauth') if isinstance(mcp, dict) else None
+    if not isinstance(block, dict) or block.get('enabled') is not True or mcp.get('enabled') is False:
+        return None
+    resource = str(block.get('resource') or '').strip().rstrip('/')
+    issuer = str(block.get('issuer') or '').strip().rstrip('/')
+    if not (resource.startswith('https://') and issuer.startswith('https://')):
+        return None
+    client_ids = [str(c) for c in (block.get('client_ids') or [])]
+    claude = 'anthive-claude' if 'anthive-claude' in client_ids else None
+    code = 'anthive-claude-code' if 'anthive-claude-code' in client_ids else None
+    try:
+        port = int(block.get('claude_code_port') or 33418)
+    except (TypeError, ValueError):
+        port = 33418
+    return {'mcp_url': resource, 'issuer': issuer, 'claude_client_id': claude, 'claude_code_client_id': code,
+            'claude_code_port': port, 'claude_ai_client': bool(claude and block.get('claude_ai_client'))}
+
+
 USER_ADMIN_MODES = ('two_factor', 'one_factor', 'off')
 
 

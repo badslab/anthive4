@@ -29,6 +29,30 @@ the spec drifting away from the running code.
 
 ---
 
+## 2.56.0 (unreleased): MCP sign-in with OAuth next to the personal links
+
+No REST change. The MCP server gains a second way in (doc/MCP_OAUTH.md); personal links (`/mcp/u/<token>`,
+`Authorization: Bearer amcp_...`) work exactly as before, and nothing changes on a site that leaves the new
+`site.yaml` key `mcp.oauth.enabled` off (the default).
+
+* With `mcp.oauth` on (auth.mode authelia only), ant-mcp accepts RFC 9068 JWT access tokens that the site's
+  Authelia issues to two pre-registered clients, `anthive-claude` (claude.ai, Claude Desktop, mobile, Cowork;
+  confidential) and `anthive-claude-code` (Claude Code; public, PKCE, fixed loopback port). A token gives the
+  same identity as a link of the same user (user, groups, admin rule), so tool visibility and every gate behave
+  the same.
+* With OAuth on, `GET /.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` (RFC 9728) answer
+  the protected resource metadata (resource `https://<site>/mcp`, authorization server
+  `https://<site>/authelia`). `/.well-known/oauth-authorization-server/authelia` and
+  `/.well-known/openid-configuration/authelia` reach Authelia's metadata.
+* With OAuth on, `/mcp` without a credential answers 401 with `WWW-Authenticate: Bearer resource_metadata="...", scope="..."`
+  (it used to be Authelia's cookie redirect). A refused token answers 401 with `error="invalid_token"`. A bad
+  personal link still answers `Bearer realm="anthive-mcp"`.
+* The serve config's `mcp.oauth` block (written by ant-stack) also carries `claude_code_port` and
+  `claude_ai_client` for the web UI, whose help page (`#mcp-oauth`) and MCP page (`#mcp-oauth`) describe
+  sign-in when it is on.
+
+vark and pyvark are not affected (they use the REST API with the site login).
+
 ## 2.55.0 (2026-12-25): one site, one bucket
 
 The multi-bucket setup of 2.54 is gone (decision 2026-12-23). Removed response fields, kept as a minor release
