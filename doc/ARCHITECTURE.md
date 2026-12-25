@@ -27,7 +27,7 @@ nested `CLAUDE.md` files hold the rules of each part.
 | --- | --- | --- | --- |
 | REST API | `bin/api/ant-serve` (FastAPI, DuckDB) | 8080 | `api` |
 | Web UI | `web/ant-browse` + `web/browser.py` (FastAPI, Jinja2) | 8081 | `web` |
-| MCP server | `bin/api/ant-mcp` (FastMCP, calls the REST API only) | 8090 | `mcp` |
+| MCP server | `bin/api/ant-mcp` (mcp SDK 2.x MCPServer, calls the REST API only) | 8090 | `mcp` |
 | Reverse proxy | `config/Caddyfile` | 8501 | `caddy` |
 | JupyterLite | built from `frontend/jupyter/` (`make build-jupyter`) | served by Caddy | `static` copies it into a volume |
 | Login (optional) | Authelia | | `authelia` |

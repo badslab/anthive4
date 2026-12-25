@@ -8,7 +8,7 @@ The two **runtime daemons** that expose anthive's data over network protocols.
 | `ant-mcp` | MCP server (port 8090) — exposes search / plot / analytics as MCP tools for LLM clients via the streamable-http transport. |
 | `ant-accounts` | the accounts service (port 8095) behind the admin page for local Authelia accounts (`doc/DESIGN_user_admin.md`): the only app process that writes the users file (`authelia_users_file`), through `lib/authelia_users.UsersFile`. Every call but `GET /health` needs `X-Anthive-Accounts: <accounts_secret>` (compared with `hmac.compare_digest`; 401) and the admin in `X-Anthive-Actor` (403 without one or with an actor label; 403 `not_admin` when the actor is not an enabled member of `admins` in the users file, checked by `require_enabled_admin` on the fresh parse inside every write and on the listing, because Authelia's cached groups outlive a demotion until its refresh interval). `GET /users` (no hashes), `GET /groups`, `POST /users` (201, generated password once, `no-store`), `PATCH /users/{login}` (groups, disabled, displayname, email; `extra=forbid`), `POST /users/{login}/password`; guards and errors from `AccountError`; 30 changes a minute and 10 passwords an hour per actor (`RateLimiter`); every write is read back after `--verify-delay` (2 s) and answers `verified`. Audit in `<state_dir>/accounts/audit.log`. No `from __future__ import annotations` (FastAPI must resolve the local models). Container role `accounts` in `docker/entrypoint.sh`; compose profile `accounts`. Tests: `tests/test_accounts_service.py` |
 
-Both are long-running uvicorn/FastMCP processes, started under `ant-supervisor`.
+Both are long-running uvicorn processes (FastAPI, MCPServer), started under `ant-supervisor`.
 Both depend on `lib/anthive_db.py` (DuckDB query layer), `lib/plotting.py`
 (matplotlib/seaborn rendering), `lib/analytics.py` (SELECT-only SQL sandbox),
 and `lib/config.py` (anthive.yaml loader).
@@ -392,19 +392,26 @@ and `lib/config.py` (anthive.yaml loader).
 
 ## ant-mcp specifics
 
-- FastMCP `streamable-http` transport on `/mcp`, bound to loopback.
+- mcp SDK 2.x `MCPServer`, streamable HTTP on `/mcp` (stateless), bound to loopback. `build_http_app` builds
+  the served app (SDK app, `_ImageCapabilityMiddleware`, `_McpLinkAuthMiddleware`); one endpoint serves
+  protocol 2026-07-28 (`server/discover`, no initialize) and the initialize handshake (2025-11-25 and
+  before). Tests: `tests/test_mcp_protocol_2026.py`.
 - **Personal MCP links** (`doc/MCP_LINKS.md`): `/mcp/u/<token>` (rewritten to
   `/mcp`) or `Authorization: Bearer amcp_...`. `_McpLinkAuthMiddleware`
   verifies via ant-serve `POST /internal/mcp/verify` (header
   `X-Anthive-Internal: <internal_secret>`), caches `mcp.verify_cache_seconds`,
   rate-limits per token, and puts the owner in the ASGI scope. `AnthiveMCP`
-  (FastMCP subclass) reads it per message, hides `ADMIN_ONLY_TOOLS` from
-  non-admins, and every ant-serve call carries `Remote-User`/`Remote-Groups`
+  (MCPServer subclass) reads it per message (`_RequestScopeMiddleware`, an SDK server middleware, sets
+  `_current_identity` and the image preference from the HTTP request the SDK attaches to each message),
+  hides `ADMIN_ONLY_TOOLS` from non-admins, and every ant-serve call carries `Remote-User`/`Remote-Groups`
   + the internal secret, so tools run as that user.
 - `mcp.require_token: false` restores the old unauthenticated `/mcp` (only
-  for localhost-only setups). With tokens on, FastMCP's DNS-rebinding check is
+  for localhost-only setups). With tokens on, the SDK's DNS-rebinding check is
   disabled, because behind Caddy the Host header is the public name.
-- Pinned to `mcp>=1.28,<2` (the image runs 1.30): the 2.x SDK renamed FastMCP.
+- Pinned to `mcp>=2.4.1,<3` (also in `docker/lock-overrides.txt`): 1.x stops at protocol 2025-11-25.
+  2.x protocol types use snake_case attributes (`structured_content`, `mime_type`, `read_only_hint`); the
+  wire stays camelCase. A refusal for the caller's role raises `_ToolRefused` (a `ToolError` and a
+  `PermissionError`), so it is a failed call without a traceback in the log.
 - Every tool carries MCP annotations (`@mcp.tool(annotations=...)`): `_READ_ONLY` except the writers
   `rescan_databases`, `upload_paper` (destructive: `update` replaces a record) and `journal_add`. A new
   tool that writes gets a writing annotation and an entry in `WRITERS` of
@@ -413,7 +420,8 @@ and `lib/config.py` (anthive.yaml loader).
   `Annotated[CallToolResult, <Model>]` built by `_structured_answer(text, model)`: the text as before plus
   `structuredContent` from the module-level pydantic models (`FacetTestsOutput`, `FacetEffectsOutput`,
   `FacetTopGenesOutput`), whose schema is the tool's `outputSchema`. Such a tool raises `ToolError` for a
-  refusal (`_raise_on_error_text` does not look inside a `CallToolResult`). Keep descriptions short: rules
+  refusal (with SDK 2.x every tool answer reaches `AnthiveMCP.call_tool` as a `CallToolResult`, and
+  `_raise_on_error_text` turns a single text block starting "Error <status>: " into a failed call). Keep descriptions short: rules
   belong in `lib/help_content/` (reached through `explain`) or in the answer, not in the docstring. Tests:
   the #121 section of `tests/test_mcp_api_245.py`.
 - OAuth-discovery probes (`/.well-known/oauth-*`, `/register`) are

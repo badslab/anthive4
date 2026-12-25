@@ -530,23 +530,20 @@ def test_mcp_upload_tools_gate(monkeypatch):
 
 
 def _anthive_mcp_class(cfg):
-    """AnthiveMCP from ant-mcp on a stub FastMCP base."""
+    """AnthiveMCP from ant-mcp on a stub MCPServer base."""
     import asyncio  # noqa: F401
     import contextvars
     from types import SimpleNamespace
     tree = ast.parse(MCP_PATH.read_text())
     names = {'_is_admin', '_upload_groups', '_may_upload', '_deposit_groups', '_may_deposit', 'AnthiveMCP',
-             '_raise_on_error_text', '_with_skipped_note', 'skipped_unavailable_sentence'}
+             '_raise_on_error_text', '_with_skipped_note', 'skipped_unavailable_sentence', '_ToolRefused'}
     assigns = {'UPLOAD_TOOLS', 'UPLOADS_DISABLED_MESSAGE', 'ADMIN_ONLY_TOOLS', 'DEPOSIT_TOOLS',
                'STRICT_ARGUMENT_TOOLS', '_ERROR_TEXT', '_skipped_unavailable_seen', 'MAX_SKIPPED_LISTED'}
     body = [n for n in tree.body if getattr(n, 'name', None) in names
             or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in assigns for t in n.targets))]
 
-    class StubFastMCP:
+    class StubMCPServer:
         tool_names = ('search_literature', 'check_paper', 'upload_paper', 'paper_upload_requirements')
-
-        def get_context(self):
-            raise LookupError
 
         async def list_tools(self):
             return [SimpleNamespace(name=name) for name in self.tool_names]
@@ -555,7 +552,7 @@ def _anthive_mcp_class(cfg):
             return f'ran {name}'
 
     namespace: Dict[str, Any] = {
-        'Optional': Optional, '_get_anthive_config': lambda: cfg, 'FastMCP': StubFastMCP,
+        'Optional': Optional, '_get_anthive_config': lambda: cfg, 'MCPServer': StubMCPServer,
         '_current_identity': contextvars.ContextVar('identity', default=None), 'frozenset': frozenset,
         're': __import__('re'), 'Any': Any, 'TextContent': type('TextContent', (), {}), 'ToolError': RuntimeError,
         'contextvars': contextvars, 'CallToolResult': type('CallToolResult', (), {}),

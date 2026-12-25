@@ -144,7 +144,7 @@ def _mcp_module():
 
 def test_error_text_becomes_a_failed_tool_call():
     module = _mcp_module()
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import TextContent
     error = [TextContent(type='text', text='Error 400: {"status": "bad_links"}')]
     for result in (error, (error, {'result': error[0].text})):
@@ -160,7 +160,7 @@ def test_error_text_becomes_a_failed_tool_call():
 
 def test_journal_tools_refuse_unknown_arguments():
     module = _mcp_module()
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
     server = module.AnthiveMCP('t')
     server.require_identity = False
 

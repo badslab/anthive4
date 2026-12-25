@@ -25,7 +25,7 @@ import de_labels
 
 pydantic = pytest.importorskip('pydantic')
 mcp_types = pytest.importorskip('mcp.types')
-ToolError = pytest.importorskip('mcp.server.fastmcp.exceptions').ToolError
+ToolError = pytest.importorskip('mcp.server.mcpserver.exceptions').ToolError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MCP_PATH = REPO_ROOT / 'bin' / 'api' / 'ant-mcp'
@@ -627,9 +627,9 @@ FACET_TOOLS = ('get_facet_tests', 'facet_effects', 'facet_top_genes')
 
 
 def _facet_server(namespace: Dict[str, Any]):
-    """A FastMCP server with the three facet tools as ant-mcp registers them."""
-    from mcp.server.fastmcp import FastMCP  # noqa: PLC0415
-    server = FastMCP('facet-test')
+    """An MCPServer with the three facet tools as ant-mcp registers them."""
+    from mcp.server.mcpserver import MCPServer  # noqa: PLC0415
+    server = MCPServer('facet-test')
     for name in FACET_TOOLS:
         server.add_tool(namespace[name])
     return server
@@ -642,7 +642,7 @@ def test_facet_tools_declare_an_output_schema():
                 'facet_effects': {'gene', 'facets'},
                 'facet_top_genes': {'facet', 'scope', 'rows', 'n_replicated', 'has_more'}}
     for name, fields in expected.items():
-        schema = tools[name].outputSchema
+        schema = tools[name].output_schema
         assert schema and fields <= set(schema['properties']), name
         assert 'result' not in schema['properties'], name
 
@@ -657,23 +657,23 @@ def test_get_facet_tests_structured_summary_rows_and_refusals():
     server = _facet_server(namespace)
 
     summary = _run(server.call_tool('get_facet_tests', {'db_id': 'G24/MMG'}))
-    assert summary.structuredContent['status'] == 'tested'
-    assert summary.structuredContent['n_units_tested'] == 1
-    assert summary.structuredContent['units'] == FACET_TESTS['units']
+    assert summary.structured_content['status'] == 'tested'
+    assert summary.structured_content['n_units_tested'] == 1
+    assert summary.structured_content['units'] == FACET_TESTS['units']
     assert 'genes q<0.05: 9 of 4000 (7 up, 2 down)' in summary.content[0].text
     filtered = _run(server.call_tool('get_facet_tests', {'db_id': 'G24/MMG', 'facet': 'braak'}))
-    assert filtered.structuredContent['units'] == []
+    assert filtered.structured_content['units'] == []
 
     genes = _run(server.call_tool('get_facet_tests', {'db_id': 'G24/MMG', 'level': 'genes'}))
-    assert genes.structuredContent['rows'] == rows['rows']
-    assert genes.structuredContent['n_matching'] == 3 and genes.structuredContent['q'] == 0.05
+    assert genes.structured_content['rows'] == rows['rows']
+    assert genes.structured_content['n_matching'] == 3 and genes.structured_content['q'] == 0.05
     assert 'XIST' in genes.content[0].text
 
     untested = _run(server.call_tool('get_facet_tests', {'db_id': 'G24/NONE'}))
-    assert untested.structuredContent['status'] == 'not_tested'
-    assert untested.structuredContent['reason'] == 'no donor column'
+    assert untested.structured_content['status'] == 'not_tested'
+    assert untested.structured_content['reason'] == 'no donor column'
     missing = _run(server.call_tool('get_facet_tests', {'db_id': 'G24/GONE'}))
-    assert missing.structuredContent['status'] == 'not_found'
+    assert missing.structured_content['status'] == 'not_found'
 
     for arguments in ({'db_id': 'G24/BAD'}, {'db_id': 'G24/MMG', 'level': 'cells'}):
         with pytest.raises(ToolError):
@@ -698,7 +698,7 @@ def test_facet_effects_structured_entries_per_facet():
         return card
     namespace['_get'] = fake_get
     result = _run(_facet_server(namespace).call_tool('facet_effects', {'gene': 'PTPRG'}))
-    data = result.structuredContent
+    data = result.structured_content
     assert data['gene'] == 'PTPRG' and data['exclude_secondary'] is True
     by_facet = {entry['facet']: entry for entry in data['facets']}
     assert by_facet['sex']['status'] == 'warming_up'
@@ -720,7 +720,7 @@ def test_facet_top_genes_structured_rows_and_refusal():
     namespace, _ = _load({'/facets/braak/effects/top': top, '/facets/sex/effects/top': StatusError(422, 'bad scope')})
     server = _facet_server(namespace)
     result = _run(server.call_tool('facet_top_genes', {'facet': 'braak'}))
-    data = result.structuredContent
+    data = result.structured_content
     assert data['rows'] == top['rows'] and data['n_replicated'] == 12 and data['has_more'] is True
     assert data['cell_types'] == top['cell_types'] and data['labels'] == ['Mic']
     assert 'PTPRG | ' in result.content[0].text and '12 genes replicate' in result.content[0].text

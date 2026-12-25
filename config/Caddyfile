@@ -224,7 +224,7 @@ import {$ANTHIVE_HTTP_REDIRECT_SNIPPET:caddy-http-redirect.dev}
 		file_server
 	}
 
-	# MCP server (FastMCP streamable-http). ant-mcp authenticates every
+	# MCP server (mcp SDK streamable-http). ant-mcp authenticates every
 	# request itself (personal link /mcp/u/<token> or Bearer amcp_ token)
 	# and never reads client identity headers, but strip them anyway.
 	# ANTHIVE_MCP_SNIPPET: caddy-mcp.on proxies to ant-mcp (default),
