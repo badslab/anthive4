@@ -29,7 +29,7 @@ the spec drifting away from the running code.
 
 ---
 
-## 2.56.0 (unreleased): MCP sign-in with OAuth next to the personal links
+## 2.56.0 (2026-12-25): MCP sign-in with OAuth next to the personal links
 
 No REST change. The MCP server gains a second way in (doc/MCP_OAUTH.md); personal links (`/mcp/u/<token>`,
 `Authorization: Bearer amcp_...`) work exactly as before, and nothing changes on a site that leaves the new
