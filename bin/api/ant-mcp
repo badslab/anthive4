@@ -467,9 +467,10 @@ class _RequestScopeMiddleware:
         scope = getattr(request, 'scope', None)
         resets = []
         if isinstance(scope, dict):
-            identity = (scope.get('state') or {}).get('anthive_identity')
-            if identity:
-                resets.append((_current_identity, _current_identity.set(identity)))
+            # Always set it from this request, also to None: never keep a value
+            # inherited from the task that happened to run the message.
+            identity = (scope.get('state') or {}).get('anthive_identity') or None
+            resets.append((_current_identity, _current_identity.set(identity)))
             headers = getattr(request, 'headers', None)
             if headers is not None:
                 embed = _wants_inline_images(headers.get('x-image-output', ''))

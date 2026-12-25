@@ -50,9 +50,9 @@ ingest watcher rebases its store onto the remote before it pushes, and the catal
 `.de.parquet` is deleted only by an admin's purge. Includes 2.54.2 (ant-mcp on mcp SDK 2.x, MCP protocol
 2026-07-28).
 
-## 2.54.2 (unreleased): MCP protocol 2026-07-28 via mcp SDK 2.x
+## 2.54.2 (2026-12-25): MCP protocol 2026-07-28 via mcp SDK 2.x
 
-No REST change. `API_VERSION` and the metadata cache version (12) unchanged. Clients need no change.
+No REST change. The metadata cache version (12) is unchanged. Clients need no change.
 
 * ant-mcp runs on the python mcp SDK 2.x (`mcp>=2.4.1,<3`, the image has 2.4.1; before 1.30.0). It answers
   `server/discover` at `Mcp-Protocol-Version: 2026-07-28`, the request newer Claude clients (claude.ai,
