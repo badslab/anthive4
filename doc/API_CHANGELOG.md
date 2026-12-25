@@ -29,7 +29,7 @@ the spec drifting away from the running code.
 
 ---
 
-## 2.55.0 (unreleased): one site, one bucket
+## 2.55.0 (2026-12-25): one site, one bucket
 
 The multi-bucket setup of 2.54 is gone (decision 2026-12-23). Removed response fields, kept as a minor release
 because every client that reads them treats them as optional (vark, pyvark and the web read them only when

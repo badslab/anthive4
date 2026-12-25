@@ -200,7 +200,7 @@ sudo mkdir -p /srv/anthive && sudo chown $USER /srv/anthive
 cd /srv/anthive
 git clone https://gitlab.kuleuven.be/bdslab/anthive/anthive4.git
 cd anthive4
-git checkout v2.54.2
+git checkout v2.55.0
 ```
 
 Always check out a release tag, and use the same number as the image tag in
@@ -288,7 +288,7 @@ ports:
 
 images:
   registry: registry.gitlab.kuleuven.be/bdslab/anthive/anthive4
-  tag: 2.54.2                                 # same number as the git tag (step 2)
+  tag: 2.55.0                                 # same number as the git tag (step 2)
 
 s3:                                           # skip if you have no S3 keys
   enabled: true
