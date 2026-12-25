@@ -4,7 +4,7 @@ This is the one supported way to run anthive: a docker compose stack,
 described by one file (`site.yaml`) and driven by one tool
 (`bin/ops/ant-stack`). Follow the steps in order.
 
-Every command below was run end to end on a fresh checkout for release 2.55.0.
+Every command below was run end to end on a fresh checkout for release 2.56.0.
 
 Plan about an hour, plus the time it takes to download the data.
 
