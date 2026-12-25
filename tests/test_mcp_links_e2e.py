@@ -6,7 +6,7 @@ and the real config/Caddyfile with the dev auth snippet re-pointed at the
 fake Authelia. Then drives it with the official MCP python SDK.
 
 Opt-in: ANTHIVE_E2E_MCP=1 and ANTHIVE_E2E_DATA=<folder with >=1 dataset>.
-Needs the `mcp` SDK (<2) and a caddy binary (ANTHIVE_E2E_CADDY or
+Needs the `mcp` SDK (2.x) and a caddy binary (ANTHIVE_E2E_CADDY or
 envs/caddy/caddy). Writes a temporary anthive.yaml in the repo root (removed
 afterwards; refuses to run if one exists).
 """
@@ -35,8 +35,10 @@ pytestmark = pytest.mark.skipif(
     reason='set ANTHIVE_E2E_MCP=1 and ANTHIVE_E2E_DATA to run the MCP-link e2e test')
 
 mcp_sdk = pytest.importorskip('mcp')
+import httpx2  # noqa: E402
 from mcp import ClientSession  # noqa: E402
-from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
+from mcp.client import Client  # noqa: E402
+from mcp.client.streamable_http import streamable_http_client  # noqa: E402
 
 import requests  # noqa: E402
 
@@ -163,15 +165,25 @@ def _rotate(user):
 
 
 async def _session_call(url, headers=None, tool_calls=()):
-    async with streamablehttp_client(url, headers=headers) as (read, write, _):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            tools = sorted(tool.name for tool in (await session.list_tools()).tools)
-            results = []
-            for name, args in tool_calls:
-                result = await session.call_tool(name, args)
-                results.append(result)
-            return tools, results
+    """The initialize handshake (protocol 2025-11-25), as older clients connect."""
+    async with httpx2.AsyncClient(headers=headers or {}, timeout=httpx2.Timeout(30, read=300)) as http_client:
+        async with streamable_http_client(url, http_client=http_client) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                tools = sorted(tool.name for tool in (await session.list_tools()).tools)
+                results = []
+                for name, args in tool_calls:
+                    result = await session.call_tool(name, args)
+                    results.append(result)
+                return tools, results
+
+
+async def _modern_call(url, tool_calls=()):
+    """server/discover at protocol 2026-07-28, as newer Claude clients connect."""
+    async with Client(url) as client:
+        tools = sorted(tool.name for tool in (await client.list_tools()).tools)
+        results = [await client.call_tool(name, args) for name, args in tool_calls]
+        return client.protocol_version, tools, results
 
 
 def _text(result):
@@ -198,7 +210,15 @@ def test_path_link_lists_and_calls_tools(stack):
     listing = _text(results[0])
     db_id = re.search(r'\b([A-Z0-9]{2,4}/[A-Za-z0-9]{2,4})\b', listing).group(1)
     _, info = asyncio.run(_session_call(url, tool_calls=[('get_dataset_info', {'db_id': db_id})]))
-    assert db_id in _text(info[0]) and not info[0].isError
+    assert db_id in _text(info[0]) and not info[0].is_error
+
+
+def test_path_link_with_protocol_2026(stack):
+    url = _rotate('alice')['url']
+    version, tools, results = asyncio.run(_modern_call(url, tool_calls=[('search_datasets', {})]))
+    assert version == '2026-07-28'
+    assert 'search_datasets' in tools and 'rescan_databases' not in tools
+    assert not results[0].is_error and _text(results[0])
 
 
 def test_bearer_header(stack):
@@ -213,9 +233,9 @@ def test_admin_gets_admin_tools_and_user_cannot_call_them(stack):
     assert {'analytics_viz', 'rescan_databases'} <= set(tools)
     user_url = _rotate('alice')['url']
     _, results = asyncio.run(_session_call(user_url, tool_calls=[('rescan_databases', {})]))
-    assert results[0].isError and 'admins' in _text(results[0])
+    assert results[0].is_error and 'admins' in _text(results[0])
     _, admin_results = asyncio.run(_session_call(admin_url, tool_calls=[('rescan_databases', {})]))
-    assert not admin_results[0].isError and 'Rescan complete' in _text(admin_results[0])
+    assert not admin_results[0].is_error and 'Rescan complete' in _text(admin_results[0])
 
 
 def _status(url, headers=None):

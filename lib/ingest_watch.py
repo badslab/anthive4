@@ -127,7 +127,7 @@ class StateDB:
         self.on_transition: Optional[Callable[[str, str, str, Dict[str, Any]], None]] = None
         columns = {row[1] for row in self.conn.execute('PRAGMA table_info(items)')}
         for column in ('sha256', 'approval', 'shared_keys', 'post_failed', 'incoming_kept'):
-            if column not in columns:                  # state files written before 2026-10-14 (incoming_kept: 2.54.2)
+            if column not in columns:                  # state files written before 2026-10-14 (incoming_kept: 2.55.0)
                 self.conn.execute(f'ALTER TABLE items ADD COLUMN {column} TEXT')
         self.conn.commit()
 

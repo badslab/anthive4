@@ -47,7 +47,21 @@ present), and they were only ever sent on sites with named buckets or copies:
 
 Not API: `ant-stack rescan` (a catalogue scan from inside the api container, for the keyless host cron), the
 ingest watcher rebases its store onto the remote before it pushes, and the catalog copy of a dataset's
-`.de.parquet` is deleted only by an admin's purge.
+`.de.parquet` is deleted only by an admin's purge. Includes 2.54.2 (ant-mcp on mcp SDK 2.x, MCP protocol
+2026-07-28).
+
+## 2.54.2 (unreleased): MCP protocol 2026-07-28 via mcp SDK 2.x
+
+No REST change. `API_VERSION` and the metadata cache version (12) unchanged. Clients need no change.
+
+* ant-mcp runs on the python mcp SDK 2.x (`mcp>=2.4.1,<3`, the image has 2.4.1; before 1.30.0). It answers
+  `server/discover` at `Mcp-Protocol-Version: 2026-07-28`, the request newer Claude clients (claude.ai,
+  Cowork, Claude Code, Claude Desktop) send first. SDK 1.30.0 answered it with 400, so clients that do not
+  fall back to `initialize` never connected. Clients that use the initialize handshake (2025-06-18,
+  2025-11-25) are served as before on the same endpoint, `/mcp` and `/mcp/u/<token>`, still stateless.
+* Same tools, arguments and answers. `serverInfo.version` is now the Anthive release (it was the SDK's).
+  A tool refused for the caller's role (admin-only tools, paper uploads, deposits) is still a failed call
+  (`isError`) with the same text.
 
 ## 2.54.1 (2026-12-20): keyless containers with named buckets and copies
 

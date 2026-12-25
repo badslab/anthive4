@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # dependencies = [
-#   "mcp>=1.28,<2",
+#   "mcp>=2.4.1,<3",
 #   "httpx>=0.27.0",
 #   "pyyaml>=6.0",
 # ]
@@ -54,20 +54,22 @@ from urllib.parse import quote, urlencode
 import httpx
 import uvicorn
 import yaml
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field
 
 # Tool annotations (MCP hints; clients may skip the approval prompt for read-only tools). Every tool reads
 # only Anthive's own catalog and library, so none is open-world. The three writers are set per tool below.
-_READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
-_WRITES_RESCAN = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
-_WRITES_JOURNAL = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
-                                  openWorldHint=False)
+_READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+_WRITES_RESCAN = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True,
+                                 open_world_hint=False)
+_WRITES_JOURNAL = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False,
+                                  open_world_hint=False)
 # upload_paper with update=true replaces an existing record, so it counts as destructive.
-_WRITES_PAPER = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
+_WRITES_PAPER = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False,
+                                open_world_hint=False)
 
 
 # ── Structured output of the facet tools (GitLab #121) ─────────────────────────
@@ -154,7 +156,7 @@ class FacetTestsOutput(BaseModel):
 def _structured_answer(text: str, payload: BaseModel) -> CallToolResult:
     """The tool's text for the reader plus the same answer as structuredContent (validated against the model)."""
     return CallToolResult(content=[TextContent(type='text', text=text)],
-                          structuredContent=payload.model_dump(mode='json'))
+                          structured_content=payload.model_dump(mode='json'))
 
 
 # ── Image embedding ────────────────────────────────────────────────────────────
@@ -197,7 +199,7 @@ def _plot_content(image_bytes: bytes, output_format: str, url: str, caption: str
         lines.append(caption)
     return [
         TextContent(type='text', text='\n\n'.join(lines) or 'Figure'),
-        ImageContent(type='image', data=base64.b64encode(image_bytes).decode(), mimeType=mime),
+        ImageContent(type='image', data=base64.b64encode(image_bytes).decode(), mime_type=mime),
     ]
 
 
@@ -337,7 +339,7 @@ def _may_deposit(identity: Optional[dict]) -> bool:
 
 
 class _McpLinkAuthMiddleware:
-    """ASGI middleware enforcing personal MCP links in front of FastMCP."""
+    """ASGI middleware enforcing personal MCP links in front of the MCP server."""
 
     def __init__(self, app, *, api_base_url: str, internal_secret: str,
                  require_token: bool = True, rate_limit_per_minute: int = 120,
@@ -441,13 +443,46 @@ class _McpLinkAuthMiddleware:
         await self._app(scope, receive, send)
 
 
-# Tools that refuse arguments they do not declare (FastMCP drops them silently otherwise): a note written
+# Tools that refuse arguments they do not declare (the SDK drops them silently otherwise): a note written
 # without the pointers the caller meant to give is worse than a refusal.
 STRICT_ARGUMENT_TOOLS = frozenset({'journal_list', 'journal_add', 'journal_open_issues'})
 
 
-class AnthiveMCP(FastMCP):
-    """FastMCP that runs each tool call as the verified link owner and hides
+class _ToolRefused(ToolError, PermissionError):
+    """A tool refused for the caller's role or a site setting: a failed call (isError), no traceback in the log."""
+
+
+class _RequestScopeMiddleware:
+    """MCP server middleware: each MCP message runs with the link owner and the image preference of its own
+    HTTP request.
+
+    ``_McpLinkAuthMiddleware`` puts the owner in the ASGI scope (``state.anthive_identity``) and the client
+    may send ``X-Image-Output``. The SDK can run a message in another task than the HTTP request, where the
+    context variables of the ASGI middlewares are not set, so they are set again here from the request the
+    SDK attached to the message. Messages without an HTTP request (stdio, tests) keep the current values.
+    """
+
+    async def __call__(self, ctx, call_next):
+        request = getattr(ctx, 'request', None)
+        scope = getattr(request, 'scope', None)
+        resets = []
+        if isinstance(scope, dict):
+            identity = (scope.get('state') or {}).get('anthive_identity')
+            if identity:
+                resets.append((_current_identity, _current_identity.set(identity)))
+            headers = getattr(request, 'headers', None)
+            if headers is not None:
+                embed = _wants_inline_images(headers.get('x-image-output', ''))
+                resets.append((_client_displays_images, _client_displays_images.set(embed)))
+        try:
+            return await call_next(ctx)
+        finally:
+            for variable, token in reversed(resets):
+                variable.reset(token)
+
+
+class AnthiveMCP(MCPServer):
+    """MCPServer that runs each tool call as the verified link owner and hides
     admin-only tools from everyone else."""
 
     require_identity = True
@@ -461,14 +496,7 @@ class AnthiveMCP(FastMCP):
         return bool(await self.uploads_probe(identity))
 
     def _identity_from_request(self) -> Optional[dict]:
-        try:
-            request = self.get_context().request_context.request
-        except (LookupError, ValueError, AttributeError):
-            request = None
-        if request is not None:
-            identity = (getattr(request, 'scope', {}).get('state') or {}).get('anthive_identity')
-            if identity:
-                return identity
+        # Set per MCP message by _RequestScopeMiddleware (or by the ASGI middleware in the same task).
         return _current_identity.get()
 
     async def list_tools(self):
@@ -482,16 +510,16 @@ class AnthiveMCP(FastMCP):
             tools = [tool for tool in tools if tool.name not in DEPOSIT_TOOLS]
         return tools
 
-    async def call_tool(self, name, arguments):
+    async def call_tool(self, name, arguments, context=None):
         identity = self._identity_from_request()
         if self.require_identity and name in ADMIN_ONLY_TOOLS and not _is_admin(identity):
-            raise PermissionError(f"The '{name}' tool is restricted to Anthive admins.")
+            raise _ToolRefused(f"The '{name}' tool is restricted to Anthive admins.")
         if self.require_identity and name in UPLOAD_TOOLS and not _may_upload(identity):
-            raise PermissionError(f"The '{name}' tool needs permission to upload papers.")
+            raise _ToolRefused(f"The '{name}' tool needs permission to upload papers.")
         if name in UPLOAD_TOOLS and not await self._uploads_enabled(identity):
-            raise PermissionError(UPLOADS_DISABLED_MESSAGE)
+            raise _ToolRefused(UPLOADS_DISABLED_MESSAGE)
         if name in DEPOSIT_TOOLS and not _may_deposit(identity):
-            raise PermissionError(f"The '{name}' tool is for users who may deposit datasets.")
+            raise _ToolRefused(f"The '{name}' tool is for users who may deposit datasets.")
         if name in STRICT_ARGUMENT_TOOLS:
             tool = self._tool_manager.get_tool(name)
             known = set(((tool.parameters or {}).get('properties') or {}) if tool else ())
@@ -502,7 +530,8 @@ class AnthiveMCP(FastMCP):
         ctx_token = _current_identity.set(identity)
         skipped_token = _skipped_unavailable_seen.set(set())
         try:
-            result = await super().call_tool(name, arguments)
+            result = await (super().call_tool(name, arguments) if context is None
+                            else super().call_tool(name, arguments, context))
             skipped = set(_skipped_unavailable_seen.get() or ())
         finally:
             _skipped_unavailable_seen.reset(skipped_token)
@@ -532,7 +561,10 @@ def _with_skipped_note(result: Any, skipped: set) -> Any:
 
 
 def _raise_on_error_text(result: Any) -> None:
-    content = result[0] if isinstance(result, tuple) and result else result
+    if isinstance(result, CallToolResult):
+        content = result.content
+    else:
+        content = result[0] if isinstance(result, tuple) and result else result
     if isinstance(content, (list, tuple)) and len(content) == 1 and isinstance(content[0], TextContent) \
             and _ERROR_TEXT.match(content[0].text or ''):
         raise ToolError(content[0].text)
@@ -691,6 +723,19 @@ import auth_rules  # noqa: E402
 from de_labels import DE_TECHNICAL_TERM, de_method_level  # noqa: E402,F401 - DE_TECHNICAL_TERM is used inside main()
 
 _anthive_cfg = _get_anthive_config().get('mcp', {})
+
+# The streamable HTTP endpoint; /mcp/u/<token> is rewritten to it by _McpLinkAuthMiddleware.
+MCP_HTTP_PATH = '/mcp'
+
+
+def _anthive_version() -> str:
+    """The release in lib/__init__.py, reported to clients as serverInfo.version ('' when unreadable)."""
+    try:
+        text = (_script_dir.parent.parent / 'lib' / '__init__.py').read_text()
+    except OSError:
+        return ''
+    match = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+    return match.group(1) if match else ''
 
 
 WARMING_UP_MESSAGE = ("The Anthive server is warming up after a restart (it builds its facet caches in the "
@@ -955,6 +1000,46 @@ def _mcp_public_url(mcp_url: Optional[str], public_base_url: Optional[str]) -> O
     return None
 
 
+def _transport_security(require_token: bool) -> Optional[TransportSecuritySettings]:
+    """Behind Caddy the Host header is the public name; with token auth in force, DNS-rebinding protection adds
+    nothing and would 421 every proxied request, so it only stays on in legacy (tokenless) mode, where the SDK
+    turns it on for a loopback host."""
+    return TransportSecuritySettings(enable_dns_rebinding_protection=False) if require_token else None
+
+
+def build_http_app(mcp: MCPServer, *, host: str, require_token: bool, api_base_url: str = '',
+                   internal_secret: str = '', settings: Optional[dict] = None,
+                   http_client: Optional[httpx.AsyncClient] = None):
+    """The ASGI app served over streamable HTTP: the SDK's app on ``MCP_HTTP_PATH``, wrapped in the image
+    preference and (with tokens) the personal-link check.
+
+    Stateless: no tool keeps per-session state (identity comes per request from the link, analytics sessions
+    live in ant-serve). SDK 2.x serves clients on protocol 2026-07-28 (``server/discover``, no initialize) and
+    older clients (the initialize handshake, 2025-11-25 and before) on the same endpoint.
+    """
+    settings = settings or {}
+    starlette_app = mcp.streamable_http_app(
+        streamable_http_path=MCP_HTTP_PATH,
+        stateless_http=True,
+        transport_security=_transport_security(require_token),
+        host=host,
+    )
+    asgi_app = _ImageCapabilityMiddleware(starlette_app)
+    if require_token:
+        asgi_app = _McpLinkAuthMiddleware(
+            asgi_app,
+            api_base_url=api_base_url,
+            internal_secret=internal_secret,
+            require_token=True,
+            rate_limit_per_minute=int(settings.get('rate_limit_per_minute', 120)),
+            cache_seconds=float(settings.get('verify_cache_seconds', 30)),
+            negative_cache_seconds=float(settings.get('verify_negative_cache_seconds', 5)),
+            mcp_path=MCP_HTTP_PATH,
+            http_client=http_client,
+        )
+    return asgi_app
+
+
 def main() -> None:
     args = _parse_args()
     api_base_url = args.api_url.rstrip('/')
@@ -968,22 +1053,12 @@ def main() -> None:
 
     require_token = bool(_anthive_cfg.get('require_token', True))
     AnthiveMCP.require_identity = require_token
-    # Behind Caddy the Host header is the public name; with token auth in
-    # force, DNS-rebinding protection adds nothing and would 421 every
-    # proxied request, so it only stays on in legacy (tokenless) mode.
-    transport_security = (TransportSecuritySettings(enable_dns_rebinding_protection=False)
-                          if require_token else None)
+    transport_security = _transport_security(require_token)
 
     mcp = AnthiveMCP(
-        name='anthive',
-        host=args.host,
-        port=args.port,
-        transport_security=transport_security,
-        # Stateless: Claude clients on MCP-Protocol-Version 2026-07-28 send no
-        # Mcp-Session-Id, and the stateful transport answered every request after
-        # initialize with 400. No tool keeps per-session state (identity comes per
-        # request from the link, analytics sessions live in ant-serve).
-        stateless_http=True,
+        'anthive',
+        version=_anthive_version(),
+        middleware=[_RequestScopeMiddleware()],
         instructions=(
             'Anthive is a single-cell RNA-seq data browser with ~190 curated datasets and a\n'
             'library of the papers behind them.\n'
@@ -4489,20 +4564,9 @@ def main() -> None:
     if args.transport == 'stdio':
         mcp.run(transport='stdio')
     elif args.transport == 'streamable-http':
-        starlette_app = mcp.streamable_http_app()
-        asgi_app = _ImageCapabilityMiddleware(starlette_app)
-        if require_token:
-            asgi_app = _McpLinkAuthMiddleware(
-                asgi_app,
-                api_base_url=api_base_url,
-                internal_secret=internal_secret,
-                require_token=True,
-                rate_limit_per_minute=int(_anthive_cfg.get('rate_limit_per_minute', 120)),
-                cache_seconds=float(_anthive_cfg.get('verify_cache_seconds', 30)),
-                negative_cache_seconds=float(_anthive_cfg.get('verify_negative_cache_seconds', 5)),
-                mcp_path=mcp.settings.streamable_http_path,
-            )
-        else:
+        asgi_app = build_http_app(mcp, host=args.host, require_token=require_token, api_base_url=api_base_url,
+                                  internal_secret=internal_secret, settings=_anthive_cfg)
+        if not require_token:
             print('  WARNING: mcp.require_token is false; /mcp is unauthenticated')
         uvicorn.run(
             asgi_app,
@@ -4510,7 +4574,7 @@ def main() -> None:
             port=args.port,
         )
     else:
-        mcp.run(transport=args.transport)
+        mcp.run(transport=args.transport, host=args.host, port=args.port, transport_security=transport_security)
 
 
 if __name__ == '__main__':

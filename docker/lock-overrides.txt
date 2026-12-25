@@ -27,10 +27,10 @@ pandas>=2.0,<3.0
 # verified (tests/test_h5ad_round_trip.py guards it), every header caps <4.
 h5py>=3.8,<4
 
-# mcp: ant-mcp is written against the 1.x FastMCP API (mcp.server.fastmcp);
-# the image runs 1.30; 1.28 is the floor (GitLab #120). 2.x is a major version: keep it out until
-# ant-mcp is ported and tested.
-mcp>=1.28,<2
+# mcp: ant-mcp uses the 2.x MCPServer API (mcp.server.mcpserver); 2.4.1 is the floor because
+# 1.x stops at protocol 2025-11-25 and newer Claude clients first send server/discover at
+# 2026-07-28. 3.x is a major version: keep it out until ant-mcp is ported and tested.
+mcp>=2.4.1,<3
 
 # duckdb: ant-serve's sandbox needs allowed_paths (>= 1.3); 1.5.x is the
 # tested range. Headers ask for >=0.10 which would allow anything.

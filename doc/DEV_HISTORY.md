@@ -499,7 +499,7 @@ The release notes that had grown inside the `ant-stack` row of the bin/ops tool 
     (`missing_duckdb_advice`), not at `s3.api_access: read` or `ant-stack ingest -- ant sync pull`. The stale
     status message formats its age (`share.format_age`) and says it is judged on `checked_at`. A YAML syntax
     error in site.yaml is one line with file, line and column (`yaml_error_line`), exit 2.
-- 2.54.2, a watcher for a site on another host (2026-12-21): the dev box gets a second watcher for
+- 2.55.0 (worked on as 2.54.2; that number went to the MCP SDK 2.x patch), a watcher for a site on another host (2026-12-21): the dev box gets a second watcher for
   anthive.bdslab.org, whose api runs keyless on gbw-s-cbd03 and learns about datasets only from its hourly git
   pull and `ant sync pull`. The 2.54.1 refusal of `api_url: off` stopped it. Rather than inferring the mode from
   `api_url`, it is the explicit key `ingest_watch.served_elsewhere`, which requires the api off at both levels

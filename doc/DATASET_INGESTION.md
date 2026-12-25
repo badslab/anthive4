@@ -408,7 +408,7 @@ that waits too long, and it is then a warning.
 ### A watcher for a site on another host
 
 A watcher can publish for a site whose api runs on another machine, with no listener the watcher host can
-reach (since 2.54.2). The site then learns about new datasets only through its own hourly cron job, which runs
+reach (since 2.55.0). The site then learns about new datasets only through its own hourly cron job, which runs
 `git pull` in its h5adstore repository, `ant sync pull` and a rescan (see "Keyless containers (host-side sync)" in
 `doc/DEPLOY_CONTAINERS.md`). Give that watcher its own `anthive.yaml` (and its own state dir and store checkout)
 with

@@ -19,7 +19,7 @@ jinja2>=3.1.0
 markdown>=3.5.0
 markdown-it-py>=3.0.0
 matplotlib>=3.7.0
-mcp>=1.28,<2  # override (headers: mcp>=1.28,<2)
+mcp>=2.4.1,<3  # override (headers: mcp>=2.4.1,<3)
 numpy>=2.0,<2.5  # override (headers: numpy<2.5; numpy>=1.24,<2.5; numpy>=1.24.0,<2.5; numpy>=1.26,<2.5)
 openai>=1.30.0
 pandas>=2.0,<3.0  # override (headers: pandas<3.0; pandas>=1.5,<3.0; pandas>=2.0.0,<3.0)

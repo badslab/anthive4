@@ -63,11 +63,11 @@ def test_writers_and_readers_are_marked_as_such():
 def test_annotation_values():
     constants = _constants()
     read_only = constants['_READ_ONLY']
-    assert read_only.readOnlyHint is True and read_only.openWorldHint is False
+    assert read_only.read_only_hint is True and read_only.open_world_hint is False
     for constant in WRITERS.values():
-        assert constants[constant].readOnlyHint is False
-        assert constants[constant].openWorldHint is False
+        assert constants[constant].read_only_hint is False
+        assert constants[constant].open_world_hint is False
     # upload_paper with update=true replaces a record
-    assert constants['_WRITES_PAPER'].destructiveHint is True
-    assert constants['_WRITES_JOURNAL'].destructiveHint is False
-    assert constants['_WRITES_RESCAN'].idempotentHint is True
+    assert constants['_WRITES_PAPER'].destructive_hint is True
+    assert constants['_WRITES_JOURNAL'].destructive_hint is False
+    assert constants['_WRITES_RESCAN'].idempotent_hint is True

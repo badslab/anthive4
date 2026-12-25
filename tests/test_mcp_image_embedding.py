@@ -60,7 +60,7 @@ def test_png_is_embedded_with_link_and_caption(mcp_helpers):
     text, image = result
     assert isinstance(text, TextContent) and isinstance(image, ImageContent)
     assert text.text == 'View online: https://x.org/plots/a.html\n\nA caption'
-    assert image.mimeType == 'image/png' and base64.b64decode(image.data) == b'\x89PNGdata'
+    assert image.mime_type == 'image/png' and base64.b64decode(image.data) == b'\x89PNGdata'
 
 
 @pytest.mark.parametrize('fmt', ['svg', 'pdf'])

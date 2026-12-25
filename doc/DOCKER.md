@@ -45,7 +45,8 @@ scripts, applies `docker/lock-overrides.txt`, and resolves one lock with
   cannot share a venv with current scanpy.
 - numpy is pinned to 2.x: ant-ucell's header caps it below 2, but the live
   server runs numpy 2.4 and ant-ucell only uses plain array operations.
-- mcp stays on 1.x: ant-mcp uses the 1.x FastMCP API.
+- mcp is on 2.x (2.4.1 or later, below 3): ant-mcp uses the 2.x MCPServer API, and 1.x cannot speak
+  protocol 2026-07-28.
 - duckdb is pinned to the tested 1.3 to 1.5 range.
 
 gen-lock compiles into a temporary file and writes the `.in` and the lock
