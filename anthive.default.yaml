@@ -705,6 +705,28 @@ mcp:
   # (auto-created, mode 0600). Changing it invalidates every link.
   token_secret: null
 
+  # ── OAuth sign-in (2.56.0, doc/MCP_OAUTH.md) ────────────────────────
+  # Next to the links, ant-mcp accepts OAuth access tokens from the site's
+  # Authelia (RFC 9068 JWTs, RS256). ant-stack fills this block from
+  # site.yaml mcp.oauth; a host install writes it by hand.
+  oauth:
+    enabled: false
+    # iss of the tokens: Authelia's public URL, e.g. https://anthive.example.org/authelia
+    issuer: null
+    # aud the tokens must carry: the public MCP URL, e.g. https://anthive.example.org/mcp
+    resource: null
+    # where ant-mcp reads Authelia's signing keys (an internal URL is fine)
+    jwks_url: null
+    # tokens of these Authelia clients count
+    client_ids: [anthive-claude, anthive-claude-code]
+    scopes: [openid, profile, groups, offline_access]
+    # for the web UI's instructions: the loopback port Claude Code signs in
+    # on (`claude mcp add ... --client-id anthive-claude-code --callback-port
+    # <port>`), and whether the claude.ai client is registered (it has a
+    # secret, `ant-stack mcp-oauth-secret`)
+    claude_code_port: 33418
+    claude_ai_client: false
+
 # S3 sync policy — what to pull locally, how to cap the local store
 # -----------------------------------------------------------------
 # The h5adstore is canonical on S3. ``ant-sync pull`` decides what to

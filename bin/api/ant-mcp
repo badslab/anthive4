@@ -4,6 +4,7 @@
 #   "mcp>=2.4.1,<3",
 #   "httpx>=0.27.0",
 #   "pyyaml>=6.0",
+#   "pyjwt[crypto]>=2.10,<3",
 # ]
 # ///
 """
@@ -41,6 +42,7 @@ import binascii
 import collections
 import contextvars
 import json
+import logging
 import re
 import sys
 import time
@@ -344,8 +346,14 @@ class _McpLinkAuthMiddleware:
     def __init__(self, app, *, api_base_url: str, internal_secret: str,
                  require_token: bool = True, rate_limit_per_minute: int = 120,
                  cache_seconds: float = 30.0, negative_cache_seconds: float = 5.0,
-                 mcp_path: str = '/mcp', http_client: Optional[httpx.AsyncClient] = None) -> None:
+                 mcp_path: str = '/mcp', http_client: Optional[httpx.AsyncClient] = None,
+                 oauth=None, jwks=None, oauth_is_admin=None) -> None:
+        """``oauth`` (``mcp_oauth.OAuthSettings``), ``jwks`` (``mcp_oauth.JwksCache``) and ``oauth_is_admin``
+        (the admin rule for a user and groups) switch on OAuth access tokens next to the links (2.56.0)."""
         self._app = app
+        self._oauth = oauth
+        self._jwks = jwks
+        self._oauth_is_admin = oauth_is_admin or (lambda user, groups: False)
         self._verify_url = f"{api_base_url.rstrip('/')}/internal/mcp/verify"
         self._secret = internal_secret
         self._require_token = require_token
@@ -358,15 +366,48 @@ class _McpLinkAuthMiddleware:
         self._client = http_client or httpx.AsyncClient(timeout=httpx.Timeout(10.0))
 
     @staticmethod
-    async def _reject(send, status: int, message: str) -> None:
+    async def _reject(send, status: int, message: str, www_authenticate: Optional[str] = None) -> None:
         body = json.dumps({'error': 'unauthorized' if status == 401 else 'error',
                            'detail': message}).encode()
         headers = [(b'content-type', b'application/json'),
                    (b'content-length', str(len(body)).encode())]
         if status == 401:
-            headers.append((b'www-authenticate', b'Bearer realm="anthive-mcp"'))
+            headers.append((b'www-authenticate',
+                            (www_authenticate or 'Bearer realm="anthive-mcp"').encode('latin-1')))
         await send({'type': 'http.response.start', 'status': status, 'headers': headers})
         await send({'type': 'http.response.body', 'body': body})
+
+    async def _send_resource_metadata(self, scope, send) -> None:
+        """RFC 9728 protected resource metadata (GET or HEAD only); names the site's Authelia as issuer."""
+        import mcp_oauth  # noqa: PLC0415 - lib/ joins sys.path further down
+        if scope.get('method') not in ('GET', 'HEAD'):
+            body = b'{"error":"method_not_allowed"}'
+            await send({'type': 'http.response.start', 'status': 405, 'headers': [
+                (b'content-type', b'application/json'), (b'allow', b'GET, HEAD'),
+                (b'content-length', str(len(body)).encode())]})
+            await send({'type': 'http.response.body', 'body': body})
+            return
+        body = json.dumps(mcp_oauth.protected_resource_metadata(self._oauth)).encode()
+        await send({'type': 'http.response.start', 'status': 200, 'headers': [
+            (b'content-type', b'application/json'), (b'cache-control', b'public, max-age=300'),
+            (b'content-length', str(len(body)).encode())]})
+        await send({'type': 'http.response.body', 'body': b'' if scope.get('method') == 'HEAD' else body})
+
+    def _wants_oauth(self, token: str) -> bool:
+        """A bearer token that goes to the OAuth check: OAuth on and a JWT. ``amcp_`` links never do."""
+        import mcp_oauth  # noqa: PLC0415
+        return self._oauth is not None and not token.startswith('amcp_') and mcp_oauth.looks_like_jwt(token)
+
+    async def _verify_oauth(self, token: str) -> tuple[Optional[dict], str]:
+        """(identity, '') for an accepted access token, else (None, reason word). Never logs the token."""
+        import mcp_oauth  # noqa: PLC0415
+        try:
+            identity = await mcp_oauth.verify_access_token(token, self._oauth, self._jwks,
+                                                           is_admin=self._oauth_is_admin)
+        except mcp_oauth.OAuthTokenError as error:
+            logging.getLogger('anthive.mcp.oauth').info('OAuth access token refused: %s', error.reason)
+            return None, str(error)
+        return identity, ''
 
     async def _verify(self, token: str, client_ip: Optional[str]) -> Optional[dict]:
         now = time.monotonic()
@@ -401,6 +442,9 @@ class _McpLinkAuthMiddleware:
             await self._app(scope, receive, send)
             return
         path = scope.get('path', '')
+        if self._oauth is not None and path in self._oauth.metadata_paths:
+            await self._send_resource_metadata(scope, send)
+            return
         headers = {k.lower(): v for k, v in scope.get('headers', [])}
         token = None
         prefix = f"{self._mcp_path}/u/"
@@ -412,7 +456,17 @@ class _McpLinkAuthMiddleware:
             auth = headers.get(b'authorization', b'').decode('latin-1')
             if auth.lower().startswith('bearer '):
                 token = auth[7:].strip()
+                if self._wants_oauth(token):
+                    await self._serve_oauth(token, scope, receive, send)
+                    return
             elif self._require_token:
+                if self._oauth is not None:
+                    import mcp_oauth  # noqa: PLC0415
+                    await self._reject(send, 401,
+                        'Sign in to use this MCP server: your client opens the Anthive login (OAuth). '
+                        'A personal link from the web UI (account menu, "MCP link") works too.',
+                        mcp_oauth.www_authenticate(self._oauth))
+                    return
                 await self._reject(send, 401,
                     'This MCP server needs your personal link. Get it in the Anthive '
                     'web UI (account menu, "MCP link") and use it as the server URL, '
@@ -431,16 +485,36 @@ class _McpLinkAuthMiddleware:
             if self._over_rate_limit(token):
                 await self._reject(send, 429, 'Too many requests for this MCP link; slow down.')
                 return
-            state = dict(scope.get('state') or {})
-            state['anthive_identity'] = identity
-            scope = dict(scope, state=state)
-            ctx_token = _current_identity.set(identity)
-            try:
-                await self._app(scope, receive, send)
-            finally:
-                _current_identity.reset(ctx_token)
+            await self._admit(identity, scope, receive, send)
             return
         await self._app(scope, receive, send)
+
+    async def _serve_oauth(self, token: str, scope, receive, send) -> None:
+        """An OAuth access token on /mcp: verified locally (``mcp_oauth``), rate limited per user, then the
+        same identity handling as a link. A refused token is a 401 with ``error="invalid_token"`` so the
+        client refreshes it or signs in again."""
+        import mcp_oauth  # noqa: PLC0415
+        identity, message = await self._verify_oauth(token)
+        if identity is None:
+            await self._reject(send, 401, message + ' Sign in again from your MCP client.',
+                               mcp_oauth.www_authenticate(self._oauth, error='invalid_token'))
+            return
+        if self._over_rate_limit(f"oauth:{identity['user']}"):
+            await self._reject(send, 429, 'Too many requests for this account; slow down.')
+            return
+        await self._admit(identity, scope, receive, send)
+
+    async def _admit(self, identity: dict, scope, receive, send) -> None:
+        """Run the MCP app as ``identity``: in the ASGI scope (read per message by _RequestScopeMiddleware)
+        and in the context variable for this task."""
+        state = dict(scope.get('state') or {})
+        state['anthive_identity'] = identity
+        scope = dict(scope, state=state)
+        ctx_token = _current_identity.set(identity)
+        try:
+            await self._app(scope, receive, send)
+        finally:
+            _current_identity.reset(ctx_token)
 
 
 # Tools that refuse arguments they do not declare (the SDK drops them silently otherwise): a note written
@@ -1027,6 +1101,7 @@ def build_http_app(mcp: MCPServer, *, host: str, require_token: bool, api_base_u
     )
     asgi_app = _ImageCapabilityMiddleware(starlette_app)
     if require_token:
+        oauth, jwks, oauth_is_admin = _oauth_parts(settings, http_client)
         asgi_app = _McpLinkAuthMiddleware(
             asgi_app,
             api_base_url=api_base_url,
@@ -1037,8 +1112,40 @@ def build_http_app(mcp: MCPServer, *, host: str, require_token: bool, api_base_u
             negative_cache_seconds=float(settings.get('verify_negative_cache_seconds', 5)),
             mcp_path=MCP_HTTP_PATH,
             http_client=http_client,
+            oauth=oauth,
+            jwks=jwks,
+            oauth_is_admin=oauth_is_admin,
         )
     return asgi_app
+
+
+def _oauth_parts(settings: dict, http_client: Optional[httpx.AsyncClient]):
+    """(OAuthSettings, JwksCache, admin rule) when ``mcp.oauth`` is on, else (None, None, None).
+
+    The keys come from Authelia over the compose network (``mcp.oauth.jwks_url``); the admin rule is ant-serve's
+    (``auth_rules.identity_is_admin`` with this site's auth settings), so an OAuth caller and the owner of a link
+    with the same user and groups get the same identity."""
+    import mcp_oauth  # noqa: PLC0415
+    from config import get_auth_settings  # noqa: PLC0415
+    oauth = mcp_oauth.settings_from_config({'mcp': settings})
+    if oauth is None:
+        return None, None, None
+    client = http_client or httpx.AsyncClient(timeout=httpx.Timeout(10.0))
+
+    async def fetch_jwks() -> dict:
+        response = await client.get(oauth.jwks_url, headers=oauth.jwks_request_headers)
+        response.raise_for_status()
+        return response.json()
+
+    try:
+        auth = get_auth_settings(_get_anthive_config())
+    except Exception:  # noqa: BLE001 - unreadable auth block: nobody is an admin through OAuth
+        auth = {'mode': 'none', 'admins': set()}
+
+    def is_admin(user: str, groups: list) -> bool:
+        return auth_rules.identity_is_admin(user, groups, auth)
+
+    return oauth, mcp_oauth.JwksCache(fetch=fetch_jwks), is_admin
 
 
 def main() -> None:
@@ -4569,6 +4676,10 @@ def main() -> None:
                                   internal_secret=internal_secret, settings=_anthive_cfg)
         if not require_token:
             print('  WARNING: mcp.require_token is false; /mcp is unauthenticated')
+            if (_anthive_cfg.get('oauth') or {}).get('enabled'):
+                print('  WARNING: mcp.oauth is ignored while mcp.require_token is false')
+        elif (_anthive_cfg.get('oauth') or {}).get('enabled'):
+            print(f"  OAuth:      on (issuer {_anthive_cfg['oauth'].get('issuer')}), next to the personal links")
         uvicorn.run(
             asgi_app,
             host=args.host,

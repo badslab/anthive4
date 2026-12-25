@@ -82,6 +82,7 @@ After the 2026-06 reorgs, the consumers live under:
 | `checksum.py` | `sha256_file` (chunked, the one file hash; `s3_etag` re-exports it) and its older name `calculate_sha256` |
 | `sql_quote.py` | `sql_str`, the one SQL string literal (quotes doubled); identifiers go through `anthive_db.safe_ident` |
 | `auth_rules.py` | the admin rule (`is_admin`, `headers_are_admin` for proxy headers, `identity_is_admin` for an MCP link owner, `verified_identity_is_admin` for ant-mcp's verified identity), the paper upload rule (`may_upload` and friends) and `internal_secret(cfg)`. ant-serve, ant-mcp and ant-browse keep thin wrappers that supply their inputs; the rule lives only here (GitLab #95, rules from #49 and #71) |
+| `mcp_oauth.py` | ant-mcp's OAuth resource server (2.56.0, `doc/MCP_OAUTH.md`): `settings_from_config` (the `mcp.oauth` block), `verify_access_token` (RFC 9068 JWT from the site's Authelia, RS256 only, to the same identity dict as a personal link), `JwksCache`, `protected_resource_metadata` (RFC 9728), `www_authenticate`. Imports pyjwt; the web UI reads the same block through `config.get_mcp_oauth_client_facts` (no pyjwt) |
 | `de_labels.py` | `de_method_level` (analysis level of a stored DE study from its method name) and `DE_TECHNICAL_TERM`, shared by ant-mcp and the web UI |
 | `layer_stats.py`, `plotting.py`, `md_check.py` | layer stats, server-side plots, `.md` sanity checks |
 

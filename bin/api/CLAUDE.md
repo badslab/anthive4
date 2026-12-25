@@ -424,8 +424,19 @@ and `lib/config.py` (anthive.yaml loader).
   `_raise_on_error_text` turns a single text block starting "Error <status>: " into a failed call). Keep descriptions short: rules
   belong in `lib/help_content/` (reached through `explain`) or in the answer, not in the docstring. Tests:
   the #121 section of `tests/test_mcp_api_245.py`.
-- OAuth-discovery probes (`/.well-known/oauth-*`, `/register`) are
-  short-circuited by Caddy with valid JSON 404s (see `config/Caddyfile`).
+- **OAuth sign-in** (2.56.0, `doc/MCP_OAUTH.md`, off unless `mcp.oauth.enabled`): `lib/mcp_oauth.py` verifies
+  RFC 9068 JWT access tokens from the site's Authelia locally (RS256 only, `typ` at+jwt, iss, aud = the public
+  MCP URL, exp/nbf/iat with 30 s leeway, `client_id` of the two registered clients, `preferred_username`, groups
+  filtered by name) against the JWKS (`JwksCache`: 10 min TTL, an unknown kid refetches at most once a minute,
+  fails closed). The JWKS request carries `X-Forwarded-Proto` / `X-Forwarded-Host` of the issuer
+  (`OAuthSettings.jwks_request_headers`): Authelia 400s a direct request without them. `_McpLinkAuthMiddleware`
+  sends a Bearer value that is not `amcp_...` and looks like a JWT to `_serve_oauth`; the identity goes through
+  the same `_admit` as a link (admin rule `auth_rules.identity_is_admin`), so a token and a link of one user give
+  the same identity (tested). It answers the RFC 9728 metadata on `/.well-known/oauth-protected-resource[/mcp]`
+  and 401 with `WWW-Authenticate: Bearer resource_metadata=...` for a request without a credential. Only the
+  refusal reason is logged (`anthive.mcp.oauth`), never a token. Tests: `tests/test_mcp_oauth.py`.
+- Without OAuth, discovery probes (`/.well-known/oauth-*`, `/register`) get valid JSON 404s from Caddy
+  (`config/caddy-wellknown.off`); with OAuth, `config/caddy-wellknown.oauth` routes them.
 - Plot output saved to `webapp/plots/` for URL-based serving; falls back to
   data: URIs if `plots_dir` is null.
 - `plot` calls the per-geom routes `/databases/{id}/plot/{geom}` and sends
