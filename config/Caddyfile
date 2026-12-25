@@ -238,17 +238,17 @@ import {$ANTHIVE_HTTP_REDIRECT_SNIPPET:caddy-http-redirect.dev}
 		import {$ANTHIVE_MCP_SNIPPET:caddy-mcp.on}
 	}
 
-	# MCP clients (per RFC 8414 / MCP spec) probe many discovery URLs
-	# *before* /mcp itself: oauth-authorization-server,
-	# oauth-protected-resource, openid-configuration, and the OAuth
-	# dynamic-registration endpoint /register.  We don't require auth, but
-	# if these return an empty 404 body the client SDK crashes parsing it
-	# as JSON ("Unexpected EOF").  Catch them all and respond with valid
-	# JSON 404s so the SDK falls back to no-auth and proceeds to /mcp.
+	# Discovery documents under /.well-known/. ANTHIVE_WELLKNOWN_SNIPPET:
+	# caddy-wellknown.off (default) answers JSON 404s, so MCP client SDKs that
+	# probe the OAuth discovery URLs before /mcp do not crash on an empty
+	# body; caddy-wellknown.oauth (site.yaml mcp.oauth) routes the protected
+	# resource metadata to ant-mcp and the issuer metadata to Authelia.
+	# Set by ant-stack (stack/caddy/wellknown.caddy).
 	handle /.well-known/* {
-		header Content-Type application/json
-		respond `{"error":"not_supported","error_description":"This MCP server does not implement OAuth"}` 404
+		import {$ANTHIVE_WELLKNOWN_SNIPPET:caddy-wellknown.off}
 	}
+	# No OAuth dynamic client registration (Authelia 4.39 has none; the
+	# MCP OAuth clients are pre-registered), so /register stays a JSON 404.
 	handle /register {
 		header Content-Type application/json
 		respond `{"error":"not_supported","error_description":"OAuth dynamic registration is not supported"}` 404

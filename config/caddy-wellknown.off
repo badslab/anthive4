@@ -1,0 +1,8 @@
+# /.well-known/* without OAuth (the default). Imported inside `handle /.well-known/*` of
+# config/Caddyfile through ANTHIVE_WELLKNOWN_SNIPPET.
+#
+# MCP clients (per RFC 8414 / RFC 9728 / the MCP spec) probe these discovery URLs before /mcp
+# itself. If they return an empty 404 body the client SDK crashes parsing it as JSON
+# ("Unexpected EOF"), so answer valid JSON 404s and the client goes on to /mcp.
+header Content-Type application/json
+respond `{"error":"not_supported","error_description":"This MCP server does not implement OAuth"}` 404

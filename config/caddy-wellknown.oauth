@@ -1,0 +1,25 @@
+# /.well-known/* with MCP OAuth on (site.yaml mcp.oauth, 2.56.0, doc/MCP_OAUTH.md). Imported inside
+# `handle /.well-known/*` of config/Caddyfile through ANTHIVE_WELLKNOWN_SNIPPET.
+#
+# - RFC 9728 protected resource metadata: ant-mcp answers it (it names the site's Authelia as the
+#   authorization server). Claude reads the URL from the 401 of /mcp; other clients probe these paths.
+# - RFC 8414 / OIDC discovery of the issuer https://<host>/authelia: Authelia serves its metadata at
+#   /authelia/.well-known/..., the path-inserted URLs below are rewritten there. No /register
+#   (Authelia 4.39 has no dynamic client registration; the clients are pre-registered).
+# Everything else under /.well-known/ stays a JSON 404.
+@anthive_prm path /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/*
+handle @anthive_prm {
+	reverse_proxy {$ANTHIVE_MCP_HOST:localhost}:{$ANTHIVE_MCP_PORT:8090}
+}
+handle /.well-known/oauth-authorization-server/authelia {
+	rewrite * /authelia/.well-known/oauth-authorization-server
+	reverse_proxy {$ANTHIVE_AUTHELIA_HOST:localhost}:{$ANTHIVE_AUTHELIA_PORT:9091}
+}
+handle /.well-known/openid-configuration/authelia {
+	rewrite * /authelia/.well-known/openid-configuration
+	reverse_proxy {$ANTHIVE_AUTHELIA_HOST:localhost}:{$ANTHIVE_AUTHELIA_PORT:9091}
+}
+handle {
+	header Content-Type application/json
+	respond `{"error":"not_found","error_description":"No such discovery document; the MCP OAuth metadata is at /.well-known/oauth-protected-resource/mcp"}` 404
+}

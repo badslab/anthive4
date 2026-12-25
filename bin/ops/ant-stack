@@ -6,6 +6,7 @@
 #   "bcrypt>=4.1",
 #   "ruamel.yaml",
 #   "boto3",
+#   "cryptography>=42",
 # ]
 # ///
 """ant-stack: deploy anthive as a docker compose stack from one site.yaml.
@@ -27,6 +28,9 @@ Commands:
                          changed; run `up` right after it
     build                build the app and ingest images locally
     passwd USER          set a user's password (basic + authelia accounts)
+    mcp-oauth-secret [--rotate]
+                         make the claude.ai OAuth client's secret (mcp.oauth):
+                         printed once, only Authelia's digest is stored
     ingest -- CMD...     one-off command in the ingest image with the site's
                          mounts, e.g. `ant-stack ingest -- ant convert /data/x.h5ad`
     publish-library      host-side: git pull --rebase + push of data.library
@@ -466,6 +470,7 @@ def validate_site(site: dict, path: Path) -> dict:
         raise SiteError(f"auth.user_admin must be one of {', '.join(USER_ADMIN_MODES)} "
                         f"(it only matters with auth.mode authelia)")
     site['auth']['user_admin'] = user_admin
+    validate_mcp_oauth(site)
     smtp = site['auth'].get('smtp')
     if isinstance(smtp, dict) and smtp.get('subject') is not None:
         subject = smtp['subject']
@@ -695,6 +700,12 @@ def ensure_secrets(site: dict) -> list[str]:
         # the site secret that signs deposit records (design section 24): made here on the host, bound
         # read-only into the api, so it survives restarts and is the file the watcher host gets a copy of
         generated[state / 'secrets' / DEPOSIT_SITE_SECRET_FILE] = secrets.token_hex(32)
+    if mcp_oauth_enabled(site):
+        # Authelia's OIDC provider: the HMAC secret and the RS256 signing key of the access tokens, 0600 under
+        # authelia/secrets/ (only the authelia container mounts that folder)
+        generated[state / OIDC_HMAC_FILE] = secrets.token_hex(64)
+        if not (state / OIDC_JWKS_KEY_FILE).exists():
+            generated[state / OIDC_JWKS_KEY_FILE] = _rsa_private_key_pem()
     if user_admin_enabled(site):
         # the api calls the accounts service with it; bound read-only into those two containers only
         generated[state / 'secrets' / ACCOUNTS_SECRET_FILE] = secrets.token_hex(32)
@@ -1107,6 +1118,163 @@ def mcp_enabled(site: dict) -> bool:
     return bool((site.get('services') or {}).get('mcp')) and ui_settings(site)['mcp']
 
 
+# ── MCP OAuth (2.56.0, doc/MCP_OAUTH.md) ──────────────────────────────────────────────────────────────────
+# The site's Authelia is the authorization server for MCP clients, next to the personal links. Two clients are
+# registered in Authelia: one for claude.ai (also Desktop, mobile and Cowork; confidential, its secret made by
+# `ant-stack mcp-oauth-secret` and shown once, only the PBKDF2 digest is kept) and one public PKCE client for
+# Claude Code on a fixed loopback port (Authelia matches http://localhost only on the registered port).
+MCP_OAUTH_TOKEN_AUTH = ('client_secret_basic', 'client_secret_post')
+MCP_OAUTH_CLAUDE_CLIENT = 'anthive-claude'
+MCP_OAUTH_CLAUDE_CODE_CLIENT = 'anthive-claude-code'
+MCP_OAUTH_CLAUDE_REDIRECT = 'https://claude.ai/api/mcp/auth_callback'
+MCP_OAUTH_SCOPES = ('openid', 'profile', 'groups', 'offline_access')
+MCP_OAUTH_DEFAULT_PORT = 33418
+OIDC_KEY_ID = 'anthive-oidc-1'
+OIDC_HMAC_FILE = 'authelia/secrets/oidc_hmac'
+OIDC_JWKS_KEY_FILE = 'authelia/secrets/oidc_jwks_rsa.pem'
+OIDC_CLAUDE_DIGEST_FILE = 'authelia/secrets/oidc_claude_client_digest'
+#: Authelia's PBKDF2 digest parameters (the form of its documented example, `$pbkdf2-sha512$310000$...`).
+OIDC_PBKDF2_ROUNDS = 310000
+
+
+def mcp_oauth_settings(site: dict) -> dict:
+    """mcp.oauth as validated: enabled, claude_code_port, token_auth."""
+    block = (site.get('mcp') or {}).get('oauth') or {}
+    if not isinstance(block, dict):
+        block = {'enabled': bool(block)}
+    return {'enabled': bool(block.get('enabled')),
+            'claude_code_port': int(block.get('claude_code_port') or MCP_OAUTH_DEFAULT_PORT),
+            'token_auth': str(block.get('token_auth') or 'client_secret_basic')}
+
+
+def mcp_oauth_enabled(site: dict) -> bool:
+    """OAuth sign-in for MCP clients is rendered: mcp.oauth.enabled, the mcp service on, auth.mode authelia."""
+    return (mcp_oauth_settings(site)['enabled'] and mcp_enabled(site)
+            and (site.get('auth') or {}).get('mode') == 'authelia')
+
+
+def validate_mcp_oauth(site: dict) -> None:
+    """mcp.oauth: a mapping with enabled (bool), claude_code_port (1024 to 65535) and token_auth; enabled only
+    with auth.mode authelia (the site's Authelia is the authorization server)."""
+    block = (site.get('mcp') or {}).get('oauth')
+    if block is None:
+        return
+    if not isinstance(block, dict):
+        raise SiteError("mcp.oauth must be a mapping (enabled, claude_code_port, token_auth)")
+    if block.get('enabled') not in (None, True, False):
+        raise SiteError("mcp.oauth.enabled must be true or false")
+    port = block.get('claude_code_port', MCP_OAUTH_DEFAULT_PORT)
+    if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise SiteError("mcp.oauth.claude_code_port must be a port number from 1024 to 65535")
+    if block.get('token_auth', 'client_secret_basic') not in MCP_OAUTH_TOKEN_AUTH:
+        raise SiteError(f"mcp.oauth.token_auth must be one of {', '.join(MCP_OAUTH_TOKEN_AUTH)}")
+    if block.get('enabled') and site['auth'].get('mode') != 'authelia':
+        raise SiteError("mcp.oauth.enabled needs auth.mode authelia: the site's Authelia signs the MCP clients in "
+                        "(other modes keep the personal links)")
+
+
+def mcp_oauth_client_secret_set(site: dict) -> bool:
+    return (site['_state'] / OIDC_CLAUDE_DIGEST_FILE).is_file()
+
+
+def _pbkdf2_digest(secret: str) -> str:
+    """Authelia's `$pbkdf2-sha512$<rounds>$<salt>$<hash>` digest (adapted base64: + as ., no padding)."""
+    import base64  # noqa: PLC0415
+    import hashlib  # noqa: PLC0415
+
+    def ab64(raw: bytes) -> str:
+        return base64.b64encode(raw).decode().rstrip('=').replace('+', '.')
+    salt = secrets.token_bytes(16)
+    derived = hashlib.pbkdf2_hmac('sha512', secret.encode(), salt, OIDC_PBKDF2_ROUNDS, 64)
+    return f"$pbkdf2-sha512${OIDC_PBKDF2_ROUNDS}${ab64(salt)}${ab64(derived)}"
+
+
+def _rsa_private_key_pem() -> str:
+    """A new 2048-bit RSA key (PKCS#1 PEM) for Authelia's token signing."""
+    from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
+    from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: PLC0415
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                             serialization.NoEncryption()).decode()
+
+
+def mcp_oauth_urls(site: dict) -> dict:
+    """issuer (Authelia's public URL), resource (the MCP URL the tokens are for) and the metadata URL."""
+    base = site['site']['public_url'].rstrip('/')
+    return {'issuer': f"{base}/authelia", 'resource': f"{base}/mcp",
+            'metadata': f"{base}/.well-known/oauth-protected-resource/mcp"}
+
+
+def mcp_oauth_serve_block(site: dict) -> dict:
+    """The mcp.oauth block of the serve config (lib/mcp_oauth.settings_from_config reads it)."""
+    urls = mcp_oauth_urls(site)
+    return {'enabled': True, 'issuer': urls['issuer'], 'resource': urls['resource'],
+            'jwks_url': 'http://authelia:9091/authelia/jwks.json',
+            'client_ids': [MCP_OAUTH_CLAUDE_CLIENT, MCP_OAUTH_CLAUDE_CODE_CLIENT],
+            'scopes': list(MCP_OAUTH_SCOPES),
+            # for the web UI's instructions only
+            'claude_code_port': mcp_oauth_settings(site)['claude_code_port'],
+            'claude_ai_client': mcp_oauth_client_secret_set(site)}
+
+
+def authelia_oidc_block(site: dict) -> dict:
+    """identity_providers.oidc for Authelia's configuration.yml. The signing key is not in the file: the
+    placeholder ``OIDC_KEY_PLACEHOLDER`` becomes Authelia's template expression that reads the 0600 key file
+    (``render_authelia``). The claude.ai client is left out until `ant-stack mcp-oauth-secret` has made its
+    secret (Authelia refuses a confidential client without one)."""
+    settings = mcp_oauth_settings(site)
+    resource = mcp_oauth_urls(site)['resource']
+    common = {
+        'audience': [resource],
+        'scopes': list(MCP_OAUTH_SCOPES),
+        'grant_types': ['authorization_code', 'refresh_token'],
+        'response_types': ['code'],
+        'authorization_policy': 'one_factor',
+        'claims_policy': 'anthive_mcp',
+        # RFC 8707: Claude sends resource=<MCP URL>; without it the client still gets its one audience
+        'requested_audience_mode': 'implicit',
+        'require_pkce': True,
+        'pkce_challenge_method': 'S256',
+        # RFC 9068 JWT access tokens, verified by ant-mcp against Authelia's JWKS
+        'access_token_signed_response_alg': 'RS256',
+    }
+    clients = []
+    digest_path = site['_state'] / OIDC_CLAUDE_DIGEST_FILE
+    if digest_path.is_file():
+        clients.append({
+            'client_id': MCP_OAUTH_CLAUDE_CLIENT,
+            'client_name': 'Claude (claude.ai, Desktop, Cowork)',
+            'client_secret': digest_path.read_text().strip(),
+            'public': False,
+            'redirect_uris': [MCP_OAUTH_CLAUDE_REDIRECT],
+            'token_endpoint_auth_method': settings['token_auth'],
+            'consent_mode': 'auto',
+            'pre_configured_consent_duration': '1 month',
+            **common})
+    port = settings['claude_code_port']
+    clients.append({
+        'client_id': MCP_OAUTH_CLAUDE_CODE_CLIENT,
+        'client_name': 'Claude Code',
+        'public': True,
+        # Authelia matches 127.0.0.1 on any port (RFC 8252) but localhost only as registered
+        'redirect_uris': [f"http://localhost:{port}/callback", f"http://127.0.0.1:{port}/callback"],
+        'token_endpoint_auth_method': 'none',
+        # loopback redirect: any local program can listen there, so the user confirms every sign-in
+        'consent_mode': 'explicit',
+        **common})
+    return {
+        'jwks': [{'key_id': OIDC_KEY_ID, 'algorithm': 'RS256', 'use': 'sig', 'key': OIDC_KEY_PLACEHOLDER}],
+        'enforce_pkce': 'always',
+        'lifespans': {'access_token': '1h', 'authorize_code': '1m', 'id_token': '1h', 'refresh_token': '1d'},
+        'claims_policies': {'anthive_mcp': {'access_token': ['preferred_username', 'groups']}},
+        'clients': clients,
+    }
+
+
+OIDC_KEY_PLACEHOLDER = '__ANTHIVE_OIDC_SIGNING_KEY__'
+OIDC_KEY_IN_AUTHELIA = '/config/secrets/oidc_jwks_rsa.pem'
+
+
 def user_admin_mode(site: dict) -> str:
     """auth.user_admin as validated: two_factor (default), one_factor or off."""
     return site['auth'].get('user_admin') or 'two_factor'
@@ -1295,6 +1463,8 @@ def render_anthive_yaml(site: dict, role: str = 'api') -> dict:
             'token_ttl_days': int((site.get('mcp') or {}).get('token_ttl_days') or 0),
             'max_links_per_user': int((site.get('mcp') or {}).get('max_links_per_user') or 5),
             'groups_max_age_hours': float((site.get('mcp') or {}).get('groups_max_age_hours', 24) or 0),
+            # OAuth access tokens from the site's Authelia next to the links (mcp.oauth, 2.56.0)
+            'oauth': mcp_oauth_serve_block(site) if mcp_oauth_enabled(site) else {'enabled': False},
         },
         'issue_tracker_url': str(site['site'].get('issue_tracker_url') or ''),
     }
@@ -1491,6 +1661,16 @@ def render_caddy_mcp(site: dict) -> str:
     return head + (REPO / 'config' / f'caddy-mcp.{which}').read_text()
 
 
+def render_caddy_wellknown(site: dict) -> str:
+    """What Caddy's /.well-known/* route does (imported inside `handle /.well-known/*` through
+    ANTHIVE_WELLKNOWN_SNIPPET): JSON 404s (config/caddy-wellknown.off), or with mcp.oauth the OAuth discovery
+    routes (config/caddy-wellknown.oauth: protected resource metadata from ant-mcp, Authelia's metadata at the
+    RFC 8414 path-inserted URLs)."""
+    which = 'oauth' if mcp_oauth_enabled(site) else 'off'
+    head = f"# Rendered by bin/ops/ant-stack from mcp.oauth (config/caddy-wellknown.{which}).\n"
+    return head + (REPO / 'config' / f'caddy-wellknown.{which}').read_text()
+
+
 def render_caddy_auth(site: dict) -> str:
     mode = site['auth']['mode']
     head = f"# Rendered by bin/ops/ant-stack for auth.mode={mode}. Do not edit; edit site.yaml.\n"
@@ -1639,8 +1819,41 @@ def render_authelia(site: dict) -> str:
             # the only guard, and `check` verifies it is rendered (user_admin_rule_findings).
             config['access_control']['rules'] = [{
                 'domain': _hostnames(site), 'resources': list(USER_ADMIN_RESOURCES), 'policy': 'two_factor'}]
-    return ("# Rendered by bin/ops/ant-stack from site.yaml. Do not edit; edit site.yaml.\n"
-            + yaml.safe_dump(config, sort_keys=False))
+    if mcp_oauth_enabled(site):
+        config['identity_providers'] = {'oidc': authelia_oidc_block(site)}
+    text = yaml.safe_dump(config, sort_keys=False)
+    if mcp_oauth_enabled(site):
+        text = _with_oidc_key_template(text)
+    return "# Rendered by bin/ops/ant-stack from site.yaml. Do not edit; edit site.yaml.\n" + text
+
+
+def _with_oidc_key_template(text: str) -> str:
+    """Replace the signing-key placeholder with Authelia's template expression that reads the 0600 key file
+    (needs X_AUTHELIA_CONFIG_FILTERS=template, set in the compose override). The private key itself never
+    enters configuration.yml. ``mindent`` indents the PEM two spaces deeper than the ``key:`` line."""
+    if '{{' in text or '}}' in text:
+        # the template filter evaluates the whole file: a value from site.yaml must not carry template code
+        raise SiteError("a site.yaml value rendered into Authelia's configuration.yml contains '{{' or '}}', which "
+                        "Authelia's template filter (needed by mcp.oauth) would evaluate; remove it")
+    lines = text.split('\n')
+    hits = [i for i, line in enumerate(lines) if line.strip() == f"key: {OIDC_KEY_PLACEHOLDER}"]
+    if len(hits) != 1:
+        raise SiteError('internal: the OIDC signing key placeholder is not in the rendered Authelia config once')
+    line = lines[hits[0]]
+    indent = len(line) - len(line.lstrip(' '))
+    lines[hits[0]] = (' ' * indent + 'key: {{ secret "' + OIDC_KEY_IN_AUTHELIA + '" | mindent '
+                      + str(indent + 2) + ' "|" | msquote }}')
+    return '\n'.join(lines)
+
+
+def parse_authelia_config(text: str) -> dict:
+    """A rendered configuration.yml as a mapping. The signing-key line of mcp.oauth is a template expression
+    (``_with_oidc_key_template``) that is YAML only after Authelia expands it; it is read back as the
+    placeholder."""
+    template = 'key: {{ secret "' + OIDC_KEY_IN_AUTHELIA + '"'
+    lines = [(line[:len(line) - len(line.lstrip(' '))] + f"key: {OIDC_KEY_PLACEHOLDER}")
+             if line.lstrip(' ').startswith(template) else line for line in text.split('\n')]
+    return yaml.safe_load('\n'.join(lines)) or {}
 
 
 def _authelia_users():
@@ -1725,7 +1938,7 @@ def user_admin_rule_findings(site: dict, configuration: str | None) -> list[str]
         return [Problem("authelia/configuration.yml is missing (run `ant-stack render`)",
                         id='authelia_config_missing')]
     try:
-        doc = yaml.safe_load(configuration) or {}
+        doc = parse_authelia_config(configuration)
     except yaml.YAMLError as error:
         return [Problem(f"authelia/configuration.yml does not parse: {error}", id='authelia_config_unparsable')]
     rules = ((doc.get('access_control') or {}).get('rules')) or []
@@ -1904,7 +2117,9 @@ def render_compose_site(site: dict, read_from=None) -> dict:
                             # /mcp: proxy to the mcp service, or a JSON 404 when it is off (render_caddy_mcp)
                             'ANTHIVE_MCP_SNIPPET': f"{C_CADDY_SNIPPETS}/mcp.caddy",
                             # /jupyter: the JupyterLite build, or a 404 with ui.jupyter false (render_caddy_jupyter)
-                            'ANTHIVE_JUPYTER_SNIPPET': f"{C_CADDY_SNIPPETS}/jupyter.caddy"},
+                            'ANTHIVE_JUPYTER_SNIPPET': f"{C_CADDY_SNIPPETS}/jupyter.caddy",
+                            # /.well-known/*: JSON 404s, or the OAuth discovery routes (render_caddy_wellknown)
+                            'ANTHIVE_WELLKNOWN_SNIPPET': f"{C_CADDY_SNIPPETS}/wellknown.caddy"},
         },
         'authelia': {'volumes': [_bind(state / 'authelia', '/config')]},
     }
@@ -1912,6 +2127,16 @@ def render_compose_site(site: dict, read_from=None) -> dict:
         # Only with an SMTP login: the variable alone makes Authelia see an smtp notifier, which next to the
         # filesystem one is a config error (GitLab #37: it was never set, so mail failed to authenticate).
         services['authelia']['environment'] = {'AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE': SMTP_PASSWORD_FILE_IN_AUTHELIA}
+    if mcp_oauth_enabled(site):
+        # the OIDC provider: HMAC secret from its 0600 file, and the template filter that lets configuration.yml
+        # read the signing key file (render_authelia, _with_oidc_key_template)
+        services['authelia'].setdefault('environment', {}).update({
+            'AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET_FILE': '/config/secrets/oidc_hmac',
+            'X_AUTHELIA_CONFIG_FILTERS': 'template'})
+        # /mcp leaves Authelia's cookie gate: ant-mcp answers a request without a credential with the 401 and
+        # resource_metadata pointer OAuth clients need (a 302 to the login page would stop them); ant-mcp
+        # refuses every request without a valid link or access token (config/caddy-auth.dev, @browser)
+        services['caddy']['environment']['ANTHIVE_MCP_UNGATED'] = '/mcp /mcp/*'
     networks: dict[str, Any] = {}
     if user_admin_enabled(site):
         # The accounts service: the only app container with the users folder (read-write) and the accounts
@@ -1962,7 +2187,8 @@ def _config_roles(site: dict) -> dict[str, str]:
 # Files `render` produces, relative to stack/ (configs are 0600 secrets).
 def _rendered_files(site: dict) -> list[str]:
     files = list(_config_roles(site).values()) + ['caddy/auth.caddy', 'caddy/tls.caddy', 'caddy/servers.caddy',
-                                                  'caddy/tools.caddy', 'caddy/mcp.caddy', 'caddy/jupyter.caddy', 'compose.site.yaml', '.env']
+                                                  'caddy/tools.caddy', 'caddy/mcp.caddy', 'caddy/jupyter.caddy', 'caddy/wellknown.caddy',
+                                                  'compose.site.yaml', '.env']
     if site['auth']['mode'] == 'authelia':
         files.append('authelia/configuration.yml')
     return files
@@ -2127,6 +2353,7 @@ def _render_locked(site: dict, quiet: bool, apply: bool) -> Path:
     _atomic_write(staging / 'caddy' / 'tools.caddy', render_caddy_tools(site).encode())
     _atomic_write(staging / 'caddy' / 'mcp.caddy', render_caddy_mcp(site).encode())
     _atomic_write(staging / 'caddy' / 'jupyter.caddy', render_caddy_jupyter(site).encode(), CADDY_FILE_MODE)
+    _atomic_write(staging / 'caddy' / 'wellknown.caddy', render_caddy_wellknown(site).encode(), CADDY_FILE_MODE)
     if _watcher_enabled(site):
         for folder in [*watcher_dirs(site).values(), state / 'ingest']:
             try:
@@ -3140,6 +3367,7 @@ def check(site: dict, running: bool = False) -> list[str]:
                                         f"Authelia (identity check, password reset, new device) gets the same "
                                         f"subject", id='smtp_subject_no_title', scope=ADVICE_SCOPE))
             problems += _check_user_admin(site)
+    problems += _check_mcp_oauth(site)
     problems += _check_s3(site)
     problems += _check_ca_bundles(site)
     if (site.get('s3') or {}).get('enabled'):
@@ -3221,6 +3449,39 @@ def check(site: dict, running: bool = False) -> list[str]:
     if site['auth']['mode'] == 'trusted-proxy' and site['ports']['bind'] not in ('127.0.0.1', '::1'):
         problems.append(Problem("auth.mode trusted-proxy trusts identity headers: ports.bind must be 127.0.0.1",
                                 id='trusted_proxy_bind'))
+    return problems
+
+
+def _check_mcp_oauth(site: dict) -> list[str]:
+    """mcp.oauth (2.56.0, doc/MCP_OAUTH.md): the signing key and HMAC secret, the claude.ai client's secret,
+    and a switch that renders nothing because the mcp service is off. All advice: the personal links work
+    without OAuth, so `up` never stops for these."""
+    settings = mcp_oauth_settings(site)
+    if not settings['enabled']:
+        return []
+    if not mcp_enabled(site):
+        return [Problem("mcp.oauth.enabled is on but the mcp service is off (services.mcp or ui.mcp false): "
+                        "nothing of OAuth is rendered", id='mcp_oauth_mcp_off', scope=ADVICE_SCOPE)]
+    problems: list[str] = []
+    state = site['_state']
+    uid, gid = site['_uid'], site['_gid']
+    for name in (OIDC_HMAC_FILE, OIDC_JWKS_KEY_FILE):
+        path = state / name
+        if not path.is_file():
+            problems.append(Problem(f"mcp.oauth is on but {name} is missing (run `ant-stack init` or `up`, which "
+                                    f"make it)", id='mcp_oauth_key_missing', scope=ADVICE_SCOPE))
+        elif not _readable_by(path, uid, gid):
+            problems.append(Problem(f"{path} is not readable by uid {uid} (Authelia runs as that uid)",
+                                    id='mcp_oauth_key_unreadable', scope=ADVICE_SCOPE))
+    secret_set = mcp_oauth_client_secret_set(site)
+    if not secret_set:
+        problems.append(Problem("mcp.oauth is on but the claude.ai client has no secret yet, so only Claude Code "
+                                "can sign in: run `ant-stack mcp-oauth-secret`, then `ant-stack up`",
+                                id='mcp_oauth_client_secret_missing', scope=ADVICE_SCOPE))
+    urls = mcp_oauth_urls(site)
+    _say(f"MCP OAuth: on; issuer {urls['issuer']}, MCP URL {urls['resource']}, clients "
+         f"{MCP_OAUTH_CLAUDE_CLIENT} (claude.ai, {'secret set' if secret_set else 'no secret'}) "
+         f"and {MCP_OAUTH_CLAUDE_CODE_CLIENT} (Claude Code, --callback-port {settings['claude_code_port']})")
     return problems
 
 
@@ -4174,6 +4435,32 @@ def cmd_passwd(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp_oauth_secret(args: argparse.Namespace) -> int:
+    """Make the client secret of the claude.ai OAuth client (mcp.oauth): print it once, store only Authelia's
+    PBKDF2 digest (authelia/secrets/oidc_claude_client_digest, 0600). The secret itself is kept nowhere."""
+    site = load_site(site_path(args))
+    if not mcp_oauth_settings(site)['enabled']:
+        raise SiteError("mcp.oauth.enabled is not on in site.yaml (doc/MCP_OAUTH.md)")
+    if not mcp_enabled(site):
+        raise SiteError("mcp.oauth is on but the mcp service is off (services.mcp or ui.mcp false)")
+    path = site['_state'] / OIDC_CLAUDE_DIGEST_FILE
+    if path.exists() and not args.rotate:
+        raise SiteError(f"the claude.ai client already has a secret ({OIDC_CLAUDE_DIGEST_FILE}); it is not stored, "
+                        f"so it cannot be shown again. `ant-stack mcp-oauth-secret --rotate` makes a new one (the "
+                        f"old one stops working at the next `ant-stack up`)")
+    secret = secrets.token_urlsafe(32)
+    _write_secret(path, _pbkdf2_digest(secret), overwrite=True)
+    urls = mcp_oauth_urls(site)
+    # stdout on purpose (the operator copies it); never logged
+    print(f"MCP URL:        {urls['resource']}")
+    print(f"client id:      {MCP_OAUTH_CLAUDE_CLIENT}")
+    print(f"client secret:  {secret}")
+    print(f"callback:       {MCP_OAUTH_CLAUDE_REDIRECT}")
+    _say("this secret is shown once and stored nowhere (only its digest); enter it in Claude's connector "
+         "settings (Advanced settings), then run `ant-stack up` so Authelia knows the client")
+    return 0
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     site = load_site(site_path(args))
     apply_role_config(site, 'ingest')
@@ -4268,6 +4555,9 @@ def main() -> int:
     p_passwd = sub.add_parser('passwd')
     p_passwd.add_argument('user')
     p_passwd.add_argument('--password', help='non-interactive (or $ANTHIVE_NEW_PASSWORD)')
+    p_oauth = sub.add_parser('mcp-oauth-secret', help='make the client secret of the claude.ai OAuth client '
+                                                       '(mcp.oauth); printed once, only its digest is stored')
+    p_oauth.add_argument('--rotate', action='store_true', help='replace an existing secret')
     p_ingest = sub.add_parser('ingest')
     p_ingest.add_argument('cmd', nargs=argparse.REMAINDER)
     p_watch = sub.add_parser('watch', help='run the deposit watcher on this host with the watcher config '
@@ -4284,6 +4574,7 @@ def main() -> int:
         'publish-library': cmd_publish_library,
         'restart': cmd_simple, 'rescan': cmd_rescan, 'build': cmd_build, 'passwd': cmd_passwd,
         'ingest': cmd_ingest, 'config-path': cmd_config_path, 'watch': cmd_watch,
+        'mcp-oauth-secret': cmd_mcp_oauth_secret,
     }
     try:
         return handlers[args.command](args)

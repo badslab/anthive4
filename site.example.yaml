@@ -288,6 +288,15 @@ mcp:
   token_ttl_days: 90 # lifetime of a per-user MCP link (0 = never expires)
   max_links_per_user: 5 # each user can have this many named links
   groups_max_age_hours: 24 # a link loses its owner's groups when they have not signed in for this long (0 = never)
+  # OAuth sign-in for MCP clients (2.56.0, doc/MCP_OAUTH.md), next to the personal
+  # links, which keep working. Needs auth.mode authelia: the site's Authelia signs
+  # the clients in and issues one-hour access tokens for <public_url>/mcp. After
+  # switching it on, run `ant-stack mcp-oauth-secret` once (the claude.ai client's
+  # secret, printed once) and `ant-stack up`.
+  oauth:
+    enabled: false
+    claude_code_port: 33418   # Claude Code signs in with --client-id anthive-claude-code --callback-port <this>
+    token_auth: client_secret_basic   # how claude.ai sends its secret: client_secret_basic or client_secret_post
 
 s3:
   # The real endpoint, region and bucket of the lab's data come from the

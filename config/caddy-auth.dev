@@ -39,7 +39,12 @@ forward_auth @api {$ANTHIVE_AUTHELIA_HOST:localhost}:{$ANTHIVE_AUTHELIA_PORT:909
 #
 # MCP: /mcp/u/<token> and /mcp with "Authorization: Bearer amcp_..."
 # skip the cookie gate; ant-mcp verifies the personal link itself. Any
-# other /mcp request stays behind the gate.
+# other /mcp request stays behind the gate, unless MCP OAuth is on
+# (site.yaml mcp.oauth): ant-stack then sets ANTHIVE_MCP_UNGATED to
+# "/mcp /mcp/*", so every /mcp request reaches ant-mcp, which refuses a
+# request without a valid link or access token with the 401 and
+# resource_metadata pointer OAuth clients need (a 302 to the login page
+# would stop them).
 #
 # Spoofing: forward_auth copy_headers deletes client-supplied Remote-*
 # headers before setting the ones Authelia returned (Caddy >= 2.7), so a
@@ -49,7 +54,7 @@ forward_auth @api {$ANTHIVE_AUTHELIA_HOST:localhost}:{$ANTHIVE_AUTHELIA_PORT:909
 # are never set by Authelia, so they are dropped below (ant-serve ignores
 # them too; this is the second lock).
 @browser {
-	not path /api/* /artifacts/* /authelia/* /.well-known/* /register /streamlit* /mcp/u/*
+	not path /api/* /artifacts/* /authelia/* /.well-known/* /register /streamlit* {$ANTHIVE_MCP_UNGATED:/mcp/u/*}
 	not {
 		path /mcp /mcp/*
 		header_regexp Authorization ^Bearer\s+amcp_
